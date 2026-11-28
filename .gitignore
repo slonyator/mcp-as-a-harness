@@ -16,3 +16,10 @@ wheels/
 # Local Logfire project credentials
 .logfire/
 mcp-harness.md
+
+# Local orchestration task files
+tasks/
+
+# Local Claude Code state; only the skills link is tracked
+.claude/*
+!.claude/skills
