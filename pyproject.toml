@@ -1,7 +1,216 @@
 [project]
 name = "mcp-harness"
 version = "0.1.0"
-description = "Add your description here"
-readme = "README.md"
-requires-python = ">=3.13"
+description = "MCP harness"
+requires-python = ">=3.14"
 dependencies = []
+
+[dependency-groups]
+dev = [
+    "bandit[toml]==1.9.4",
+    "basedpyright==1.40.2",
+    "deptry==0.25.1",
+    "hypothesis==6.168.1",
+    "mypy==2.4.0",
+    "prek==0.5.3",
+    "pylint==4.0.9",
+    "pyrefly==1.4.0",
+    "pytest==9.1.1",
+    "pytest-asyncio==1.4.0",
+    "pytest-cov==7.1.0",
+    "pytest-mock==3.15.1",
+    "ruff==0.17.1",
+    "tach==0.35.3",
+    "ty==0.0.89",
+]
+
+[tool.ruff]
+src = ["src"]
+
+[tool.ruff.lint]
+select = ["ALL"]
+extend-select = ["B909", "PLW1514", "RUF029", "RUF069", "UP052"]
+preview = true
+explicit-preview-rules = true
+ignore = ["COM812", "CPY001", "TC001", "TC002", "TC003", "W191", "D206", "D300"]
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+line-ending = "auto"
+docstring-code-format = true
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"
+
+[tool.ruff.lint.flake8-bandit]
+check-typed-exception = true
+
+[tool.ruff.lint.mccabe]
+max-complexity = 5
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**/*.py" = ["D", "S101", "S105", "TRY003", "EM101", "EM102", "PLR2004", "PLR0913", "RUF029"]
+
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"unittest".msg = "Use pytest. Do not import unittest."
+"unittest.TestCase".msg = "Use plain pytest test functions or classes."
+"unittest.mock".msg = "Use pytest-mock's mocker fixture instead."
+
+[tool.mypy]
+files = ["src", "tests"]
+mypy_path = ["src"]
+python_version = "3.14"
+strict = true
+disallow_any_explicit = true
+disallow_any_unimported = true
+disallow_any_decorated = true
+warn_unreachable = true
+warn_unused_configs = true
+strict_equality_for_none = true
+follow_untyped_imports = true
+enable_error_code = [
+    "deprecated",
+    "exhaustive-match",
+    "explicit-override",
+    "ignore-without-code",
+    "mutable-override",
+    "possibly-undefined",
+    "redundant-expr",
+    "redundant-self",
+    "truthy-bool",
+    "truthy-iterable",
+    "unimported-reveal",
+    "unused-awaitable",
+]
+show_error_code_links = true
+pretty = true
+
+[tool.basedpyright]
+include = ["src", "tests"]
+pythonVersion = "3.14"
+extraPaths = ["src"]
+typeCheckingMode = "all"
+reportUnusedCallResult = "none"
+enableTypeIgnoreComments = false
+reportMissingTypeStubs = "none"
+failOnWarnings = true
+
+[[tool.basedpyright.executionEnvironments]]
+root = "tests"
+extraPaths = ["src"]
+reportUnannotatedClassAttribute = "none"
+
+[tool.pyrefly]
+project-includes = ["src", "tests"]
+use-ignore-files = false
+search-path = ["src"]
+python-version = "3.14"
+preset = "strict"
+check-unannotated-defs = true
+min-severity = "warn"
+enabled-ignores = []
+treat-all-caps-as-final = true
+
+[tool.pyrefly.errors]
+deprecated = "error"
+division-by-zero = "error"
+empty-body = "error"
+explicit-any = "error"
+implicit-abstract-class = "error"
+implicit-import = "error"
+implicit-reexport = "error"
+implicitly-defined-attribute = "error"
+incompatible-comparison = "error"
+invalid-abstract-method = "error"
+invalid-cast = "error"
+invalid-decorator = "error"
+misplaced-ignore = "error"
+missing-source = "error"
+missing-super-call = "error"
+name-mismatch = "error"
+no-any-return = "error"
+non-convergent-recursion = "error"
+non-exhaustive-match = "error"
+not-required-key-access = "error"
+redundant-cast = "error"
+redundant-condition = "error"
+reveal-type = "error"
+string-as-iterable = "error"
+unannotated-return = "error"
+unknown-argument-type = "error"
+unknown-attribute-type = "error"
+unknown-return-type = "error"
+unknown-variable-type = "error"
+unnecessary-comparison = "error"
+unnecessary-type-conversion = "error"
+unreachable = "error"
+unreachable-match-case = "error"
+unresolvable-dunder-all = "error"
+unsupported-dynamic-base = "error"
+untyped-class-decorator = "error"
+untyped-function-decorator = "error"
+untyped-import = "error"
+uninitialized-instance-variable = "error"
+unused-type-ignore = "error"
+useless-overload-body = "error"
+variance-mismatch = "error"
+
+[tool.ty.rules]
+all = "error"
+
+[tool.ty.analysis]
+respect-type-ignore-comments = false
+strict-equality-semantics = true
+strict-generic-narrowing = true
+return-type-inference = "always"
+
+[tool.ty.src]
+include = ["src", "tests"]
+
+[tool.ty.environment]
+python-version = "3.14"
+extra-paths = ["src"]
+
+[tool.bandit]
+exclude_dirs = [".venv", "tests"]
+
+[tool.pylint.main]
+source-roots = ["src"]
+disable = ["all"]
+enable = ["too-many-lines", "duplicate-code"]
+
+[tool.pylint.format]
+max-module-lines = 1000
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+addopts = ["-q", "--tb=short"]
+strict = true
+empty_parameter_set_mark = "fail_at_collect"
+asyncio_mode = "strict"
+asyncio_default_fixture_loop_scope = "function"
+asyncio_default_test_loop_scope = "function"
+filterwarnings = ["error"]
+
+[tool.coverage.run]
+branch = true
+source = ["src"]
+relative_files = true
+
+[tool.coverage.report]
+fail_under = 100
+precision = 2
+show_missing = true
+skip_covered = true
+skip_empty = true
+
+[tool.deptry]
+known_first_party = ["mcp_harness"]
+
+[tool.tach]
+source_roots = ["src"]
+exact = true
+forbid_circular_dependencies = true
+root_module = "ignore"
