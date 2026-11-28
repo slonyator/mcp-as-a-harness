@@ -1,0 +1,40 @@
+# Three services on one network. Copy .env.example to .env first.
+name: mcp-harness
+services:
+  mcp-server:
+    build:
+      context: .
+      dockerfile: docker/mcp-server/Dockerfile
+    environment:
+      MCP_HARNESS_HOST: 0.0.0.0
+      MCP_HARNESS_AUTONOMOUS_DELAY_SECONDS: ${MCP_HARNESS_AUTONOMOUS_DELAY_SECONDS:-30}
+      LOGFIRE_TOKEN: ${LOGFIRE_TOKEN:-}
+    networks: [harness]
+
+  client-agent:
+    build:
+      context: .
+      dockerfile: docker/client-agent/Dockerfile
+    env_file: .env
+    environment:
+      MCP_HARNESS_MCP_URL: http://mcp-server:8000/mcp
+    depends_on: [mcp-server]
+    stdin_open: true
+    tty: true
+    init: true
+    networks: [harness]
+
+  server-agent:
+    build:
+      context: .
+      dockerfile: docker/server-agent/Dockerfile
+    env_file: .env
+    environment:
+      MCP_HARNESS_MCP_URL: http://mcp-server:8000/mcp
+    depends_on: [mcp-server]
+    restart: on-failure
+    init: true
+    networks: [harness]
+
+networks:
+  harness: {}

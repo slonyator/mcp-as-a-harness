@@ -19,3 +19,7 @@ mcp-harness.md
 
 # Local orchestration task files
 tasks/
+
+# Local secrets and agent worktrees
+.env
+.claude/

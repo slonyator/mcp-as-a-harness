@@ -219,7 +219,3 @@ skip_empty = true
 
 [tool.deptry]
 known_first_party = ["mcp_harness"]
-
-[tool.deptry.per_rule_ignores]
-DEP002 = ["pydantic-ai-slim"]
-
