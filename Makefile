@@ -31,3 +31,24 @@ ifneq ($(python_dirs),)
 else
 	@echo "Skipping test: src and tests are absent."
 endif
+
+.PHONY: logfire-smoke
+LOGFIRE_SEND_TO_LOGFIRE ?= false
+
+define logfire_smoke_code
+import logfire
+
+client = logfire.configure(
+    service_name="mcp-harness",
+    environment="development",
+    inspect_arguments=False,
+)
+with client.span("mcp-harness.logfire-smoke"):
+    client.info("Logfire smoke test")
+if not client.force_flush():
+    raise SystemExit("Logfire did not flush before the timeout.")
+endef
+export logfire_smoke_code
+
+logfire-smoke:
+	LOGFIRE_SEND_TO_LOGFIRE="$(LOGFIRE_SEND_TO_LOGFIRE)" uv run --locked python -c "$$logfire_smoke_code"

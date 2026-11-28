@@ -12,3 +12,6 @@ wheels/
 # Test coverage
 .coverage
 .coverage.*
+
+# Local Logfire project credentials
+.logfire/
