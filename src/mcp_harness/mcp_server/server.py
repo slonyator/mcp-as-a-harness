@@ -1,14 +1,25 @@
 """FastMCP server factory with in-memory task state and native events."""
 
-from typing import Literal, final
+from pathlib import Path
+from typing import Final, Literal, final
 from uuid import uuid4
 
 import logfire
 from fastmcp import FastMCP
+from fastmcp.exceptions import ToolError
+from fastmcp.skills.provider import SkillsDirectoryProvider
 from fastmcp_events import EventsExtension
 
-from mcp_harness.contract import TASK_CREATED, Task, TaskCreated
+from mcp_harness.contract import (
+    TASK_COMPLETED,
+    TASK_CREATED,
+    Task,
+    TaskCompleted,
+    TaskCreated,
+    TaskResult,
+)
 
+SKILLS_DIR: Final = Path(__file__).parent / "skills"
 type TaskSource = Literal["client", "timer"]
 
 
@@ -35,19 +46,56 @@ class TaskStore:
         )
         return task
 
+    def get(self, task_id: str) -> Task:
+        """Return the stored task or raise ToolError for an unknown ID."""
+        try:
+            return self._tasks[task_id]
+        except KeyError:
+            msg = f"Unknown task_id: {task_id}"
+            raise ToolError(msg) from None
+
+    async def complete(self, task_id: str, result: TaskResult) -> Task:
+        """Complete a task once, emit task.completed and log; first result wins."""
+        stored = self.get(task_id)
+        if stored.status == "completed":
+            return stored
+        task = Task(
+            task_id=task_id,
+            description=stored.description,
+            status="completed",
+            result=result,
+        )
+        self._tasks[task_id] = task
+        await self._events.emit(TaskCompleted(task_id=task_id), event_id=task_id)
+        logfire.info("task completed {task_id}", task_id=task_id)
+        return task
+
 
 def create_server() -> FastMCP[None]:
     """Build an isolated MCP server with fresh events and task state."""
-    mcp: FastMCP[None] = FastMCP("mcp-harness")
+    mcp: FastMCP[None] = FastMCP(
+        "mcp-harness", providers=[SkillsDirectoryProvider(SKILLS_DIR)]
+    )
     events = EventsExtension()
     mcp.add_extension(events)
     _ = events.event(TASK_CREATED)(TaskCreated)
+    _ = events.event(TASK_COMPLETED)(TaskCompleted)
     store = TaskStore(events)
 
     async def create_task(description: str) -> Task:
         """Create a pending task for the given text."""
         return await store.create(description, "client")
 
+    def get_task(task_id: str) -> Task:
+        """Return the stored task."""
+        return store.get(task_id)
+
+    async def complete_task(task_id: str, result: TaskResult) -> Task:
+        """Complete a task with its result; repeated calls return the first result."""
+        return await store.complete(task_id, result)
+
     _ = mcp.add_tool(create_task)
+    _ = mcp.add_tool(get_task)
+    _ = mcp.add_tool(complete_task)
 
     return mcp
