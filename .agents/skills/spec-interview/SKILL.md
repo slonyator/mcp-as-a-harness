@@ -7,7 +7,9 @@ description: "Resolve material requirements gaps with the user and write or revi
 
 Read the feature brief, any existing spec, and the relevant interfaces and tests. For each unanswered question, distinguish what the repository establishes from what requires a product decision.
 
-Ask one decision at a time when the answer changes the next question. Group independent decisions when that saves a round. Give concrete options and a recommendation when the tradeoff is real. Keep routine, reversible choices moving and record any assumption that affects the outcome. Stop when the required behavior can be verified.
+In a standard interview, ask about decisions that change observable behavior, compatibility, failure semantics, or acceptance criteria. For every material decision you raise, give a concrete recommendation and explain the tradeoff. Ask dependent questions only after their prerequisites are settled. Group independent decisions when that saves a round. Make routine, reversible implementation choices and record assumptions that affect the outcome. Stop when the required behavior can be verified.
+
+Use a deeper interview when the user asks to pressure-test the design or when a decision is expensive to reverse. Examine the viable alternatives, their downstream consequences, and what happens when their assumptions fail. Bring the consequential choices and your recommendations to the user. Confirm agreement on those choices before handing off for implementation.
 
 Use the requested spec location or update the existing spec in place. For a new local spec without a destination, use `.workspace/tasks/<feature>/spec.md`. Capture the goal, observable behavior, failure cases, compatibility constraints, and acceptance criteria. Separate open decisions from agreed requirements. Keep decision rationale in a separate log only when requested or when maintaining an existing log.
 
