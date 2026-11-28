@@ -4,8 +4,16 @@ version = "0.1.0"
 description = "MCP harness"
 requires-python = ">=3.14"
 dependencies = [
+    "fastmcp==4.2.6",
+    "fastmcp-events==4.2.6",
     "logfire==6.0.1",
+    "pydantic==2.14.4",
 ]
+
+[project.optional-dependencies]
+mcp-server = []
+client-agent = ["pydantic-ai-slim[mcp,openai,anthropic]==2.77.0"]
+server-agent = ["pydantic-ai-slim[mcp,openai,anthropic]==2.77.0"]
 
 [dependency-groups]
 dev = [
@@ -60,6 +68,7 @@ max-complexity = 5
 "unittest.mock".msg = "Use pytest-mock's mocker fixture instead."
 
 [tool.mypy]
+plugins = ["pydantic.mypy"]
 files = ["src", "tests"]
 mypy_path = ["src"]
 python_version = "3.14"
@@ -92,6 +101,9 @@ enable_error_code = [
 show_error_code_links = true
 pretty = true
 
+[tool.pydantic-mypy]
+init_typed = true
+
 [tool.basedpyright]
 include = ["src", "tests"]
 pythonVersion = "3.14"
@@ -103,7 +115,7 @@ failOnWarnings = true
 [tool.pyrefly]
 project-includes = ["src", "tests"]
 use-ignore-files = false
-search-path = ["src"]
+search-path = ["src", "."]
 python-version = "3.14"
 preset = "strict"
 check-unannotated-defs = true
@@ -207,9 +219,3 @@ skip_empty = true
 
 [tool.deptry]
 known_first_party = ["mcp_harness"]
-
-[tool.tach]
-source_roots = ["src"]
-exact = true
-forbid_circular_dependencies = true
-root_module = "ignore"

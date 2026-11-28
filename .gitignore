@@ -23,3 +23,6 @@ tasks/
 # Local Claude Code state; only the skills link is tracked
 .claude/*
 !.claude/skills
+
+# Local secrets
+.env

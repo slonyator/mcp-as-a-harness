@@ -3,58 +3,58 @@ repos:
     hooks:
       - id: ruff-format
         name: ruff format
-        entry: uv run --locked ruff format
+        entry: uv run --locked --all-extras ruff format
         language: system
         types: [python]
       - id: ruff-check
         name: ruff check
-        entry: uv run --locked ruff check --fix
+        entry: uv run --locked --all-extras ruff check --fix
         language: system
         types: [python]
       - id: mypy
         name: mypy
-        entry: uv run --locked mypy
+        entry: uv run --locked --all-extras mypy
         language: system
         types: [python]
         pass_filenames: false
       - id: basedpyright
         name: basedpyright
-        entry: uv run --locked basedpyright
+        entry: uv run --locked --all-extras basedpyright
         language: system
         types: [python]
         pass_filenames: false
       # Explicit staged paths also work inside hidden worktree directories.
       - id: pyrefly
         name: pyrefly
-        entry: uv run --locked pyrefly check -c pyproject.toml
+        entry: uv run --locked --all-extras pyrefly check -c pyproject.toml
         language: system
         types: [python]
       - id: ty
         name: ty
-        entry: uv run --locked ty check
+        entry: uv run --locked --all-extras ty check
         language: system
         types: [python]
       - id: bandit
         name: bandit
-        entry: uv run --locked bandit -c pyproject.toml -r src
+        entry: uv run --locked --all-extras bandit -c pyproject.toml -r src
         language: system
         types: [python]
         pass_filenames: false
       - id: pylint
         name: pylint
-        entry: uv run --locked pylint src tests
+        entry: uv run --locked --all-extras pylint src tests
         language: system
         types: [python]
         pass_filenames: false
       - id: tach
         name: tach
-        entry: uv run --locked tach check
+        entry: uv run --locked --all-extras tach check
         language: system
         types: [python]
         pass_filenames: false
       - id: deptry
         name: deptry
-        entry: uv run --locked deptry src
+        entry: uv run --locked --all-extras deptry src
         language: system
         types: [python]
         pass_filenames: false

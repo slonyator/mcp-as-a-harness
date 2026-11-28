@@ -2,7 +2,7 @@
 
 ## Development
 
-- Use Python 3.14 and uv. Run `uv sync --locked` to install dependencies from
+- Use Python 3.14 and uv. Run `uv sync --locked --all-extras` to install dependencies from
   `uv.lock`.
 - Run `make check` for linting, all four type checkers, and pytest with the
   100% branch coverage requirement. The current targets skip while both
@@ -18,7 +18,7 @@ pins the Python SDK and includes a smoke target while the application is empty.
 ### Local smoke test
 
 ```sh
-uv sync --locked
+uv sync --locked --all-extras
 make logfire-smoke
 ```
 
