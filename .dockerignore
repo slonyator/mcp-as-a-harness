@@ -1,0 +1,10 @@
+.env
+.logfire/
+.venv/
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+__pycache__/
+.coverage
+.git/
+mcp-harness.md

@@ -5,29 +5,29 @@ check: lint typecheck test
 
 lint:
 ifneq ($(python_dirs),)
-	uv run --locked ruff format --check src tests
-	uv run --locked ruff check src tests
-	uv run --locked bandit -c pyproject.toml -r src
-	uv run --locked pylint src tests
-	uv run --locked tach check
-	uv run --locked deptry src
+	uv run --locked --all-extras ruff format --check src tests
+	uv run --locked --all-extras ruff check src tests
+	uv run --locked --all-extras bandit -c pyproject.toml -r src
+	uv run --locked --all-extras pylint src tests
+	uv run --locked --all-extras tach check
+	uv run --locked --all-extras deptry src
 else
 	@echo "Skipping lint: src and tests are absent."
 endif
 
 typecheck:
 ifneq ($(python_dirs),)
-	uv run --locked mypy
-	uv run --locked basedpyright
-	uv run --locked pyrefly check -c pyproject.toml src tests
-	uv run --locked ty check src tests
+	uv run --locked --all-extras mypy
+	uv run --locked --all-extras basedpyright
+	uv run --locked --all-extras pyrefly check -c pyproject.toml src tests
+	uv run --locked --all-extras ty check src tests
 else
 	@echo "Skipping typecheck: src and tests are absent."
 endif
 
 test:
 ifneq ($(python_dirs),)
-	uv run --locked pytest --cov
+	uv run --locked --all-extras pytest --cov
 else
 	@echo "Skipping test: src and tests are absent."
 endif
@@ -51,4 +51,4 @@ endef
 export logfire_smoke_code
 
 logfire-smoke:
-	LOGFIRE_SEND_TO_LOGFIRE="$(LOGFIRE_SEND_TO_LOGFIRE)" uv run --locked python -c "$$logfire_smoke_code"
+	LOGFIRE_SEND_TO_LOGFIRE="$(LOGFIRE_SEND_TO_LOGFIRE)" uv run --locked --all-extras python -c "$$logfire_smoke_code"
