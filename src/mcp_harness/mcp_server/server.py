@@ -1,5 +1,7 @@
 """FastMCP server factory with in-memory task state and native events."""
 
+from collections.abc import AsyncGenerator, Callable
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from pathlib import Path
 from typing import Final, Literal, final
 from uuid import uuid4
@@ -18,6 +20,7 @@ from mcp_harness.contract import (
     TaskCreated,
     TaskResult,
 )
+from mcp_harness.mcp_server.timer import AUTONOMOUS_DESCRIPTION, AutonomousTimer
 
 SKILLS_DIR: Final = Path(__file__).parent / "skills"
 type TaskSource = Literal["client", "timer"]
@@ -46,6 +49,10 @@ class TaskStore:
         )
         return task
 
+    async def create_autonomous(self) -> None:
+        """Create the predefined timer task through the shared creation path."""
+        _ = await self.create(AUTONOMOUS_DESCRIPTION, "timer")
+
     def get(self, task_id: str) -> Task:
         """Return the stored task or raise ToolError for an unknown ID."""
         try:
@@ -71,16 +78,32 @@ class TaskStore:
         return task
 
 
-def create_server() -> FastMCP[None]:
-    """Build an isolated MCP server with fresh events and task state."""
-    mcp: FastMCP[None] = FastMCP(
-        "mcp-harness", providers=[SkillsDirectoryProvider(SKILLS_DIR)]
-    )
+def _timer_lifespan(
+    timer: AutonomousTimer,
+) -> Callable[[FastMCP[None]], AbstractAsyncContextManager[None]]:
+    @asynccontextmanager
+    async def lifespan(_server: FastMCP[None]) -> AsyncGenerator[None]:
+        async with timer.running():
+            yield
+
+    return lifespan
+
+
+def create_server(*, autonomous_delay_seconds: float | None = None) -> FastMCP[None]:
+    """Build an isolated MCP server; a delay enables the one-shot timer task."""
     events = EventsExtension()
+    store = TaskStore(events)
+
+    timer = AutonomousTimer(store.create_autonomous, autonomous_delay_seconds)
+
+    mcp: FastMCP[None] = FastMCP(
+        "mcp-harness",
+        lifespan=_timer_lifespan(timer),
+        providers=[SkillsDirectoryProvider(SKILLS_DIR)],
+    )
     mcp.add_extension(events)
     _ = events.event(TASK_CREATED)(TaskCreated)
     _ = events.event(TASK_COMPLETED)(TaskCompleted)
-    store = TaskStore(events)
 
     async def create_task(description: str) -> Task:
         """Create a pending task for the given text."""
