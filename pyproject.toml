@@ -62,9 +62,13 @@ files = ["src", "tests"]
 mypy_path = ["src"]
 python_version = "3.14"
 strict = true
+disallow_any_expr = true
 disallow_any_explicit = true
 disallow_any_unimported = true
 disallow_any_decorated = true
+disallow_any_generics = true
+disallow_subclassing_any = true
+warn_return_any = true
 warn_unreachable = true
 warn_unused_configs = true
 strict_equality_for_none = true
@@ -91,15 +95,8 @@ include = ["src", "tests"]
 pythonVersion = "3.14"
 extraPaths = ["src"]
 typeCheckingMode = "all"
-reportUnusedCallResult = "none"
 enableTypeIgnoreComments = false
-reportMissingTypeStubs = "none"
 failOnWarnings = true
-
-[[tool.basedpyright.executionEnvironments]]
-root = "tests"
-extraPaths = ["src"]
-reportUnannotatedClassAttribute = "none"
 
 [tool.pyrefly]
 project-includes = ["src", "tests"]
