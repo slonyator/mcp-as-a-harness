@@ -9,6 +9,8 @@ Start from the requested behavior or task acceptance criteria. Find the smallest
 
 Run one focused test and confirm it fails for the intended reason. Implement the smallest correct change and rerun it. Repeat for materially distinct behavior, then refactor with passing tests. Assert observable results and state transitions. Use real in-process collaborators when practical and replace I/O, time, or remote services at stable boundaries when needed.
 
+After the focused red–green cycle, use local Sem with cloud sharing off to identify related regression tests, for example `sem impact --diff HEAD --tests` for uncommitted changes. Check that suggested tests cover the affected callers and include relevant new files and tests directly. Use source and existing tests if Sem is unavailable or local-only operation cannot be established.
+
 Run focused tests with `uv run --locked pytest <test-path>` and run the applicable repository checks before reporting completion. If `make check` skips a target, report the skip separately from checks that passed. Update a task checklist only when the work uses one and the criterion has evidence.
 
 For a designed task, use its reviewed Verification section as the implementation target. Map each criterion to the test or other evidence that proves it. If a material criterion is ambiguous or untestable, refine it through task-design and task-review before implementing that behavior. Direct TDD requests can establish the same contract inline.

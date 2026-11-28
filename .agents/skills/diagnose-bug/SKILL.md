@@ -11,4 +11,6 @@ Trace the failing value or state to the earliest point where it differs from the
 
 When a fix is in scope, verify that the same check fails on the old behavior and passes with the fix, then run relevant checks for neighboring behavior. If reproduction is blocked, report the strongest evidence, the missing input, and the remaining uncertainty.
 
+Use the sibling GitNexus skill to trace plausible execution paths when the fault crosses symbols or modules. Compare the indexed path with the actual run and confirm important edges in source.
+
 When Logfire is relevant, use the EU `slonyator/mcp-harness` project named in AGENTS.md. Correlate by trace or run ID, service, and time window. Follow the span hierarchy and failure attributes to narrow the cause, then reproduce the behavior locally when practical.

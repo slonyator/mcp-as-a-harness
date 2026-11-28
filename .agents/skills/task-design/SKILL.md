@@ -7,6 +7,8 @@ description: "Turn a sliced implementation task into a concrete design and verif
 
 Read the task and its source spec. Trace the public entry point and the existing behavior and tests it touches. Record the smallest design that satisfies the task, including any meaningful interface, state owner, dependency, or compatibility constraint. Ask about unresolved choices only when they change the behavior or verification contract.
 
+Use the sibling GitNexus skill when the task touches existing code. Trace the entry point and its callers to identify the verification seam and any compatibility cases the task must cover.
+
 Update the task in place with a **Verification** section. For each acceptance criterion, record:
 
 - **Setup and stimulus** — initial state or fixture, concrete input, and the public operation to exercise.
