@@ -201,6 +201,27 @@ async def test_events_skips_a_completion_fetched_after_connecting_but_finished_b
     assert logged_task_ids(capfire, RESULT_LOG) == [before.task_id, during.task_id]
 
 
+async def test_events_disconnecting_during_a_fetch_keeps_the_task_for_other_streams(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    gate = _gate_fetches(monkeypatch)
+    server = create_server()
+    app = create_app(lambda: connect(server), server, "test", attempts=1)
+    with tolerate_unclosed_push_stream():
+        async with (
+            serving(app) as served,
+            connect(server) as worker,
+            served.events() as remaining,
+        ):
+            async with served.events():
+                task = await create_and_complete(worker, "Some text.")
+                # Both streams receive the event and wait for the fetch.
+                await asyncio.sleep(FOLLOW_UP_WAIT)
+            gate.set()
+            event = await remaining.next_event()
+    assert event["id"] == task.task_id
+
+
 def _end_stream(
     monkeypatch: pytest.MonkeyPatch, module: str, error: Exception | None = None
 ) -> asyncio.Event:

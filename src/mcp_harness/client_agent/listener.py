@@ -103,7 +103,8 @@ class CompletionResults:
 
     async def get(self, task_id: str) -> Task:
         """Wait until the listener has fetched `task_id` and return the task."""
-        return await self._result(task_id)
+        # A stream that disconnects here must not cancel the others' result.
+        return await asyncio.shield(self._result(task_id))
 
     def _result(self, task_id: str) -> asyncio.Future[Task]:
         # A stream may ask for a task before the listener has seen its event.
