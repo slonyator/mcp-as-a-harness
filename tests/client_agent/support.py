@@ -39,9 +39,10 @@ from tests.server_agent.helpers import logs
 REPLY = "created"
 LOST: Final = "MCP events connection lost"
 REOPENED: Final = "MCP events connection reopened"
-# Logfire's numbers for the `info` and `warning` levels.
+# Logfire's numbers for the `info`, `warning` and `error` levels.
 INFO: Final = 9
 WARN: Final = 13
+ERROR: Final = 17
 _LOG_POLL_SECONDS: Final = 0.01
 _RESULT: Final = TaskResult(summary="Done.", keywords=["one", "two", "three"])
 _REQUEST_SPAN: Final = "GET /events"
