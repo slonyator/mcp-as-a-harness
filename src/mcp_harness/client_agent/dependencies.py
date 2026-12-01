@@ -3,9 +3,10 @@
 from collections.abc import AsyncGenerator
 from typing import Annotated, TypedDict
 
-from fastapi import Depends, Request
+from fastapi import Depends, HTTPException, Request, status
 from pydantic_ai import Agent
 
+from mcp_harness.client_agent.listener import ListenerStoppedError
 from mcp_harness.client_agent.streams import OpenStreams
 from mcp_harness.client_agent.tasks import Tasks
 from mcp_harness.contract import Task
@@ -49,7 +50,12 @@ async def get_completions(
     streams: Annotated[OpenStreams, Depends(get_streams)],
 ) -> AsyncGenerator[Task]:
     """Start following completions before the response to the caller starts."""
-    return streams.until_closed(await tasks.completions())
+    try:
+        completions = await tasks.completions()
+    except ListenerStoppedError as error:
+        detail = "Completion listener stopped"
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, detail) from error
+    return streams.until_closed(completions)
 
 
 type AgentDep = Annotated[ClientAgent, Depends(get_agent)]

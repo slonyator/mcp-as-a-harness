@@ -21,7 +21,7 @@ from mcp_harness.client_agent.dependencies import AppState
 from mcp_harness.client_agent.listener import (
     CompletionResults,
     Following,
-    record_completions,
+    start_listener,
     subscribe_from_now,
 )
 from mcp_harness.client_agent.routes import events_router, tasks_router
@@ -63,17 +63,16 @@ def create_app[TransportT: ClientTransport](
             results = CompletionResults()
             # Subscribed before startup ends: no later completion is missed.
             following = await events.call(_follow_from_now)
-            listener = asyncio.create_task(
-                record_completions(events, following, results)
-            )
+            listener = start_listener(events, following, results)
             try:
                 tasks = McpTasks(events, results)
                 yield {"agent": agent, "tasks": tasks, "streams": open_streams}
             finally:
-                # Stopped while the connection it uses is still open.
-                _ = listener.cancel()
-                with contextlib.suppress(asyncio.CancelledError):
-                    await listener
+                # Stopped while the connection it uses is still open. A listener
+                # that already failed was handled then, and is not awaited.
+                if listener.cancel():
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await listener
 
     app = FastAPI(title="MCP Harness client agent", lifespan=lifespan)
     app.add_exception_handler(McpUnavailableError, _mcp_unavailable)

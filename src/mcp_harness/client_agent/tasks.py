@@ -11,6 +11,7 @@ from fastmcp.client.transports import ClientTransport
 from mcp_harness.client_agent.connection import EventsConnection
 from mcp_harness.client_agent.listener import (
     CompletionResults,
+    ListenerStoppedError,
     completed_tasks,
     fetch_through,
     subscribe_from_now,
@@ -26,7 +27,11 @@ class Tasks(Protocol):
         ...
 
     async def completions(self) -> AsyncGenerator[Task]:
-        """Return a stream of every task completed after this call."""
+        """Return a stream of every task completed after this call.
+
+        Raises:
+            ListenerStoppedError: Completions are no longer recorded.
+        """
         ...
 
 
@@ -68,6 +73,14 @@ class McpTasks[TransportT: ClientTransport]:
 
     async def completions(self) -> AsyncGenerator[Task]:
         """Subscribe to task.completed and return the completed tasks."""
-        return await self.connection.call(
+        self._require_listener()
+        completions = await self.connection.call(
             lambda client: _subscribe(client, self.results)
         )
+        # Reconnecting closes the client the listener reads from.
+        self._require_listener()
+        return completions
+
+    def _require_listener(self) -> None:
+        if self.results.is_stopped:
+            raise ListenerStoppedError

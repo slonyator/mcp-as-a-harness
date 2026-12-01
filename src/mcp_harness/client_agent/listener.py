@@ -6,11 +6,13 @@ The listener resubscribes through the events connection when its server is lost.
 """
 
 import asyncio
+import functools
 from collections.abc import AsyncGenerator, Awaitable
 from contextlib import aclosing
 from dataclasses import dataclass
 from typing import Protocol
 
+import anyio
 import logfire
 from fastmcp import Client
 from fastmcp.client.transports import ClientTransport
@@ -88,6 +90,10 @@ class Following[TransportT: ClientTransport]:
     occurrences: Occurrences
 
 
+class ListenerStoppedError(Exception):
+    """The completion listener is no longer running."""
+
+
 class CompletionResults:
     """The completed tasks the listener has fetched, kept by task ID.
 
@@ -97,6 +103,36 @@ class CompletionResults:
     def __init__(self) -> None:
         """Start without any result, with the listener running."""
         self._results: dict[str, asyncio.Future[Task | None]] = {}
+        self._stopped: bool = False
+        self._waiting: set[anyio.CancelScope] = set()
+
+    @property
+    def is_stopped(self) -> bool:
+        """Whether the listener has stopped, so no further result will arrive."""
+        return self._stopped
+
+    def stop(self) -> None:
+        """Record that the listener has stopped and end every wait on it."""
+        self._stopped = True
+        for scope in self._waiting:
+            scope.cancel()
+
+    async def unless_stopped[T](self, awaitable: Awaitable[T]) -> T:
+        """Return the awaited value, unless the listener stops first.
+
+        Raises:
+            ListenerStoppedError: The listener stopped; the wait is cancelled.
+        """
+        # The scope covers one wait, so the same task enters and leaves it.
+        with anyio.CancelScope() as scope:
+            if self._stopped:
+                scope.cancel()
+            self._waiting.add(scope)
+            try:
+                return await awaitable
+            finally:
+                self._waiting.remove(scope)
+        raise ListenerStoppedError
 
     def is_resolved(self, task_id: str) -> bool:
         """Whether the listener has already handled `task_id`."""
@@ -196,15 +232,41 @@ async def record_completions[TransportT: ClientTransport](
         following = await _resubscribe(connection, following.occurrences.cursor)
 
 
+def _listener_done(results: CompletionResults, listener: asyncio.Task[None]) -> None:
+    results.stop()
+    # Cancelling is how the app stops its listener; ending any other way is a
+    # failure. A stream that merely ended leaves no exception to record.
+    if not listener.cancelled():
+        logfire.error("completion listener failed", _exc_info=listener.exception())
+
+
+def start_listener[TransportT: ClientTransport](
+    connection: EventsConnection[TransportT],
+    following: Following[TransportT],
+    results: CompletionResults,
+) -> asyncio.Task[None]:
+    """Run `record_completions` in a task that stops `results` when it is done.
+
+    A listener that is done is not restarted. Cancel the task to stop it.
+    """
+    listener = asyncio.create_task(record_completions(connection, following, results))
+    listener.add_done_callback(functools.partial(_listener_done, results))
+    return listener
+
+
 async def completed_tasks(
     subscription: Occurrences, results: CompletionResults
 ) -> AsyncGenerator[Task]:
     """Return the listener's task for every event on a stream's own subscription.
 
-    Tasks that could not be fetched are skipped.
+    Tasks that could not be fetched are skipped. The stream ends when the
+    listener stops.
     """
     async with aclosing(aiter(subscription)) as occurrences:
-        async for occurrence in occurrences:
-            task = await results.get(task_completed_from(occurrence).task_id)
-            if task is not None:
-                yield task
+        try:
+            while occurrence := await results.unless_stopped(anext(occurrences, None)):
+                task = await results.get(task_completed_from(occurrence).task_id)
+                if task is not None:
+                    yield task
+        except ListenerStoppedError:
+            return

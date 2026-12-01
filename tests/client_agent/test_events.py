@@ -23,6 +23,7 @@ from mcp_harness.client_agent.listener import (
     completed_tasks,
     fetch_task,
     record_completions,
+    subscribe_from_now,
 )
 from mcp_harness.contract import GET_TASK, TASK_COMPLETED, Task
 from mcp_harness.mcp_server import create_server
@@ -309,6 +310,68 @@ def _end_stream(
     return gate
 
 
+@pytest.mark.parametrize(
+    "error",
+    [
+        RuntimeError("stream lost"),
+        MCPError(code=-32000, message="Connection closed"),
+        None,
+    ],
+    ids=["runtime-error", "mcp-error", "stream-ends"],
+)
+async def test_events_end_and_refuse_when_the_listener_stops(
+    capfire: CaptureLogfire,
+    monkeypatch: pytest.MonkeyPatch,
+    error: Exception | None,
+) -> None:
+    gate = _end_stream(monkeypatch, "api", error)
+    server = create_server()
+    app = create_app(lambda: connect(server), server, "test", attempts=1)
+    with tolerate_unclosed_push_stream():
+        async with serving(app) as served:
+            async with served.events() as stream:
+                gate.set()
+                assert await stream.rest() == ""
+            async with asyncio.timeout(EVENT_TIMEOUT):
+                refused = await served.http.get("/events")
+            posted = await served.post_task({"text": "Some text."})
+    assert refused.status_code == 503
+    assert refused.content == b'{"detail":"Completion listener stopped"}'
+    assert posted.status_code == 201
+    [log] = logs(capfire, "completion listener failed")
+    assert log.attributes is not None
+    assert log.attributes["logfire.level_num"] == SeverityNumber.ERROR.value
+    recorded: list[str] = [] if error is None else ["exception"]
+    assert [event.name for event in log.events or []] == recorded
+
+
+async def test_events_connected_just_before_the_listener_stops_end(
+    capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    held = _hold_subscriptions(monkeypatch)
+    lost = _end_stream(monkeypatch, "api")
+    server = create_server()
+    app = create_app(lambda: connect(server), server, "test", attempts=1)
+    with tolerate_unclosed_push_stream():
+        async with serving(app) as served, served.events() as stream:
+            lost.set()
+            await wait_for_logs(capfire, "completion listener failed", 1)
+            held.set()
+            assert await stream.rest() == ""
+
+
+async def test_events_end_when_their_own_subscription_ends(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ended = _end_stream(monkeypatch, "tasks")
+    server = create_server()
+    app = create_app(lambda: connect(server), server, "test", attempts=1)
+    with tolerate_unclosed_push_stream():
+        async with serving(app) as served, served.events() as stream:
+            ended.set()
+            assert await stream.rest() == ""
+
+
 @final
 class _InvalidFirstResult(Middleware):
     """Answer the first get_task with content that breaks the tool's schema."""
@@ -348,6 +411,31 @@ async def test_events_skips_a_task_whose_result_breaks_the_tool_schema(
     assert logged_task_ids(capfire, "task result failed {task_id}") == [failed.task_id]
     assert logged_task_ids(capfire, RESULT_LOG) == [fetched.task_id]
     assert logs(capfire, "completion listener failed") == []
+
+
+async def test_events_are_refused_when_the_listener_stops_while_they_subscribe(
+    capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lost = _end_stream(monkeypatch, "api")
+
+    async def subscribe_as_the_listener_stops[TransportT: ClientTransport](
+        client: Client[TransportT],
+    ) -> EventSubscription:
+        lost.set()
+        await wait_for_logs(capfire, "completion listener failed", 1)
+        return await subscribe_from_now(client)
+
+    monkeypatch.setattr(
+        "mcp_harness.client_agent.tasks.subscribe_from_now",
+        subscribe_as_the_listener_stops,
+    )
+    server = create_server()
+    app = create_app(lambda: connect(server), server, "test", attempts=1)
+    with tolerate_unclosed_push_stream():
+        async with serving(app) as served, served.events() as stream:
+            body = await stream.rest()
+    assert stream.status == 503
+    assert body == '{"detail":"Completion listener stopped"}'
 
 
 async def test_events_stream_fails_when_its_subscription_fails_on_a_live_client(
