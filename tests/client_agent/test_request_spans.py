@@ -55,3 +55,18 @@ async def test_a_model_run_without_a_task_records_an_exception(
     assert span.attributes is not None
     assert span.attributes["http.status_code"] == 502
     assert _exception_types(span) == ["fastapi.exceptions.HTTPException"]
+
+
+async def test_an_unknown_task_records_no_exception(capfire: CaptureLogfire) -> None:
+    server = create_server()
+    app = create_app(lambda: connect(server), server, "test", attempts=1)
+    with logfire.instrument_fastapi(app):
+        async with serving(app) as served:
+            response = await served.http.get("/tasks/nope")
+    span = _request_span(capfire, "GET /tasks/{task_id}")
+    assert response.status_code == 404
+    assert response.headers["content-type"] == "application/json"
+    assert response.content == b'{"detail":"Unknown task_id: nope"}'
+    assert span.attributes is not None
+    assert span.attributes["http.status_code"] == 404
+    assert _exception_types(span) == []
