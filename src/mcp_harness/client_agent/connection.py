@@ -11,6 +11,7 @@ from contextlib import (
 from typing import Final, final
 
 import httpx2
+import logfire
 from fastmcp import Client
 from fastmcp.client.transports import ClientTransport, StreamableHttpTransport
 from fastmcp.exceptions import McpError
@@ -90,7 +91,7 @@ class EventsConnection[TransportT: ClientTransport]:
 
     async def open(self) -> None:
         """Make the first connection; raise ConnectionFailedError if none works."""
-        self._client = await self._enter()
+        self._client = await self._enter(self._connect)
 
     async def call[ResultT](
         self, operation: Callable[[Client[TransportT]], Awaitable[ResultT]]
@@ -106,18 +107,33 @@ class EventsConnection[TransportT: ClientTransport]:
         with suppress(*TRANSPORT_ERRORS):
             await stack.aclose()
 
-    async def _enter(self) -> Client[TransportT]:
-        client = connect_with_retry(
-            self._connect, attempts=self._attempts, sleep=self._sleep
-        )
+    async def _enter(
+        self, connect: Callable[[], AbstractAsyncContextManager[Client[TransportT]]]
+    ) -> Client[TransportT]:
+        client = connect_with_retry(connect, attempts=self._attempts, sleep=self._sleep)
         return await self._stack.enter_async_context(client)
 
     async def _live_client(self) -> Client[TransportT]:
         if self._client is not None and self._client.is_connected():
             return self._client
-        await self.aclose()
-        self._client = await self._enter()
+        return await self._reconnect()
+
+    async def _reconnect(self) -> Client[TransportT]:
+        await self._mark_lost()
+        attempt = 0
+
+        def counted() -> AbstractAsyncContextManager[Client[TransportT]]:
+            nonlocal attempt
+            attempt += 1
+            return self._connect()
+
+        self._client = await self._enter(counted)
+        logfire.info("MCP events connection reopened", attempt=attempt)
         return self._client
+
+    async def _mark_lost(self) -> None:
+        logfire.warning("MCP events connection lost")
+        await self.aclose()
 
 
 @asynccontextmanager
