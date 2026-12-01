@@ -5,11 +5,8 @@ Run with `make e2e`; it needs Docker and a `.env` with a real provider key.
 
 import asyncio
 import logging
-import os
 import re
 import time
-import uuid
-from collections.abc import Iterator
 
 import pytest
 
@@ -22,55 +19,21 @@ from mcp_harness.contract import (
 )
 from tests.e2e.client_api import Streamed, read_task, submit
 from tests.e2e.stack import (
-    ROOT,
+    LLM_TIMEOUT,
+    STACK_MARKS,
+    STARTUP_TIMEOUT,
+    TEXT,
     Stack,
-    compose,
-    docker_path,
-    free_port,
     timer_task_id,
-    wait_for_log,
 )
 
-pytestmark = [
-    pytest.mark.asyncio,
-    pytest.mark.skipif(
-        os.environ.get("MCP_HARNESS_E2E") != "1",
-        reason="set MCP_HARNESS_E2E=1 (or run `make e2e`) to run the real stack",
-    ),
-    pytest.mark.skipif(docker_path() is None, reason="docker is not installed"),
-]
+pytestmark = list(STACK_MARKS)
 
 LOGGER = logging.getLogger(__name__)
 
-TEXT = (
-    "Honeybees pollinate flowers and crops, and the collapse of bee colonies "
-    "threatens global food production."
-)
 TOPIC = re.compile(
     r"bee|honey|pollinat|colon|crop|flower|food|agricultur", re.IGNORECASE
 )
-TIMER_DELAY_SECONDS = 20
-STARTUP_TIMEOUT = 180.0
-LLM_TIMEOUT = 240.0
-
-
-@pytest.fixture(scope="module")
-def stack() -> Iterator[Stack]:
-    """Start the three services in a unique Compose project."""
-    if not (ROOT / ".env").is_file():
-        pytest.skip("e2e needs a .env with a real provider key")
-    project = f"mcp-harness-e2e-{uuid.uuid4().hex[:8]}"
-    running = Stack(project, free_port(), free_port(), TIMER_DELAY_SECONDS)
-    try:
-        _ = compose(running, "up", "--build", "-d")
-        _ = wait_for_log(
-            running, "server-agent", "subscribed to task.created", STARTUP_TIMEOUT
-        )
-        _ = wait_for_log(running, "client-agent", "Uvicorn running on", STARTUP_TIMEOUT)
-        LOGGER.info("compose project %s on port %d", project, running.port)
-        yield running
-    finally:
-        _ = compose(running, "down", "--rmi", "local", "-v", "--remove-orphans")
 
 
 @pytest.fixture(scope="module")
