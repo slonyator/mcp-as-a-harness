@@ -10,7 +10,9 @@ import logfire
 from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
 from fastmcp.skills.provider import SkillsDirectoryProvider
+from fastmcp.tools import ToolResult
 from fastmcp_events import EventsExtension
+from pydantic import BaseModel
 
 from mcp_harness.contract import (
     TASK_COMPLETED,
@@ -24,6 +26,14 @@ from mcp_harness.mcp_server.timer import AUTONOMOUS_DESCRIPTION, AutonomousTimer
 
 SKILLS_DIR: Final = Path(__file__).parent / "skills"
 type TaskSource = Literal["client", "timer"]
+
+
+class _AdvertisedOutput(BaseModel):
+    output_schema: dict[str, object]
+
+
+def _unknown_task(task_id: str) -> str:
+    return f"Unknown task_id: {task_id}"
 
 
 @final
@@ -53,13 +63,16 @@ class TaskStore:
         """Create the predefined timer task through the shared creation path."""
         _ = await self.create(AUTONOMOUS_DESCRIPTION, "timer")
 
+    def find(self, task_id: str) -> Task | None:
+        """Return the stored task, or None for an unknown ID."""
+        return self._tasks.get(task_id)
+
     def get(self, task_id: str) -> Task:
         """Return the stored task or raise ToolError for an unknown ID."""
-        try:
-            return self._tasks[task_id]
-        except KeyError:
-            msg = f"Unknown task_id: {task_id}"
-            raise ToolError(msg) from None
+        task = self.find(task_id)
+        if task is None:
+            raise ToolError(_unknown_task(task_id))
+        return task
 
     async def complete(self, task_id: str, result: TaskResult) -> Task:
         """Complete a task once, emit task.completed and log; first result wins."""
@@ -109,16 +122,25 @@ def create_server(*, autonomous_delay_seconds: float | None = None) -> FastMCP[N
         """Create a pending task for the given text."""
         return await store.create(description, "client")
 
-    def get_task(task_id: str) -> Task:
+    def get_task(task_id: str) -> Task | ToolResult:
         """Return the stored task."""
-        return store.get(task_id)
+        task = store.find(task_id)
+        if task is None:
+            # An expected miss is returned: FastMCP records and logs what a tool raises.
+            return ToolResult(content=_unknown_task(task_id), is_error=True)
+        return task
 
     async def complete_task(task_id: str, result: TaskResult) -> Task:
         """Complete a task with its result; repeated calls return the first result."""
         return await store.complete(task_id, result)
 
-    _ = mcp.add_tool(create_task)
-    _ = mcp.add_tool(get_task)
+    created = mcp.add_tool(create_task)
+    # FastMCP derives no output schema from a return type that includes ToolResult,
+    # so get_task advertises the one derived for create_task's Task.
+    advertised = _AdvertisedOutput.model_validate_json(
+        created.model_dump_json(include={"output_schema"})
+    )
+    _ = mcp.tool(get_task, output_schema=advertised.output_schema)
     _ = mcp.add_tool(complete_task)
 
     return mcp

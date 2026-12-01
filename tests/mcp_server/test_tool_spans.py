@@ -11,9 +11,11 @@ from opentelemetry.sdk.trace import ReadableSpan
 from mcp_harness.contract import (
     COMPLETE_TASK,
     CREATE_TASK,
+    GET_TASK,
     TaskResult,
     complete_task_arguments,
     create_task_arguments,
+    get_task_arguments,
 )
 from mcp_harness.mcp_server import create_server
 from tests.conftest import connect
@@ -37,6 +39,19 @@ def _error_logs(caplog: pytest.LogCaptureFixture) -> list[str]:
         for record in caplog.records
         if record.levelno >= logging.ERROR
     ]
+
+
+async def test_an_unknown_task_is_not_a_server_error(
+    capfire: CaptureLogfire, caplog: pytest.LogCaptureFixture
+) -> None:
+    async with connect(create_server()) as client:
+        with pytest.raises(ToolError) as raised:
+            _ = await client.call_tool(GET_TASK, get_task_arguments("nope"))
+
+    span = server_span(capfire, f"tools/call {GET_TASK}")
+    assert str(raised.value) == "Unknown task_id: nope"
+    assert exception_types(span) == []
+    assert _error_logs(caplog) == []
 
 
 async def test_completing_an_unknown_task_records_an_exception(
