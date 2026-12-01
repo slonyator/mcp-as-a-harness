@@ -1,8 +1,13 @@
-"""Client-agent test doubles: a scripted model."""
+"""Client-agent test support: a scripted model, a worker and span checks."""
 
-from collections.abc import Awaitable, Callable
-from typing import final
+from collections.abc import Awaitable, Callable, Generator
+from contextlib import contextmanager
+from typing import Final, final
 
+import logfire
+from fastapi import FastAPI
+from logfire.testing import CaptureLogfire
+from opentelemetry.sdk.trace import ReadableSpan
 from pydantic import TypeAdapter
 from pydantic_ai.messages import (
     ModelMessage,
@@ -12,11 +17,65 @@ from pydantic_ai.messages import (
 )
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
-from mcp_harness.contract import CREATE_TASK, create_task_arguments
+from mcp_harness.contract import (
+    COMPLETE_TASK,
+    CREATE_TASK,
+    Task,
+    TaskResult,
+    complete_task_arguments,
+    create_task_arguments,
+    task_from_result,
+)
+from tests.conftest import InMemoryClient
+from tests.server_agent.helpers import logs
 
 REPLY = "created"
+_RESULT: Final = TaskResult(summary="Done.", keywords=["one", "two", "three"])
+_REQUEST_SPAN: Final = "GET /events"
+# FastAPI emits a native span of the same name when the app is not instrumented.
+_INSTRUMENTATION: Final = "opentelemetry.instrumentation.fastapi"
 _RESPONSE = TypeAdapter(ModelResponse)
 type BeforeToolCall = Callable[[str], Awaitable[None]]
+
+
+async def create_and_complete(client: InMemoryClient, description: str) -> Task:
+    """Create a task and complete it, as a client and a worker would."""
+    created = task_from_result(
+        await client.call_tool(CREATE_TASK, create_task_arguments(description))
+    )
+    arguments = complete_task_arguments(created.task_id, _RESULT)
+    return task_from_result(await client.call_tool(COMPLETE_TASK, arguments))
+
+
+@contextmanager
+def instrumented(app: FastAPI) -> Generator[None]:
+    """Trace the app's requests as `__main__` does."""
+    with logfire.instrument_fastapi(app):
+        yield
+
+
+def request_spans(capfire: CaptureLogfire) -> list[ReadableSpan]:
+    """The exported, finished `GET /events` request spans."""
+    return [
+        span
+        for span in capfire.exporter.exported_spans
+        if span.name == _REQUEST_SPAN
+        and span.instrumentation_scope is not None
+        and span.instrumentation_scope.name == _INSTRUMENTATION
+        and span.attributes is not None
+        and span.attributes.get("logfire.span_type") == "span"
+    ]
+
+
+def assert_request_span_holds_the_result_log(capfire: CaptureLogfire) -> None:
+    """One finished request span is the parent of the `task result` log."""
+    [request] = request_spans(capfire)
+    [log] = logs(capfire, "task result {task_id}")
+    context = request.get_span_context()
+    assert context is not None
+    assert log.parent is not None
+    assert log.parent.trace_id == context.trace_id
+    assert log.parent.span_id == context.span_id
 
 
 def _tool_call(tool_name: str, arguments: dict[str, object]) -> ModelResponse:

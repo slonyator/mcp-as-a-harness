@@ -6,6 +6,7 @@ from typing import Annotated, TypedDict
 from fastapi import Depends, Request
 from pydantic_ai import Agent
 
+from mcp_harness.client_agent.streams import OpenStreams
 from mcp_harness.client_agent.tasks import Tasks
 from mcp_harness.contract import Task
 
@@ -17,6 +18,7 @@ class AppState(TypedDict):
 
     agent: ClientAgent
     tasks: Tasks
+    streams: OpenStreams
 
 
 class AppRequest(Request[AppState]):
@@ -37,11 +39,17 @@ def get_tasks(request: AppRequest) -> Tasks:
     return request.state["tasks"]
 
 
+def get_streams(request: AppRequest) -> OpenStreams:
+    """Return the registry that ends event streams on shutdown."""
+    return request.state["streams"]
+
+
 async def get_completions(
     tasks: Annotated[Tasks, Depends(get_tasks)],
+    streams: Annotated[OpenStreams, Depends(get_streams)],
 ) -> AsyncGenerator[Task]:
     """Start following completions before the response to the caller starts."""
-    return await tasks.completions()
+    return streams.until_closed(await tasks.completions())
 
 
 type AgentDep = Annotated[ClientAgent, Depends(get_agent)]

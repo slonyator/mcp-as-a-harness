@@ -1,10 +1,14 @@
 import importlib.util
 from collections.abc import Callable
+from typing import Final
 
 import pytest
 from fastapi import FastAPI
+from pydantic import BaseModel, InstanceOf, TypeAdapter
 
 from mcp_harness.client_agent import __main__ as entry
+from mcp_harness.client_agent.server import Server
+from mcp_harness.client_agent.streams import OpenStreams
 
 type Call = tuple[object, ...]
 
@@ -17,13 +21,33 @@ VARIABLES = (
 )
 
 
+class _ServerConfig(BaseModel):
+    """The server settings that the entry point chooses."""
+
+    app: InstanceOf[FastAPI]
+    host: str
+    port: int
+    timeout_graceful_shutdown: int
+
+
+# uvicorn types parts of its config with `Any`; read it through the model.
+_SERVER_CONFIG: Final = TypeAdapter(_ServerConfig)
+
+
 def _record_app(monkeypatch: pytest.MonkeyPatch, calls: list[Call]) -> None:
     """Replace the app factory and the server, recording how they are used."""
     app = FastAPI()
+    app_streams: list[OpenStreams] = []
 
     def create_app(
-        connect: Callable[[], object], server: str, model: str, *, attempts: int
+        connect: Callable[[], object],
+        server: str,
+        model: str,
+        *,
+        attempts: int,
+        streams: OpenStreams,
     ) -> FastAPI:
+        app_streams.append(streams)
         calls.append(("create", connect(), server, model, attempts))
         return app
 
@@ -31,15 +55,22 @@ def _record_app(monkeypatch: pytest.MonkeyPatch, calls: list[Call]) -> None:
         assert target is app
         calls.append(("instrument fastapi",))
 
-    def run(
-        target: FastAPI, *, host: str, port: int, timeout_graceful_shutdown: int
-    ) -> None:
-        assert target is app
-        calls.append(("run", host, port, timeout_graceful_shutdown))
+    def run(server: Server) -> None:
+        config = _SERVER_CONFIG.validate_python(server.config, from_attributes=True)
+        assert config.app is app
+        # Shutting down the server must end the streams of the app it serves.
+        assert [server.streams] == app_streams
+        timeout = config.timeout_graceful_shutdown
+        calls.append(("run", config.host, config.port, timeout))
+
+    def force_flush() -> bool:
+        calls.append(("flush",))
+        return True
 
     monkeypatch.setattr("mcp_harness.client_agent.api.create_app", create_app)
     monkeypatch.setattr("logfire.instrument_fastapi", instrument_fastapi)
-    monkeypatch.setattr("uvicorn.run", run)
+    monkeypatch.setattr("mcp_harness.client_agent.server.Server.run", run)
+    monkeypatch.setattr("logfire.force_flush", force_flush)
 
 
 def _record(monkeypatch: pytest.MonkeyPatch) -> list[Call]:
@@ -76,6 +107,7 @@ def test_main_serves_the_instrumented_app_with_defaults(
         ("create", f"client for {url}", url, MODEL, 20),
         ("instrument fastapi",),
         ("run", "127.0.0.1", 8001, 5),
+        ("flush",),
     ]
 
 
@@ -89,7 +121,7 @@ def test_main_reads_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("MCP_HARNESS_CLIENT_PORT", "9000")
     entry.main()
     assert ("create", f"client for {url}", url, MODEL, 3) in calls
-    assert calls[-1] == ("run", "::1", 9000, 5)
+    assert calls[-2] == ("run", "::1", 9000, 5)
 
 
 @pytest.mark.parametrize("value", [None, ""], ids=["unset", "empty"])
@@ -115,4 +147,19 @@ def test_main_module_entry_point(monkeypatch: pytest.MonkeyPatch) -> None:
     assert spec is not None
     assert spec.loader is not None
     spec.loader.exec_module(importlib.util.module_from_spec(spec))
-    assert calls[-1] == ("run", "127.0.0.1", 8001, 5)
+    assert calls[-2:] == [("run", "127.0.0.1", 8001, 5), ("flush",)]
+
+
+def test_main_flushes_when_the_server_fails_to_start(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("MCP_HARNESS_MODEL", MODEL)
+    calls = _record(monkeypatch)
+
+    def fail_to_start(_server: Server) -> None:
+        raise SystemExit(3)
+
+    monkeypatch.setattr("mcp_harness.client_agent.server.Server.run", fail_to_start)
+    with pytest.raises(SystemExit):
+        entry.main()
+    assert calls[-1] == ("flush",)

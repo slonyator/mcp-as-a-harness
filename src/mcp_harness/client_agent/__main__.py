@@ -9,12 +9,14 @@ import uvicorn
 
 from mcp_harness import telemetry
 from mcp_harness.client_agent import api, connection
+from mcp_harness.client_agent.server import Server
+from mcp_harness.client_agent.streams import OpenStreams
 
 DEFAULT_MCP_URL: Final = "http://127.0.0.1:8000/mcp"
 DEFAULT_CONNECT_ATTEMPTS: Final = 20
 DEFAULT_HOST: Final = "127.0.0.1"
 DEFAULT_PORT: Final = 8001
-# An open event stream never finishes on its own, so shutdown must not wait for it.
+# The server ends the event streams itself; this bounds any other unfinished request.
 SHUTDOWN_TIMEOUT_SECONDS: Final = 5
 MODEL_UNSET_MESSAGE: Final = (
     "MCP_HARNESS_MODEL is not set; set it to a PydanticAI model string such as "
@@ -23,7 +25,7 @@ MODEL_UNSET_MESSAGE: Final = (
 
 
 def main() -> None:
-    """Configure telemetry, then serve the instrumented app until stopped."""
+    """Configure telemetry, serve the instrumented app until stopped, then flush."""
     telemetry.configure("client-agent")
     logfire.instrument_pydantic_ai()
     model = os.environ.get("MCP_HARNESS_MODEL", "")
@@ -36,11 +38,16 @@ def main() -> None:
     host = os.environ.get("MCP_HARNESS_CLIENT_HOST", DEFAULT_HOST)
     port = int(os.environ.get("MCP_HARNESS_CLIENT_PORT", str(DEFAULT_PORT)))
     connect = functools.partial(connection.open_client, url)
-    app = api.create_app(connect, url, model, attempts=attempts)
+    streams = OpenStreams()
+    app = api.create_app(connect, url, model, attempts=attempts, streams=streams)
     _ = logfire.instrument_fastapi(app)
-    uvicorn.run(
+    config = uvicorn.Config(
         app, host=host, port=port, timeout_graceful_shutdown=SHUTDOWN_TIMEOUT_SECONDS
     )
+    try:
+        Server(config, streams).run()
+    finally:
+        _ = logfire.force_flush()
 
 
 if __name__ == "__main__":
