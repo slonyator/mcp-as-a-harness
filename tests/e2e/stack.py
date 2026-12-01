@@ -1,7 +1,6 @@
 """Typed helpers that drive the real Docker Compose stack through the CLI."""
 
 import asyncio
-import contextlib
 import os
 import re
 import shutil
@@ -14,10 +13,7 @@ from typing import Final, cast
 ROOT: Final = Path(__file__).resolve().parents[2]
 OVERRIDE: Final = Path(__file__).with_name("compose.override.yaml")
 POLL_SECONDS: Final = 1.0
-_CHUNK: Final = 4096
 _ID: Final = "[0-9a-f]{32}"
-_DISPLAY_LINES: Final = 3
-_STOP_SECONDS: Final = 30.0
 
 
 @dataclass(frozen=True)
@@ -26,6 +22,7 @@ class Stack:
 
     project: str
     port: int
+    client_port: int
     delay_seconds: int
 
     @property
@@ -33,14 +30,10 @@ class Stack:
         """MCP endpoint published on the host."""
         return f"http://127.0.0.1:{self.port}/mcp"
 
-
-@dataclass(frozen=True)
-class Displayed:
-    """What the client CLI printed for one completed task."""
-
-    task_id: str
-    summary: str
-    keywords: list[str]
+    @property
+    def client_url(self) -> str:
+        """Client agent API published on the host."""
+        return f"http://127.0.0.1:{self.client_port}"
 
 
 def docker_path() -> str | None:
@@ -69,6 +62,7 @@ def _environment(stack: Stack) -> dict[str, str]:
     return {
         **os.environ,
         "MCP_HARNESS_E2E_PORT": str(stack.port),
+        "MCP_HARNESS_E2E_CLIENT_PORT": str(stack.client_port),
         "MCP_HARNESS_AUTONOMOUS_DELAY_SECONDS": str(stack.delay_seconds),
     }
 
@@ -126,76 +120,3 @@ def timer_task_id(stack: Stack, timeout: float) -> str:
     """Wait for and return the ID of the timer-created task."""
     pattern = rf"task created {_ID} source=timer"
     return wait_for_log(stack, "mcp-server", pattern, timeout).split()[2]
-
-
-def _displayed(output: str, task_id: str) -> Displayed | None:
-    head = f"task {task_id} completed\n"
-    _, found, tail = output.replace("\r\n", "\n").partition(head)
-    lines = tail.split("\n")
-    if not found or len(lines) < _DISPLAY_LINES:
-        return None
-    summary = lines[0].removeprefix("summary: ").strip()
-    words = lines[1].removeprefix("keywords: ").split(",")
-    return Displayed(task_id, summary, [word.strip() for word in words])
-
-
-def run_client(stack: Stack, text: str, timeout: float) -> Displayed:
-    """Type `text` into the real client CLI and return its displayed result."""
-    argv = _command(stack, "run", "--build", "--rm", "-T", "client-agent")
-    return asyncio.run(_run_client(stack, argv, text, timeout))
-
-
-async def _run_client(
-    stack: Stack, argv: list[str], text: str, limit: float
-) -> Displayed:
-    deadline = time.monotonic() + limit
-    client = await asyncio.create_subprocess_exec(
-        *argv,
-        cwd=ROOT,
-        env=_environment(stack),
-        stdin=asyncio.subprocess.PIPE,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.DEVNULL,
-    )
-    try:
-        if client.stdin is None or client.stdout is None:  # pragma: no cover
-            msg = "client pipes were not created"
-            raise RuntimeError(msg)
-        client.stdin.write(f"{text}\n".encode())
-        await client.stdin.drain()
-        return await _read_result(stack, client.stdout, deadline)
-    finally:
-        await _stop(client)
-
-
-async def _stop(client: asyncio.subprocess.Process) -> None:
-    """End the CLI by closing stdin, killing it only if it will not exit."""
-    if client.stdin is not None:
-        client.stdin.close()
-    try:
-        async with asyncio.timeout(_STOP_SECONDS):
-            _ = await client.wait()
-    except TimeoutError:
-        client.kill()
-        _ = await client.wait()
-    if client.stdout is not None:
-        _ = await client.stdout.read()
-
-
-async def _read_result(
-    stack: Stack, stdout: asyncio.StreamReader, deadline: float
-) -> Displayed:
-    pattern = rf"task created {_ID} source=client"
-    left = deadline - time.monotonic()
-    line = await asyncio.to_thread(wait_for_log, stack, "mcp-server", pattern, left)
-    task_id = line.split()[2]
-    output = ""
-    with contextlib.suppress(TimeoutError):
-        async with asyncio.timeout(deadline - time.monotonic()):
-            while chunk := await stdout.read(_CHUNK):
-                output += chunk.decode(errors="replace")
-                found = _displayed(output, task_id)
-                if found is not None:
-                    return found
-    msg = f"client never displayed task {task_id}; output tail: {output[-600:]!r}"
-    raise RuntimeError(msg)
