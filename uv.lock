@@ -1298,6 +1298,7 @@ dependencies = [
     { name = "fastmcp" },
     { name = "fastmcp-events" },
     { name = "logfire" },
+    { name = "mcp" },
     { name = "pydantic" },
 ]
 
@@ -1343,6 +1344,7 @@ requires-dist = [
     { name = "httpx2", marker = "extra == 'client-agent'", specifier = "==2.16.2" },
     { name = "logfire", specifier = "==6.0.1" },
     { name = "logfire", extras = ["fastapi"], marker = "extra == 'client-agent'", specifier = "==6.0.1" },
+    { name = "mcp", specifier = "==2.3.0" },
     { name = "pydantic", specifier = "==2.14.4" },
     { name = "pydantic-ai-slim", extras = ["mcp", "openai", "anthropic"], marker = "extra == 'client-agent'", specifier = "==2.77.0" },
     { name = "pydantic-ai-slim", extras = ["mcp", "openai", "anthropic"], marker = "extra == 'server-agent'", specifier = "==2.77.0" },

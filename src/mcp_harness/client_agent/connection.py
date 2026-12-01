@@ -14,8 +14,10 @@ import httpx2
 import logfire
 from fastmcp import Client
 from fastmcp.client.transports import ClientTransport, StreamableHttpTransport
-from fastmcp.exceptions import McpError, ToolError
+from fastmcp.exceptions import ToolError
 from fastmcp_events import EventsClientExtension
+
+from mcp_harness.client_agent.mcp_errors import PROTOCOL_ERROR
 
 RETRY_INTERVAL_SECONDS: Final = 1.0
 
@@ -23,11 +25,7 @@ type HttpClient = Client[StreamableHttpTransport]
 type Sleep = Callable[[float], Awaitable[None]]
 
 # What a client whose server went away raises, also on leaving its context.
-# `MCPError.__init__` takes `Any`, so mypy rejects every reference to the class.
-TRANSPORT_ERRORS: Final[tuple[type[Exception], ...]] = (
-    httpx2.TransportError,
-    McpError,  # type: ignore[misc]
-)
+TRANSPORT_ERRORS: Final = (httpx2.TransportError, PROTOCOL_ERROR)
 
 
 class ConnectionFailedError(Exception):
