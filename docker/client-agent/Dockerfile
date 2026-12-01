@@ -21,4 +21,6 @@ ENV PATH="/app/.venv/bin:${PATH}" \
     PYTHONPATH=/app/src \
     PYTHONUNBUFFERED=1
 
+EXPOSE 8001
+
 CMD ["python", "-m", "mcp_harness.client_agent"]

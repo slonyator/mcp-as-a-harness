@@ -7,12 +7,20 @@ dependencies = [
     "fastmcp==4.2.6",
     "fastmcp-events==4.2.6",
     "logfire==6.0.1",
+    "mcp==2.3.0",
     "pydantic==2.14.4",
 ]
 
 [project.optional-dependencies]
 mcp-server = []
-client-agent = ["pydantic-ai-slim[mcp,openai,anthropic]==2.77.0"]
+client-agent = [
+    "anyio==4.16.0",
+    "fastapi==0.165.0",
+    "httpx2==2.16.2",
+    "logfire[fastapi]==6.0.1",
+    "pydantic-ai-slim[mcp,openai,anthropic]==2.77.0",
+    "uvicorn==0.55.0",
+]
 server-agent = ["pydantic-ai-slim[mcp,openai,anthropic]==2.77.0"]
 
 [dependency-groups]
@@ -20,6 +28,7 @@ dev = [
     "bandit[toml]==1.9.4",
     "basedpyright==1.40.2",
     "deptry==0.25.1",
+    "httpx2==2.16.2",
     "hypothesis==6.168.1",
     "mypy==2.4.0",
     "prek==0.5.3",
@@ -103,6 +112,12 @@ pretty = true
 
 [tool.pydantic-mypy]
 init_typed = true
+
+# FastAPI's route decorators return Callable[[DecoratedCallable], ...],
+# whose TypeVar is bound to Callable[..., Any]. Other modules stay strict.
+[[tool.mypy.overrides]]
+module = ["mcp_harness.client_agent.routes"]
+disallow_any_expr = false
 
 [tool.basedpyright]
 include = ["src", "tests"]

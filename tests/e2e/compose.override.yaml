@@ -1,5 +1,9 @@
-# Test-only: publish the MCP server on a free loopback port chosen per run.
+# Test-only: publish both servers on free loopback ports chosen per run.
 services:
   mcp-server:
     ports:
       - "127.0.0.1:${MCP_HARNESS_E2E_PORT}:8000"
+  client-agent:
+    # Replace, not extend, so the stack never claims the default port 8001.
+    ports: !override
+      - "127.0.0.1:${MCP_HARNESS_E2E_CLIENT_PORT}:8001"

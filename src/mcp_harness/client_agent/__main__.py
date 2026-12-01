@@ -1,17 +1,23 @@
-"""Run the interactive client agent against the MCP server."""
+"""Serve the client agent over HTTP: `python -m mcp_harness.client_agent`."""
 
-import asyncio
 import functools
 import os
 from typing import Final
 
 import logfire
+import uvicorn
 
 from mcp_harness import telemetry
-from mcp_harness.client_agent import cli, connection
+from mcp_harness.client_agent import api, connection
+from mcp_harness.client_agent.server import Server
+from mcp_harness.client_agent.streams import OpenStreams
 
 DEFAULT_MCP_URL: Final = "http://127.0.0.1:8000/mcp"
 DEFAULT_CONNECT_ATTEMPTS: Final = 20
+DEFAULT_HOST: Final = "127.0.0.1"
+DEFAULT_PORT: Final = 8001
+# The server ends the event streams itself; this bounds any other unfinished request.
+SHUTDOWN_TIMEOUT_SECONDS: Final = 5
 MODEL_UNSET_MESSAGE: Final = (
     "MCP_HARNESS_MODEL is not set; set it to a PydanticAI model string such as "
     "openai:<model> or anthropic:<model>."
@@ -19,7 +25,7 @@ MODEL_UNSET_MESSAGE: Final = (
 
 
 def main() -> None:
-    """Configure telemetry, then run the CLI until EOF."""
+    """Configure telemetry, serve the instrumented app until stopped, then flush."""
     telemetry.configure("client-agent")
     logfire.instrument_pydantic_ai()
     model = os.environ.get("MCP_HARNESS_MODEL", "")
@@ -29,11 +35,19 @@ def main() -> None:
     attempts = int(
         os.environ.get("MCP_HARNESS_CONNECT_ATTEMPTS", str(DEFAULT_CONNECT_ATTEMPTS))
     )
+    host = os.environ.get("MCP_HARNESS_CLIENT_HOST", DEFAULT_HOST)
+    port = int(os.environ.get("MCP_HARNESS_CLIENT_PORT", str(DEFAULT_PORT)))
     connect = functools.partial(connection.open_client, url)
+    streams = OpenStreams()
+    app = api.create_app(connect, url, model, attempts=attempts, streams=streams)
+    _ = logfire.instrument_fastapi(app)
+    config = uvicorn.Config(
+        app, host=host, port=port, timeout_graceful_shutdown=SHUTDOWN_TIMEOUT_SECONDS
+    )
     try:
-        asyncio.run(cli.serve(connect, model, attempts=attempts))
-    except connection.ConnectionFailedError as error:
-        raise SystemExit(str(error)) from error
+        Server(config, streams).run()
+    finally:
+        _ = logfire.force_flush()
 
 
 if __name__ == "__main__":

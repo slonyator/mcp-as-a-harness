@@ -1,6 +1,7 @@
 """Shared in-memory MCP helpers and fixtures for every test package."""
 
 import asyncio
+import gc
 import warnings
 from collections.abc import AsyncGenerator, Generator
 from contextlib import aclosing, asynccontextmanager, contextmanager
@@ -70,6 +71,8 @@ def tolerate_unclosed_push_stream() -> Generator[None]:
 
     The first scope in installs the filter and the last one out restores it,
     so overlapping or out-of-order scopes in different tasks stay protected.
+    The last one out also collects garbage, so a stream kept alive by a
+    reference cycle warns while the filter is still in place.
     """
     if _tolerance.users == 0:
         _tolerance.scope = warnings.catch_warnings()
@@ -82,6 +85,7 @@ def tolerate_unclosed_push_stream() -> Generator[None]:
     finally:
         _tolerance.users -= 1
         if _tolerance.users == 0:
+            _ = gc.collect()
             _tolerance.scope.__exit__(None, None, None)
 
 
