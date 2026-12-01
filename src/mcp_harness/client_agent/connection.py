@@ -92,6 +92,7 @@ class EventsConnection[TransportT: ClientTransport]:
         self._sleep = sleep
         self._stack = AsyncExitStack()
         self._client: Client[TransportT] | None = None
+        self._reconnecting: asyncio.Task[Client[TransportT]] | None = None
 
     async def open(self) -> None:
         """Make the first connection; raise ConnectionFailedError if none works."""
@@ -120,7 +121,12 @@ class EventsConnection[TransportT: ClientTransport]:
     async def _live_client(self) -> Client[TransportT]:
         if self._client is not None and self._client.is_connected():
             return self._client
-        return await self._reconnect()
+        reconnecting = self._reconnecting
+        if reconnecting is None or reconnecting.done():
+            # One reconnect per outage episode, whoever notices it first.
+            reconnecting = asyncio.create_task(self._reconnect())
+            self._reconnecting = reconnecting
+        return await reconnecting
 
     async def _reconnect(self) -> Client[TransportT]:
         await self._mark_lost()

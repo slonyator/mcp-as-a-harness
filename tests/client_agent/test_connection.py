@@ -1,3 +1,4 @@
+import asyncio
 from collections.abc import AsyncGenerator, Callable, Collection
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from typing import Final, final
@@ -204,4 +205,41 @@ async def test_events_connection_gives_up_and_tries_again_on_the_next_call(
         with pytest.raises(McpUnavailableError):
             await events.call(_ping)
         assert connector.calls == 1 + 3 + 3
+    assert _connection_logs(capfire) == [(LOST, WARN, None)]
+
+
+async def _same_client(client: InMemoryClient) -> InMemoryClient:
+    return client
+
+
+async def test_events_connection_shares_one_reconnect_between_concurrent_calls(
+    monkeypatch: pytest.MonkeyPatch, capfire: CaptureLogfire
+) -> None:
+    connector = _Connector(monkeypatch)
+    async with open_events_connection(connector, attempts=3) as events:
+        connector.kill()
+        first, second = await asyncio.gather(
+            events.call(_same_client), events.call(_same_client)
+        )
+    assert connector.calls == 1 + 1
+    assert first is second is connector.clients[-1]
+    assert _connection_logs(capfire) == [(LOST, WARN, None), (REOPENED, INFO, 1)]
+
+
+async def test_events_connection_gives_concurrent_calls_the_same_failure(
+    monkeypatch: pytest.MonkeyPatch, capfire: CaptureLogfire
+) -> None:
+    connector = _Connector(monkeypatch, failing=range(2, 100))
+
+    async def sleep(_seconds: float) -> None:
+        await asyncio.sleep(0)
+
+    async with open_events_connection(connector, attempts=3, sleep=sleep) as events:
+        connector.kill()
+        first, second = await asyncio.gather(
+            events.call(_ping), events.call(_ping), return_exceptions=True
+        )
+    assert connector.calls == 1 + 3
+    assert isinstance(first, McpUnavailableError)
+    assert first is second
     assert _connection_logs(capfire) == [(LOST, WARN, None)]
