@@ -49,7 +49,7 @@ only `contract` and `telemetry`.
 |---|---|
 | `POST /tasks` with `{"text": "..."}` | `201` with `{"task_id": "...", "reply": "..."}`. Blank text is `422`; a model run that creates no task is `502`. |
 | `GET /tasks/{task_id}` | The task: `task_id`, `description`, `status` and `result`. Unknown ID is `404`. |
-| `GET /events` | Server-Sent Events: one `task.completed` event (`id` is the task ID, `data` the task) for every task completed while connected. |
+| `GET /events` | Server-Sent Events: one `task.completed` event (`id` is the task ID, `data` the task) for every task completed while connected. The stream ends when the client agent shuts down. |
 
 The interactive API documentation is at `http://127.0.0.1:8001/docs`. To run the
 client agent without Compose, start the MCP server, export
@@ -171,8 +171,6 @@ provider key (R1/R2 not verified: no provider key).
 - Restart `client-agent` after restarting `mcp-server`: its events connection
   does not recover, so `GET /tasks/{task_id}` and `/events` can keep failing
   while `POST /tasks` works.
-- Stopping the client agent with event streams open takes about 5 s, after which
-  uvicorn cancels them and logs a `CancelledError` for each.
 - A protocol error exits the event agent and Compose restarts it
   (`restart: on-failure`).
 - The timer fires once per server process.
