@@ -90,17 +90,34 @@ class EventsConnection[TransportT: ClientTransport]:
 
     async def open(self) -> None:
         """Make the first connection; raise ConnectionFailedError if none works."""
-        client = connect_with_retry(
-            self._connect, attempts=self._attempts, sleep=self._sleep
-        )
-        self._client = await self._stack.enter_async_context(client)
+        self._client = await self._enter()
+
+    async def call[ResultT](
+        self, operation: Callable[[Client[TransportT]], Awaitable[ResultT]]
+    ) -> ResultT:
+        """Run `operation` on a connected client, replacing a dead one first."""
+        return await operation(await self._live_client())
 
     async def aclose(self) -> None:
         """Close the current client, even one whose server went away."""
         stack, self._stack = self._stack, AsyncExitStack()
+        self._client = None
         # `suppress` also removes these errors from an exception group.
         with suppress(*TRANSPORT_ERRORS):
             await stack.aclose()
+
+    async def _enter(self) -> Client[TransportT]:
+        client = connect_with_retry(
+            self._connect, attempts=self._attempts, sleep=self._sleep
+        )
+        return await self._stack.enter_async_context(client)
+
+    async def _live_client(self) -> Client[TransportT]:
+        if self._client is not None and self._client.is_connected():
+            return self._client
+        await self.aclose()
+        self._client = await self._enter()
+        return self._client
 
 
 @asynccontextmanager

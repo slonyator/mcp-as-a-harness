@@ -127,6 +127,10 @@ class _Connector:
         self._monkeypatch.setattr(client, "is_connected", _disconnected)
 
 
+async def _tool_names(client: InMemoryClient) -> set[str]:
+    return {tool.name for tool in await client.list_tools()}
+
+
 async def test_events_connection_closes_a_dead_client_without_raising(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -135,3 +139,20 @@ async def test_events_connection_closes_a_dead_client_without_raising(
         connector.kill()
         await events.aclose()
     assert connector.calls == 1
+
+
+async def test_events_connection_reconnects_a_dead_client(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    connector = _Connector(monkeypatch, failing={2, 3})
+    sleeps: list[float] = []
+
+    async def sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+
+    async with open_events_connection(connector, attempts=5, sleep=sleep) as events:
+        connector.kill()
+        names = await events.call(_tool_names)
+    assert names == TOOL_NAMES
+    assert connector.calls == 1 + 3
+    assert sleeps == [1.0, 1.0]
