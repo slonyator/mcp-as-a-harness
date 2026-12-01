@@ -1,7 +1,9 @@
 """HTTP routes of the client agent."""
 
+from typing import Annotated
+
 from fastapi import APIRouter, status
-from pydantic import BaseModel
+from pydantic import BaseModel, StringConstraints
 
 from mcp_harness.client_agent.agent import Submission, handle_input
 from mcp_harness.client_agent.dependencies import AgentDep
@@ -12,7 +14,7 @@ tasks_router = APIRouter(prefix="/tasks", tags=["tasks"])
 class NewTask(BaseModel):
     """The text to turn into a task."""
 
-    text: str
+    text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 
 
 async def create_task(new_task: NewTask, agent: AgentDep) -> Submission:

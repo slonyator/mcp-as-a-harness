@@ -4,7 +4,12 @@ import pytest
 from pydantic import TypeAdapter
 
 from mcp_harness.client_agent.api import create_app
-from mcp_harness.contract import GET_TASK, get_task_arguments, task_from_result
+from mcp_harness.contract import (
+    CREATE_TASK,
+    GET_TASK,
+    get_task_arguments,
+    task_from_result,
+)
 from mcp_harness.mcp_server import create_server
 from tests.client_agent.asgi import serving
 from tests.client_agent.support import REPLY, CreateTaskModel
@@ -29,3 +34,20 @@ async def test_post_tasks_creates_a_pending_task_and_returns_its_id() -> None:
     assert scripted.prompts == ["Summarize this text."]
     assert task.description == "Summarize this text."
     assert task.status == "pending"
+
+
+@pytest.mark.parametrize("payload", [{"text": ""}, {"text": " \n\t "}, {}])
+async def test_post_tasks_rejects_blank_text_without_running_the_model(
+    payload: dict[str, str],
+) -> None:
+    server = create_server()
+    scripted = CreateTaskModel()
+    app = create_app(lambda: connect(server), server, scripted.model, attempts=1)
+    async with serving(app) as served:
+        rejected = await served.post_task(payload)
+        assert scripted.tool_names == []
+        accepted = await served.post_task({"text": "  Some text.  "})
+    assert rejected.status_code == 422
+    assert accepted.status_code == 201
+    assert scripted.prompts == ["Some text."]
+    assert scripted.tool_names == [[CREATE_TASK], [CREATE_TASK]]
