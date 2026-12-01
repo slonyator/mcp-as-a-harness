@@ -13,6 +13,7 @@ from mcp_harness.client_agent.agent import create_agent
 from mcp_harness.client_agent.connection import connect_with_retry
 from mcp_harness.client_agent.dependencies import AppState
 from mcp_harness.client_agent.routes import tasks_router
+from mcp_harness.client_agent.tasks import McpTasks
 
 
 def create_app[TransportT: ClientTransport](
@@ -27,8 +28,8 @@ def create_app[TransportT: ClientTransport](
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncGenerator[AppState]:
         agent = create_agent(server, model)
-        async with connect_with_retry(connect, attempts=attempts), agent:
-            yield {"agent": agent}
+        async with connect_with_retry(connect, attempts=attempts) as client, agent:
+            yield {"agent": agent, "tasks": McpTasks(client)}
 
     app = FastAPI(title="MCP Harness client agent", lifespan=lifespan)
     app.include_router(tasks_router)

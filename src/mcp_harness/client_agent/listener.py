@@ -26,6 +26,14 @@ def format_result(task: Task) -> str:
     return f"task {task.task_id} completed\nsummary: {summary}\nkeywords: {keywords}\n"
 
 
+async def fetch_task[TransportT: ClientTransport](
+    client: Client[TransportT], task_id: str
+) -> Task:
+    """Call get_task on the server."""
+    arguments = get_task_arguments(task_id)
+    return task_from_result(await client.call_tool(GET_TASK, arguments))
+
+
 async def display_completions[TransportT: ClientTransport](
     client: Client[TransportT], subscription: EventSubscription, output: TextIO
 ) -> None:
@@ -33,8 +41,7 @@ async def display_completions[TransportT: ClientTransport](
     async with aclosing(aiter(subscription)) as occurrences:
         async for occurrence in occurrences:
             completed = task_completed_from(occurrence)
-            arguments = get_task_arguments(completed.task_id)
-            task = task_from_result(await client.call_tool(GET_TASK, arguments))
+            task = await fetch_task(client, completed.task_id)
             logfire.info("task result {task_id}", task_id=task.task_id)
             _ = output.write(format_result(task))
             output.flush()

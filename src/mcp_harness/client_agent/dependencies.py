@@ -5,6 +5,8 @@ from typing import Annotated, TypedDict
 from fastapi import Depends, Request
 from pydantic_ai import Agent
 
+from mcp_harness.client_agent.tasks import Tasks
+
 type ClientAgent = Agent[None, str]
 
 
@@ -12,6 +14,7 @@ class AppState(TypedDict):
     """What the lifespan makes available to every request."""
 
     agent: ClientAgent
+    tasks: Tasks
 
 
 class AppRequest(Request[AppState]):
@@ -27,4 +30,10 @@ def get_agent(request: AppRequest) -> ClientAgent:
     return request.state["agent"]
 
 
+def get_tasks(request: AppRequest) -> Tasks:
+    """Return task access over the client that the lifespan connected."""
+    return request.state["tasks"]
+
+
 type AgentDep = Annotated[ClientAgent, Depends(get_agent)]
+type TasksDep = Annotated[Tasks, Depends(get_tasks)]

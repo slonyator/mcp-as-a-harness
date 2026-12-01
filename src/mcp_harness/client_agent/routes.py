@@ -3,6 +3,7 @@
 from typing import Annotated
 
 from fastapi import APIRouter, HTTPException, status
+from fastmcp.exceptions import ToolError
 from pydantic import BaseModel, StringConstraints
 
 from mcp_harness.client_agent.agent import (
@@ -10,7 +11,8 @@ from mcp_harness.client_agent.agent import (
     Submission,
     handle_input,
 )
-from mcp_harness.client_agent.dependencies import AgentDep
+from mcp_harness.client_agent.dependencies import AgentDep, TasksDep
+from mcp_harness.contract import Task
 
 tasks_router = APIRouter(prefix="/tasks", tags=["tasks"])
 
@@ -29,7 +31,16 @@ async def create_task(new_task: NewTask, agent: AgentDep) -> Submission:
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(error)) from error
 
 
+async def read_task(task_id: str, tasks: TasksDep) -> Task:
+    """Return the task as stored on the MCP server."""
+    try:
+        return await tasks.get(task_id)
+    except ToolError as error:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(error)) from error
+
+
 # Registered by call: strict mypy rejects the `Any` in the decorators' types.
 tasks_router.add_api_route(
     "", create_task, methods=["POST"], status_code=status.HTTP_201_CREATED
 )
+tasks_router.add_api_route("/{task_id}", read_task, methods=["GET"])
