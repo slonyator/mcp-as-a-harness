@@ -1,7 +1,7 @@
 import asyncio
 from collections.abc import AsyncGenerator, Callable, Collection
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
-from typing import Final, final
+from typing import final
 
 import httpx2
 import pytest
@@ -18,13 +18,10 @@ from mcp_harness.client_agent.connection import (
 )
 from mcp_harness.contract import TOOL_NAMES
 from mcp_harness.mcp_server import create_server
+from tests.client_agent.support import INFO, LOST, REOPENED, WARN, connection_logs
 from tests.conftest import EVENT_TIMEOUT, InMemoryClient, connect
 
 pytestmark = pytest.mark.asyncio
-
-# Logfire's numbers for the `info` and `warning` levels.
-INFO: Final = 9
-WARN: Final = 13
 
 
 def _flaky(
@@ -135,23 +132,6 @@ class _Connector:
         self._monkeypatch.setattr(client, "is_connected", _disconnected)
 
 
-LOST = "MCP events connection lost"
-REOPENED = "MCP events connection reopened"
-
-
-def _connection_logs(capfire: CaptureLogfire) -> list[tuple[str, object, object]]:
-    """The connection's logs as emitted: message, level number and `attempt`."""
-    return [
-        (
-            span.name,
-            span.attributes["logfire.level_num"],
-            span.attributes.get("attempt"),
-        )
-        for span in capfire.exporter.exported_spans
-        if span.name in {LOST, REOPENED} and span.attributes is not None
-    ]
-
-
 async def _tool_names(client: InMemoryClient) -> set[str]:
     return {tool.name for tool in await client.list_tools()}
 
@@ -185,7 +165,7 @@ async def test_events_connection_reconnects_a_dead_client(
     assert names == TOOL_NAMES
     assert connector.calls == 1 + 3
     assert sleeps == [1.0, 1.0]
-    assert _connection_logs(capfire) == [(LOST, WARN, None), (REOPENED, INFO, 3)]
+    assert connection_logs(capfire) == [(LOST, WARN, None), (REOPENED, INFO, 3)]
 
 
 async def test_events_connection_gives_up_and_tries_again_on_the_next_call(
@@ -206,7 +186,7 @@ async def test_events_connection_gives_up_and_tries_again_on_the_next_call(
         with pytest.raises(McpUnavailableError):
             await events.call(_ping)
         assert connector.calls == 1 + 3 + 3
-    assert _connection_logs(capfire) == [(LOST, WARN, None)]
+    assert connection_logs(capfire) == [(LOST, WARN, None)]
 
 
 async def _same_client(client: InMemoryClient) -> InMemoryClient:
@@ -224,7 +204,7 @@ async def test_events_connection_shares_one_reconnect_between_concurrent_calls(
         )
     assert connector.calls == 1 + 1
     assert first is second is connector.clients[-1]
-    assert _connection_logs(capfire) == [(LOST, WARN, None), (REOPENED, INFO, 1)]
+    assert connection_logs(capfire) == [(LOST, WARN, None), (REOPENED, INFO, 1)]
 
 
 async def test_events_connection_gives_concurrent_calls_the_same_failure(
@@ -243,7 +223,7 @@ async def test_events_connection_gives_concurrent_calls_the_same_failure(
     assert connector.calls == 1 + 3
     assert isinstance(first, McpUnavailableError)
     assert first is second
-    assert _connection_logs(capfire) == [(LOST, WARN, None)]
+    assert connection_logs(capfire) == [(LOST, WARN, None)]
 
 
 @final
@@ -324,7 +304,7 @@ async def test_events_connection_reruns_an_operation_that_lost_its_client(
     assert result == "done"
     assert operation.clients == connector.clients
     assert len(connector.clients) == 2
-    assert _connection_logs(capfire) == [(LOST, WARN, None), (REOPENED, INFO, 1)]
+    assert connection_logs(capfire) == [(LOST, WARN, None), (REOPENED, INFO, 1)]
 
 
 async def test_events_connection_gives_up_when_the_new_client_dies_too(
@@ -339,7 +319,7 @@ async def test_events_connection_gives_up_when_the_new_client_dies_too(
         # Each dead client is reported once, also by the call that follows.
         assert await events.call(operation) == "done"
     assert isinstance(raised.value.__cause__, httpx2.ConnectError)
-    assert _connection_logs(capfire) == [
+    assert connection_logs(capfire) == [
         (LOST, WARN, None),
         (REOPENED, INFO, 1),
         (LOST, WARN, None),
@@ -368,7 +348,7 @@ async def test_events_connection_passes_on_errors_of_a_live_client(
     assert raised.value is error
     assert len(runs) == 1
     assert connector.calls == 1
-    assert _connection_logs(capfire) == []
+    assert connection_logs(capfire) == []
 
 
 async def test_events_connection_passes_on_a_tool_error_without_rerunning(
@@ -431,7 +411,7 @@ async def test_events_connection_reports_a_client_lost_to_two_callers_once(
         with pytest.raises(McpUnavailableError):
             await events.call(die_and_be_replaced)
     assert connector.calls == 3
-    assert [message for message, _, _ in _connection_logs(capfire)] == [
+    assert [message for message, _, _ in connection_logs(capfire)] == [
         LOST,
         REOPENED,
         LOST,

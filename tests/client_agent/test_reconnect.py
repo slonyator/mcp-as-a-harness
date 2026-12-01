@@ -1,0 +1,68 @@
+"""The client agent keeps working across an MCP server restart.
+
+The MCP server is real: Streamable HTTP on a loopback port, stopped and started
+again under the running app.
+"""
+
+import functools
+
+import pytest
+from fastapi import FastAPI
+from logfire.testing import CaptureLogfire
+
+from mcp_harness.client_agent.api import create_app
+from mcp_harness.client_agent.connection import open_client
+from mcp_harness.contract import (
+    CREATE_TASK,
+    Task,
+    create_task_arguments,
+    task_from_result,
+)
+from tests.client_agent.asgi import Served, serving
+from tests.client_agent.http_server import RestartableMcpServer
+from tests.client_agent.support import INFO, LOST, REOPENED, WARN, connection_logs
+from tests.conftest import tolerate_unclosed_push_stream
+
+pytestmark = [
+    pytest.mark.asyncio,
+    # Client and server share this process, so Logfire sees its own context
+    # arrive over HTTP and warns, as it does for unintended distributed tracing.
+    pytest.mark.filterwarnings("ignore:Found propagated context:RuntimeWarning"),
+]
+
+
+def _app(mcp: RestartableMcpServer) -> FastAPI:
+    connect = functools.partial(open_client, mcp.url)
+    return create_app(connect, mcp.url, "test", attempts=1)
+
+
+async def _create_elsewhere(mcp: RestartableMcpServer, description: str) -> Task:
+    """Create a task through a client of its own."""
+    async with open_client(mcp.url) as client:
+        arguments = create_task_arguments(description)
+        return task_from_result(await client.call_tool(CREATE_TASK, arguments))
+
+
+async def _stop_under_an_open_stream(mcp: RestartableMcpServer, app: Served) -> None:
+    """Stop the server while a stream is open, which kills the events client."""
+    async with app.events() as stream:
+        await mcp.stop()
+        assert await stream.rest() == ""
+
+
+async def test_get_task_works_after_mcp_server_restart(
+    capfire: CaptureLogfire,
+) -> None:
+    with tolerate_unclosed_push_stream():
+        async with RestartableMcpServer() as mcp, serving(_app(mcp)) as served:
+            lost = await _create_elsewhere(mcp, "Before the restart.")
+            await _stop_under_an_open_stream(mcp, served)
+            await mcp.start()
+            created = await _create_elsewhere(mcp, "After the restart.")
+            found = await served.http.get(f"/tasks/{created.task_id}")
+            forgotten = await served.http.get(f"/tasks/{lost.task_id}")
+    assert found.status_code == 200
+    assert Task.model_validate_json(found.content) == created
+    assert created.status == "pending"
+    assert forgotten.status_code == 404
+    assert connection_logs(capfire) == [(LOST, WARN, None), (REOPENED, INFO, 1)]

@@ -1,4 +1,4 @@
-"""Client-agent test support: a scripted model, a worker and span checks."""
+"""Client-agent test support: a scripted model, a worker and telemetry checks."""
 
 from collections.abc import Awaitable, Callable, Generator
 from contextlib import contextmanager
@@ -30,6 +30,11 @@ from tests.conftest import InMemoryClient
 from tests.server_agent.helpers import logs
 
 REPLY = "created"
+LOST: Final = "MCP events connection lost"
+REOPENED: Final = "MCP events connection reopened"
+# Logfire's numbers for the `info` and `warning` levels.
+INFO: Final = 9
+WARN: Final = 13
 _RESULT: Final = TaskResult(summary="Done.", keywords=["one", "two", "three"])
 _REQUEST_SPAN: Final = "GET /events"
 # FastAPI emits a native span of the same name when the app is not instrumented.
@@ -76,6 +81,19 @@ def assert_request_span_holds_the_result_log(capfire: CaptureLogfire) -> None:
     assert log.parent is not None
     assert log.parent.trace_id == context.trace_id
     assert log.parent.span_id == context.span_id
+
+
+def connection_logs(capfire: CaptureLogfire) -> list[tuple[str, object, object]]:
+    """The events connection's logs: message, level number and `attempt`."""
+    return [
+        (
+            span.name,
+            span.attributes["logfire.level_num"],
+            span.attributes.get("attempt"),
+        )
+        for span in capfire.exporter.exported_spans
+        if span.name in {LOST, REOPENED} and span.attributes is not None
+    ]
 
 
 def _tool_call(tool_name: str, arguments: dict[str, object]) -> ModelResponse:
