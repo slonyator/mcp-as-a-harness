@@ -21,7 +21,7 @@ from mcp_harness.client_agent.server import Server
 from mcp_harness.client_agent.streams import OpenStreams
 from mcp_harness.mcp_server import create_server
 from tests.client_agent.support import (
-    assert_request_span_holds_the_result_log,
+    assert_request_span_holds_its_subscription,
     create_and_complete,
     instrumented,
 )
@@ -78,7 +78,7 @@ async def test_shutdown_ends_open_streams_and_exports_their_request_spans(
                 # The body ends normally; a cut connection would raise here.
                 assert [line async for line in lines] == [""]
                 await serving
-            assert_request_span_holds_the_result_log(capfire)
+            assert_request_span_holds_its_subscription(capfire)
     assert [r.message for r in caplog.records if r.levelno >= logging.ERROR] == []
 
 

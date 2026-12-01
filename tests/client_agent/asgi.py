@@ -15,7 +15,7 @@ import httpx2
 from fastapi import FastAPI
 from pydantic import BaseModel, TypeAdapter
 
-from tests.conftest import EVENT_TIMEOUT
+from tests.conftest import EVENT_TIMEOUT, tolerate_unclosed_push_stream
 
 BASE_URL: Final = "http://client-agent"
 
@@ -166,7 +166,11 @@ async def serving(app: FastAPI) -> AsyncGenerator[Served]:
         request_scope: Scope = {**scope, "state": dict(state)}
         await served(request_scope, receive, send)
 
-    async with _lifespan(served, state):
-        transport = httpx2.ASGITransport(app=with_state)
-        async with httpx2.AsyncClient(transport=transport, base_url=BASE_URL) as http:
-            yield Served(http, with_state)
+    # The lifespan's completion listener holds a push stream in every app.
+    with tolerate_unclosed_push_stream():
+        async with _lifespan(served, state):
+            transport = httpx2.ASGITransport(app=with_state)
+            async with httpx2.AsyncClient(
+                transport=transport, base_url=BASE_URL
+            ) as http:
+                yield Served(http, with_state)

@@ -17,8 +17,9 @@ flowchart TD
 ```
 
 - **`client-agent`:** FastAPI app. A PydanticAI agent, limited to
-  `create_task`, turns each posted text into a task. Each `/events` connection
-  subscribes to `task.completed` and streams the results.
+  `create_task`, turns each posted text into a task. One listener fetches and
+  logs each `task.completed` result once and streams it to every connected
+  `/events` client.
 - **`mcp-server`:** exposes tools, typed events and a skill, keeps task state in
   memory and creates one autonomous task with an internal timer.
 - **`server-agent`:** subscribes to `task.created`, loads the skill over MCP and
@@ -49,7 +50,7 @@ only `contract` and `telemetry`.
 |---|---|
 | `POST /tasks` with `{"text": "..."}` | `201` with `{"task_id": "...", "reply": "..."}`. Blank text is `422`; a model run that creates no task is `502`. |
 | `GET /tasks/{task_id}` | The task: `task_id`, `description`, `status` and `result`. Unknown ID is `404`; an unreachable MCP server is `503`. |
-| `GET /events` | Server-Sent Events: one `task.completed` event (`id` is the task ID, `data` the task) for every task completed while connected. The stream ends when the client agent shuts down or the MCP server goes away. An unreachable MCP server is `503`. |
+| `GET /events` | Server-Sent Events: one `task.completed` event (`id` is the task ID, `data` the task) for every task completed while connected. The stream ends when the client agent shuts down, the MCP server goes away or the completion listener fails. An unreachable MCP server is `503`, and so is a failed listener. |
 
 The interactive API documentation is at `http://127.0.0.1:8001/docs`. To run the
 client agent without Compose, start the MCP server, export
@@ -141,7 +142,7 @@ Clean up with `docker compose down --rmi local`.
    `event received task.created <id>`,
    `skill loaded skill://task-processing/SKILL.md for <id>`, `agent run <id>`,
    `task completed <id>`, `task result <id>`. The client logs `task result` once
-   per connected event stream, so connect before posting. The timer task also
+   per completion, whether or not a stream is connected. The timer task also
    appears on a stream connected within about 30 s of `up`; filter by `$ID`.
 3. **Autonomous scenario.** After the stop and restart above, wait about 40 s:
 
@@ -161,7 +162,8 @@ Clean up with `docker compose down --rmi local`.
    ```
 
    The `curl` ends. Run it again and post a sentence: the stream shows the
-   `task.completed` event. `docker compose ps` shows that `client-agent` was not
+   `task.completed` event, and `docker compose logs client-agent` shows
+   `task result <id>` once. `docker compose ps` shows that `client-agent` was not
    restarted (its uptime is longer than the other two).
 
 Verification notes: with `MCP_HARNESS_MODEL=test` the result has summary `a`
@@ -179,11 +181,16 @@ provider key (R1/R2 not verified: no provider key).
 - `/events` does not replay completions from before the connection, including
   after a reconnect with `Last-Event-ID`.
 - Open `/events` streams end when the MCP server goes away, with no error
-  event; callers reconnect (`EventSource` does so by itself). The client agent
-  reconnects on the next `GET /tasks/{task_id}` or `GET /events`. During an
-  outage such a request waits for up to `MCP_HARNESS_CONNECT_ATTEMPTS` attempts,
-  1 s apart, then gets `503`. Completions emitted while a caller is not connected
-  are not replayed.
+  event.
+- The client agent reconnects on the next `GET /tasks/{task_id}` or
+  `GET /events`, and its completion listener resubscribes by itself, trying
+  again every `MCP_HARNESS_CONNECT_ATTEMPTS` attempts, 1 s apart, for as long as
+  the server stays away. During an outage a request waits for up to that many
+  attempts, then gets `503`. Completions emitted while a caller or the listener
+  is not connected are not replayed.
+- A listener that fails for another reason (`completion listener failed` in the
+  log) is not restarted: open `/events` streams end and new ones get `503` until
+  `client-agent` is restarted.
 - A `POST /tasks` sent while the MCP server is down can leave the agent's own MCP
   connection broken until `client-agent` restarts.
 - A protocol error exits the event agent and Compose restarts it

@@ -32,6 +32,8 @@ from tests.client_agent.support import (
     WARN,
     connection_logs,
     create_and_complete,
+    logged_task_ids,
+    wait_for_logs,
 )
 from tests.conftest import EVENT_TIMEOUT, tolerate_unclosed_push_stream
 from tests.server_agent.helpers import logs
@@ -61,11 +63,18 @@ async def _create_elsewhere(mcp: RestartableMcpServer, description: str) -> Task
         return task_from_result(await client.call_tool(CREATE_TASK, arguments))
 
 
-async def _stop_under_an_open_stream(mcp: RestartableMcpServer, app: Served) -> None:
-    """Stop the server while a stream is open, which kills the events client."""
+async def _stop_under_an_open_stream(
+    mcp: RestartableMcpServer, app: Served, capfire: CaptureLogfire
+) -> None:
+    """Stop the server while a stream is open, which kills the events client.
+
+    Returns once the completion listener has noticed too, so a server started
+    afterwards is too late for the library to reopen the listener's stream.
+    """
     async with app.events() as stream:
         await mcp.stop()
         assert await stream.rest() == ""
+    await wait_for_logs(capfire, LOST, 1)
 
 
 async def test_get_task_works_after_mcp_server_restart(
@@ -74,7 +83,7 @@ async def test_get_task_works_after_mcp_server_restart(
     with tolerate_unclosed_push_stream():
         async with RestartableMcpServer() as mcp, serving(_app(mcp)) as served:
             lost = await _create_elsewhere(mcp, "Before the restart.")
-            await _stop_under_an_open_stream(mcp, served)
+            await _stop_under_an_open_stream(mcp, served, capfire)
             await mcp.start()
             created = await _create_elsewhere(mcp, "After the restart.")
             found = await served.http.get(f"/tasks/{created.task_id}")
@@ -91,7 +100,7 @@ async def test_events_streams_completions_after_mcp_server_restart(
 ) -> None:
     with tolerate_unclosed_push_stream():
         async with RestartableMcpServer() as mcp, serving(_app(mcp)) as served:
-            await _stop_under_an_open_stream(mcp, served)
+            await _stop_under_an_open_stream(mcp, served, capfire)
             await mcp.start()
             async with served.events() as stream:
                 async with open_client(mcp.url) as worker:
@@ -100,12 +109,28 @@ async def test_events_streams_completions_after_mcp_server_restart(
     assert stream.status == 200
     assert (event["event"], event["id"]) == ("task.completed", task.task_id)
     assert Task.model_validate_json(event["data"]) == task
-    delivered = [
-        log.attributes["task_id"]
-        for log in logs(capfire, "task result {task_id}")
-        if log.attributes is not None
-    ]
-    assert delivered == [task.task_id]
+    assert logged_task_ids(capfire, "task result {task_id}") == [task.task_id]
+    assert logs(capfire, "completion listener failed") == []
+
+
+async def test_every_completion_after_an_outage_is_logged_once(
+    capfire: CaptureLogfire,
+) -> None:
+    with tolerate_unclosed_push_stream():
+        async with RestartableMcpServer() as mcp, serving(_app(mcp)) as served:
+            await _stop_under_an_open_stream(mcp, served, capfire)
+            await mcp.start()
+            async with open_client(mcp.url) as worker:
+                # Before or after the listener resubscribes, whichever is first.
+                first = await create_and_complete(worker, "Right after.")
+                await wait_for_logs(capfire, "task result {task_id}", 1)
+                async with served.events() as stream:
+                    second = await create_and_complete(worker, "Later.")
+                    event = await stream.next_event()
+    assert event["id"] == second.task_id
+    logged = logged_task_ids(capfire, "task result {task_id}")
+    assert logged == [first.task_id, second.task_id]
+    assert logs(capfire, "completion listener failed") == []
 
 
 async def test_open_event_streams_end_when_the_mcp_server_stops() -> None:
@@ -131,10 +156,12 @@ def _assert_unavailable(response: httpx2.Response) -> None:
     assert response.content == b'{"detail":"MCP server unavailable"}'
 
 
-async def test_requests_during_outage_get_503_then_recover() -> None:
+async def test_requests_during_outage_get_503_then_recover(
+    capfire: CaptureLogfire,
+) -> None:
     with tolerate_unclosed_push_stream():
         async with RestartableMcpServer() as mcp, serving(_app(mcp)) as served:
-            await _stop_under_an_open_stream(mcp, served)
+            await _stop_under_an_open_stream(mcp, served, capfire)
             read = await _get(served, "/tasks/abc")
             followed = await _get(served, "/events")
             await mcp.start()
@@ -143,6 +170,7 @@ async def test_requests_during_outage_get_503_then_recover() -> None:
     _assert_unavailable(read)
     _assert_unavailable(followed)
     assert recovered == 200
+    assert logs(capfire, "completion listener failed") == []
 
 
 @pytest.mark.parametrize("path", ["/tasks/abc", "/events"])
@@ -170,7 +198,7 @@ async def test_a_restart_that_no_request_hits_keeps_the_client(
 
 
 async def test_an_event_stream_ends_when_reading_a_task_finds_the_server_gone(
-    monkeypatch: pytest.MonkeyPatch,
+    capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     async def stop_then_fetch[TransportT: ClientTransport](
         client: Client[TransportT], task_id: str
@@ -186,16 +214,21 @@ async def test_an_event_stream_ends_when_reading_a_task_finds_the_server_gone(
             served.events() as stream,
             open_client(mcp.url) as worker,
         ):
-            _ = await create_and_complete(worker, "Then the server stops.")
+            task = await create_and_complete(worker, "Then the server stops.")
             assert await stream.rest() == ""
+            await wait_for_logs(capfire, "task result failed {task_id}", 1)
+    # The task is skipped; the listener goes on to resubscribe.
+    assert logged_task_ids(capfire, "task result failed {task_id}") == [task.task_id]
+    assert logged_task_ids(capfire, "task result {task_id}") == []
+    assert logs(capfire, "completion listener failed") == []
 
 
-async def test_a_server_that_answers_with_an_http_error_gets_503_then_recovers() -> (
-    None
-):
+async def test_a_server_that_answers_with_an_http_error_gets_503_then_recovers(
+    capfire: CaptureLogfire,
+) -> None:
     with tolerate_unclosed_push_stream():
         async with RestartableMcpServer() as mcp, serving(_app(mcp)) as served:
-            await _stop_under_an_open_stream(mcp, served)
+            await _stop_under_an_open_stream(mcp, served, capfire)
             await mcp.start(FastAPI())  # It has no MCP endpoint, so answers 404.
             refused = await _get(served, "/tasks/abc")
             followed = await _get(served, "/events")
