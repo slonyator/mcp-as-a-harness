@@ -1,0 +1,35 @@
+"""FastAPI application factory for the client agent."""
+
+from collections.abc import AsyncGenerator, Callable
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
+
+from fastapi import FastAPI
+from fastmcp import Client
+from fastmcp.client.transports import ClientTransport
+from pydantic_ai.mcp import MCPToolsetClient
+from pydantic_ai.models import Model
+
+from mcp_harness.client_agent.agent import create_agent
+from mcp_harness.client_agent.connection import connect_with_retry
+from mcp_harness.client_agent.dependencies import AppState
+from mcp_harness.client_agent.routes import tasks_router
+
+
+def create_app[TransportT: ClientTransport](
+    connect: Callable[[], AbstractAsyncContextManager[Client[TransportT]]],
+    server: MCPToolsetClient,
+    model: Model[object] | str,
+    *,
+    attempts: int,
+) -> FastAPI:
+    """Build the app; its lifespan connects the client, then enters the agent."""
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> AsyncGenerator[AppState]:
+        agent = create_agent(server, model)
+        async with connect_with_retry(connect, attempts=attempts), agent:
+            yield {"agent": agent}
+
+    app = FastAPI(title="MCP Harness client agent", lifespan=lifespan)
+    app.include_router(tasks_router)
+    return app

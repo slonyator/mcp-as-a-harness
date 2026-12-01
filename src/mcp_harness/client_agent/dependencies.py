@@ -1,0 +1,30 @@
+"""Per-application resources, set up by the lifespan and injected into routes."""
+
+from typing import Annotated, TypedDict
+
+from fastapi import Depends, Request
+from pydantic_ai import Agent
+
+type ClientAgent = Agent[None, str]
+
+
+class AppState(TypedDict):
+    """What the lifespan makes available to every request."""
+
+    agent: ClientAgent
+
+
+class AppRequest(Request[AppState]):
+    """A request whose state is typed.
+
+    FastAPI does not recognize `Request[AppState]`, but it injects the request
+    into any parameter annotated with a `Request` subclass.
+    """
+
+
+def get_agent(request: AppRequest) -> ClientAgent:
+    """Return the agent that the lifespan entered."""
+    return request.state["agent"]
+
+
+type AgentDep = Annotated[ClientAgent, Depends(get_agent)]

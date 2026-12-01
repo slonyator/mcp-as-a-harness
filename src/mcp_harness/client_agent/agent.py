@@ -8,6 +8,7 @@ from pydantic import BaseModel, TypeAdapter
 from pydantic_ai import Agent, RunContext
 from pydantic_ai.mcp import MCPToolset, MCPToolsetClient
 from pydantic_ai.messages import ModelMessage
+from pydantic_ai.models import Model
 from pydantic_ai.tools import ToolDefinition
 
 from mcp_harness.contract import CREATE_TASK, Task
@@ -38,7 +39,9 @@ def _only_create_task(_ctx: RunContext[None], tool: ToolDefinition) -> bool:
     return tool.name == CREATE_TASK
 
 
-def create_agent(server: MCPToolsetClient, model: str) -> Agent[None, str]:
+def create_agent(
+    server: MCPToolsetClient, model: Model[object] | str
+) -> Agent[None, str]:
     """Build the client agent with an MCP toolset restricted to create_task."""
     toolset: MCPToolset[None] = MCPToolset(server)
     return Agent(
