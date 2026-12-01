@@ -124,3 +124,28 @@ async def test_events_sends_each_completion_to_every_connected_client(
         if span.attributes is not None
     ]
     assert fetched == [one.task_id, one.task_id, two.task_id]
+
+
+async def test_events_stream_fails_when_a_task_cannot_be_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def unreadable[TransportT: ClientTransport](
+        _client: Client[TransportT], task_id: str
+    ) -> Task:
+        msg = f"unreadable task {task_id}"
+        raise RuntimeError(msg)
+
+    monkeypatch.setattr("mcp_harness.client_agent.listener.fetch_task", unreadable)
+    server = create_server()
+    app = create_app(lambda: connect(server), server, "test", attempts=1)
+
+    async def follow_one_task() -> None:
+        async with served.events() as stream:
+            _ = await create_and_complete(worker, "Some text.")
+            _ = await stream.rest()
+
+    with tolerate_unclosed_push_stream():
+        async with serving(app) as served, connect(server) as worker:
+            with pytest.raises(ExceptionGroup) as raised:
+                await follow_one_task()
+    assert raised.group_contains(RuntimeError, match="unreadable task", depth=None)

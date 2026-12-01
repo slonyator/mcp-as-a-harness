@@ -7,6 +7,7 @@ dependencies = [
     "fastmcp==4.2.6",
     "fastmcp-events==4.2.6",
     "logfire==6.0.1",
+    "mcp==2.3.0",
     "pydantic==2.14.4",
 ]
 
@@ -15,6 +16,7 @@ mcp-server = []
 client-agent = [
     "anyio==4.16.0",
     "fastapi==0.165.0",
+    "httpx2==2.16.2",
     "logfire[fastapi]==6.0.1",
     "pydantic-ai-slim[mcp,openai,anthropic]==2.77.0",
     "uvicorn==0.55.0",

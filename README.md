@@ -48,8 +48,8 @@ only `contract` and `telemetry`.
 | Request | Response |
 |---|---|
 | `POST /tasks` with `{"text": "..."}` | `201` with `{"task_id": "...", "reply": "..."}`. Blank text is `422`; a model run that creates no task is `502`. |
-| `GET /tasks/{task_id}` | The task: `task_id`, `description`, `status` and `result`. Unknown ID is `404`. |
-| `GET /events` | Server-Sent Events: one `task.completed` event (`id` is the task ID, `data` the task) for every task completed while connected. The stream ends when the client agent shuts down. |
+| `GET /tasks/{task_id}` | The task: `task_id`, `description`, `status` and `result`. Unknown ID is `404`; an unreachable MCP server is `503`. |
+| `GET /events` | Server-Sent Events: one `task.completed` event (`id` is the task ID, `data` the task) for every task completed while connected. The stream ends when the client agent shuts down or the MCP server goes away. An unreachable MCP server is `503`. |
 
 The interactive API documentation is at `http://127.0.0.1:8001/docs`. To run the
 client agent without Compose, start the MCP server, export
@@ -91,7 +91,7 @@ Copy `.env.example` to `.env` (git-ignored). Never commit keys.
 | `MCP_HARNESS_MODEL` | PydanticAI model string, such as `openai:<model>` or `anthropic:<model>`. `test` runs offline with placeholder output. |
 | `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` | Key for the chosen provider. |
 | `LOGFIRE_TOKEN` | Optional. Sends traces to Logfire when set. |
-| `MCP_HARNESS_CONNECT_ATTEMPTS` | Initial connection attempts, 1 s apart. Default 20. Leave unset rather than empty. |
+| `MCP_HARNESS_CONNECT_ATTEMPTS` | Connection attempts, 1 s apart: at startup, and for each reconnect of the client agent. Default 20. Leave unset rather than empty. |
 | `MCP_HARNESS_AUTONOMOUS_DELAY_SECONDS` | Timer delay. Default 30. |
 | `MCP_HARNESS_MCP_URL` | Set by Compose to `http://mcp-server:8000/mcp`. |
 | `MCP_HARNESS_CLIENT_HOST` | Client API bind address. Default `127.0.0.1`; set by Compose to `0.0.0.0`. |
@@ -153,6 +153,16 @@ Clean up with `docker compose down --rmi local`.
    `subscribed to task.created` comes before `task created <id> source=timer`,
    followed by the same five-line sequence through `task completed <id>`, with no
    user input.
+4. **MCP server restart.** With `curl -N http://127.0.0.1:8001/events` running,
+   restart the two services behind the client agent:
+
+   ```sh
+   docker compose restart mcp-server server-agent
+   ```
+
+   The `curl` ends. Run it again and post a sentence: the stream shows the
+   `task.completed` event. `docker compose ps` shows that `client-agent` was not
+   restarted (its uptime is longer than the other two).
 
 Verification notes: with `MCP_HARNESS_MODEL=test` the result has summary `a`
 and keywords `a`, `a`, `a`. Real summaries and keywords need a
@@ -168,9 +178,14 @@ provider key (R1/R2 not verified: no provider key).
   network; every `POST /tasks` calls the model.
 - `/events` does not replay completions from before the connection, including
   after a reconnect with `Last-Event-ID`.
-- Restart `client-agent` after restarting `mcp-server`: its events connection
-  does not recover, so `GET /tasks/{task_id}` and `/events` can keep failing
-  while `POST /tasks` works.
+- Open `/events` streams end when the MCP server goes away, with no error
+  event; callers reconnect (`EventSource` does so by itself). The client agent
+  reconnects on the next `GET /tasks/{task_id}` or `GET /events`. During an
+  outage such a request waits for up to `MCP_HARNESS_CONNECT_ATTEMPTS` attempts,
+  1 s apart, then gets `503`. Completions emitted while a caller is not connected
+  are not replayed.
+- A `POST /tasks` sent while the MCP server is down can leave the agent's own MCP
+  connection broken until `client-agent` restarts.
 - A protocol error exits the event agent and Compose restarts it
   (`restart: on-failure`).
 - The timer fires once per server process.

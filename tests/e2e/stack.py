@@ -10,10 +10,19 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Final, cast
 
+import pytest
+
 ROOT: Final = Path(__file__).resolve().parents[2]
 OVERRIDE: Final = Path(__file__).with_name("compose.override.yaml")
 POLL_SECONDS: Final = 1.0
 _ID: Final = "[0-9a-f]{32}"
+TIMER_DELAY_SECONDS: Final = 20
+STARTUP_TIMEOUT: Final = 180.0
+LLM_TIMEOUT: Final = 240.0
+TEXT: Final = (
+    "Honeybees pollinate flowers and crops, and the collapse of bee colonies "
+    "threatens global food production."
+)
 
 
 @dataclass(frozen=True)
@@ -41,6 +50,17 @@ def docker_path() -> str | None:
     return shutil.which("docker")
 
 
+# For every module that needs the real stack.
+STACK_MARKS: Final = (
+    pytest.mark.asyncio,
+    pytest.mark.skipif(
+        os.environ.get("MCP_HARNESS_E2E") != "1",
+        reason="set MCP_HARNESS_E2E=1 (or run `make e2e`) to run the real stack",
+    ),
+    pytest.mark.skipif(docker_path() is None, reason="docker is not installed"),
+)
+
+
 def free_port() -> int:
     """Ask the OS for an unused loopback TCP port."""
     with socket.socket() as sock:
@@ -49,13 +69,17 @@ def free_port() -> int:
     return port
 
 
-def _command(stack: Stack, *args: str) -> list[str]:
+def _docker() -> str:
     docker = docker_path()
     if docker is None:  # pragma: no cover - guarded by the module skip
         msg = "docker is not installed"
         raise RuntimeError(msg)
+    return docker
+
+
+def _command(stack: Stack, *args: str) -> list[str]:
     base = ["-p", stack.project, "-f", "compose.yaml", "-f", str(OVERRIDE)]
-    return [docker, "compose", *base, *args]
+    return [_docker(), "compose", *base, *args]
 
 
 def _environment(stack: Stack) -> dict[str, str]:
@@ -97,6 +121,13 @@ def compose(stack: Stack, *args: str, timeout: float = 600) -> str:
     """Run a compose subcommand to completion and return its stdout."""
     argv = _command(stack, *args)
     return asyncio.run(_exec(argv, _environment(stack), timeout))
+
+
+def started_at(stack: Stack, service: str) -> str:
+    """When the service's container last started."""
+    container = compose(stack, "ps", "-q", service).strip()
+    argv = [_docker(), "inspect", "--format", "{{.State.StartedAt}}", container]
+    return asyncio.run(_exec(argv, _environment(stack), 60)).strip()
 
 
 def logs(stack: Stack, service: str) -> str:

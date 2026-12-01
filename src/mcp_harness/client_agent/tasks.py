@@ -1,12 +1,14 @@
-"""Task access over the connected events client, as the routes use it."""
+"""Task access over the events connection, as the routes use it."""
 
 from collections.abc import AsyncGenerator
+from contextlib import aclosing
 from dataclasses import dataclass
 from typing import Protocol
 
 from fastmcp import Client
 from fastmcp.client.transports import ClientTransport
 
+from mcp_harness.client_agent.connection import EventsConnection
 from mcp_harness.client_agent.listener import (
     completed_tasks,
     fetch_task,
@@ -27,17 +29,41 @@ class Tasks(Protocol):
         ...
 
 
+async def _until_server_lost[TransportT: ClientTransport](
+    client: Client[TransportT], tasks: AsyncGenerator[Task]
+) -> AsyncGenerator[Task]:
+    """Yield from `tasks`, ending them if they fail because `client` died.
+
+    A lost server usually just ends the subscription. It can also fail a task
+    read, or a second subscription that reconnects on the closed session.
+    """
+    async with aclosing(tasks):
+        try:
+            async for task in tasks:
+                yield task
+        except Exception:
+            if client.is_connected():
+                raise
+
+
+async def _subscribe[TransportT: ClientTransport](
+    client: Client[TransportT],
+) -> AsyncGenerator[Task]:
+    """Subscribe to task.completed and fetch the tasks with the same client."""
+    subscription = await subscribe_from_now(client)
+    return _until_server_lost(client, completed_tasks(client, subscription))
+
+
 @dataclass(frozen=True, slots=True)
 class McpTasks[TransportT: ClientTransport]:
-    """Task access over one connected MCP client."""
+    """Task access over the events connection, which replaces a dead client."""
 
-    client: Client[TransportT]
+    connection: EventsConnection[TransportT]
 
     async def get(self, task_id: str) -> Task:
         """Call get_task on the server."""
-        return await fetch_task(self.client, task_id)
+        return await self.connection.call(lambda client: fetch_task(client, task_id))
 
     async def completions(self) -> AsyncGenerator[Task]:
         """Subscribe to task.completed and return the completed tasks."""
-        subscription = await subscribe_from_now(self.client)
-        return completed_tasks(self.client, subscription)
+        return await self.connection.call(_subscribe)
