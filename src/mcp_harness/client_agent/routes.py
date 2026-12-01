@@ -4,6 +4,7 @@ from collections.abc import AsyncIterable
 from typing import Annotated
 
 from fastapi import APIRouter, HTTPException, status
+from fastapi.responses import JSONResponse
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 from fastmcp.exceptions import ToolError
 from pydantic import BaseModel, StringConstraints
@@ -38,12 +39,14 @@ async def create_task(new_task: NewTask, agent: AgentDep) -> Submission:
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(error)) from error
 
 
-async def read_task(task_id: str, tasks: TasksDep) -> Task:
+async def read_task(task_id: str, tasks: TasksDep) -> Task | JSONResponse:
     """Return the task as stored on the MCP server."""
     try:
         return await tasks.get(task_id)
     except ToolError as error:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, str(error)) from error
+        # An expected miss is returned: Logfire records whatever a route raises.
+        body: dict[str, str] = {"detail": str(error)}
+        return JSONResponse(body, status.HTTP_404_NOT_FOUND)
 
 
 async def stream_completions(
@@ -58,7 +61,9 @@ async def stream_completions(
 tasks_router.add_api_route(
     "", create_task, methods=["POST"], status_code=status.HTTP_201_CREATED
 )
-tasks_router.add_api_route("/{task_id}", read_task, methods=["GET"])
+tasks_router.add_api_route(
+    "/{task_id}", read_task, methods=["GET"], response_model=Task
+)
 events_router.add_api_route(
     "", stream_completions, methods=["GET"], response_class=EventSourceResponse
 )
