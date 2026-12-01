@@ -105,10 +105,10 @@ async def _run(
         )
         async with asyncio.timeout(EVENT_TIMEOUT):
             _ = await ready.wait()
-        agent = create_agent(user_client, "test")
+        agent = create_agent(server, "test")
         subscription = subscribe(user_client, TASK_COMPLETED)
         with agent.override(model=scripted.model):
-            async with asyncio.timeout(EVENT_TIMEOUT):
+            async with asyncio.timeout(EVENT_TIMEOUT), agent:
                 await run_cli(
                     agent, user_client, subscription, lines(subscription), output
                 )
