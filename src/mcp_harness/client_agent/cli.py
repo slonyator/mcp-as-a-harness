@@ -49,7 +49,7 @@ async def run_cli[TransportT: ClientTransport](
         async for line in lines:
             text = line.strip()
             if text:
-                _ = output.write(f"{await handle_input(agent, text)}\n")
+                _ = output.write(f"{(await handle_input(agent, text)).reply}\n")
                 output.flush()
         _ = listener.cancel()
 

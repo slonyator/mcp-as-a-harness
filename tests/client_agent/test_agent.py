@@ -24,13 +24,14 @@ async def test_function_model_creates_pending_task() -> None:
         agent = create_agent(server, "test")
         scripted = CreateTaskModel()
         with agent.override(model=scripted.model):
-            reply = await handle_input(agent, "Summarize this text.")
+            submission = await handle_input(agent, "Summarize this text.")
         (occurrence,) = await asyncio.wait_for(created, EVENT_TIMEOUT)
         result = await client.call_tool(
             GET_TASK, get_task_arguments(occurrence.event_id)
         )
         task = task_from_result(result)
-    assert reply == REPLY
+    assert submission.reply == REPLY
+    assert submission.task_id == task.task_id
     assert scripted.prompts == ["Summarize this text."]
     assert task.description == "Summarize this text."
     assert task.status == "pending"
