@@ -28,6 +28,10 @@ class Submission:
     reply: str
 
 
+class NoTaskCreatedError(Exception):
+    """The model finished its run without a successful create_task call."""
+
+
 class _CreatedTask(BaseModel):
     content: Task
 
@@ -66,5 +70,8 @@ def _created_task_ids(messages: Iterable[ModelMessage]) -> Iterable[str]:
 async def handle_input(agent: Agent[None, str], text: str) -> Submission:
     """Run the agent for one input and return the created task and the reply."""
     result = await agent.run(text)
-    task_ids = list(_created_task_ids(result.new_messages()))
-    return Submission(task_id=task_ids[0], reply=result.output)
+    task_id = next(iter(_created_task_ids(result.new_messages())), None)
+    if task_id is None:
+        msg = "The model did not create a task"
+        raise NoTaskCreatedError(msg)
+    return Submission(task_id=task_id, reply=result.output)

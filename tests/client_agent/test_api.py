@@ -2,6 +2,8 @@ from typing import Final
 
 import pytest
 from pydantic import TypeAdapter
+from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart
+from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from mcp_harness.client_agent.api import create_app
 from mcp_harness.contract import (
@@ -51,3 +53,19 @@ async def test_post_tasks_rejects_blank_text_without_running_the_model(
     assert accepted.status_code == 201
     assert scripted.prompts == ["Some text."]
     assert scripted.tool_names == [[CREATE_TASK], [CREATE_TASK]]
+
+
+def _only_talks(_messages: list[ModelMessage], _info: AgentInfo) -> ModelResponse:
+    return ModelResponse(parts=[TextPart("I created task 1234.")])
+
+
+async def test_post_tasks_fails_when_the_model_creates_no_task() -> None:
+    server = create_server()
+    model = FunctionModel(_only_talks)
+    app = create_app(lambda: connect(server), server, model, attempts=1)
+    async with serving(app) as served:
+        response = await served.post_task({"text": "Some text."})
+    assert response.status_code == 502
+    assert STRINGS.validate_json(response.content) == {
+        "detail": "The model did not create a task"
+    }
