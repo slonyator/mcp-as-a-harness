@@ -67,11 +67,10 @@ async def test_client_agent_recovers_after_mcp_server_restart(stack: Stack) -> N
     started = await asyncio.to_thread(started_at, stack, "client-agent")
 
     await _restart_under_an_open_stream(stack)
-    status = await _events_status(stack)
+    assert await _events_status(stack) == 200
     await asyncio.to_thread(_wait_for_resubscription, stack)
     streamed = await submit(stack.client_url, TEXT, LLM_TIMEOUT)
 
-    assert status == 200
     assert streamed.task.status == "completed"
     assert streamed.task.result is not None
     assert streamed.task.result.summary
