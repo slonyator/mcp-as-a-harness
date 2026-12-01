@@ -31,7 +31,7 @@ def main() -> None:
     )
     connect = functools.partial(connection.open_client, url)
     try:
-        asyncio.run(cli.serve(connect, model, attempts=attempts))
+        asyncio.run(cli.serve(connect, url, model, attempts=attempts))
     except connection.ConnectionFailedError as error:
         raise SystemExit(str(error)) from error
 

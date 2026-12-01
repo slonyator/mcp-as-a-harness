@@ -4,17 +4,30 @@ import asyncio
 import sys
 from collections.abc import AsyncIterator, Callable
 from contextlib import AbstractAsyncContextManager
-from typing import TextIO
+from dataclasses import dataclass
+from typing import Final, TextIO
 
 from fastmcp import Client
 from fastmcp.client.transports import ClientTransport
 from fastmcp_events import EventSubscription
 from pydantic_ai import Agent
+from pydantic_ai.mcp import MCPToolsetClient
 
 from mcp_harness.client_agent.agent import create_agent, handle_input
 from mcp_harness.client_agent.connection import connect_with_retry
 from mcp_harness.client_agent.listener import display_completions
 from mcp_harness.contract import TASK_COMPLETED, subscribe
+
+
+@dataclass(frozen=True, slots=True)
+class Terminal:
+    """Where the CLI reads input lines and writes replies and results."""
+
+    readline: Callable[[], str] = sys.stdin.readline
+    output: TextIO = sys.stdout
+
+
+STANDARD_TERMINAL: Final = Terminal()
 
 
 async def read_lines(readline: Callable[[], str]) -> AsyncIterator[str]:
@@ -43,14 +56,19 @@ async def run_cli[TransportT: ClientTransport](
 
 async def serve[TransportT: ClientTransport](
     connect: Callable[[], AbstractAsyncContextManager[Client[TransportT]]],
+    server: MCPToolsetClient,
     model: str,
     *,
     attempts: int,
-    readline: Callable[[], str] = sys.stdin.readline,
-    output: TextIO = sys.stdout,
+    terminal: Terminal = STANDARD_TERMINAL,
 ) -> None:
-    """Connect with retries, then run the CLI on that one client session."""
-    async with connect_with_retry(connect, attempts=attempts) as client:
-        agent = create_agent(client, model)
+    """Connect the listener with retries, then run the CLI.
+
+    The listener connects first, which proves the server is up. The agent is then
+    entered, so its toolset holds one MCP session for the whole run.
+    """
+    agent = create_agent(server, model)
+    async with connect_with_retry(connect, attempts=attempts) as client, agent:
         subscription = subscribe(client, TASK_COMPLETED)
-        await run_cli(agent, client, subscription, read_lines(readline), output)
+        lines = read_lines(terminal.readline)
+        await run_cli(agent, client, subscription, lines, terminal.output)

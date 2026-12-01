@@ -18,9 +18,10 @@ pytestmark = pytest.mark.asyncio
 
 
 async def test_function_model_creates_pending_task() -> None:
-    async with connect(create_server()) as client:
+    server = create_server()
+    async with connect(server) as client:
         created = await listen(client, TASK_CREATED)
-        agent = create_agent(client, "test")
+        agent = create_agent(server, "test")
         scripted = CreateTaskModel()
         with agent.override(model=scripted.model):
             reply = await handle_input(agent, "Summarize this text.")
@@ -37,9 +38,8 @@ async def test_function_model_creates_pending_task() -> None:
 
 
 async def test_model_sees_only_create_task() -> None:
-    async with connect(create_server()) as client:
-        agent = create_agent(client, "test")
-        scripted = CreateTaskModel()
-        with agent.override(model=scripted.model):
-            _ = await handle_input(agent, "Some text.")
+    agent = create_agent(create_server(), "test")
+    scripted = CreateTaskModel()
+    with agent.override(model=scripted.model):
+        _ = await handle_input(agent, "Some text.")
     assert scripted.tool_names == [[CREATE_TASK], [CREATE_TASK]]

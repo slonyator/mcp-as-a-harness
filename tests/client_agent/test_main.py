@@ -25,10 +25,10 @@ def _record(monkeypatch: pytest.MonkeyPatch) -> list[Call]:
         return url
 
     async def serve(
-        connect: Callable[[], object], model: str, *, attempts: int
+        connect: Callable[[], object], server: str, model: str, *, attempts: int
     ) -> None:
         _ = connect()
-        calls.append(("serve", model, str(attempts)))
+        calls.append(("serve", server, model, str(attempts)))
 
     monkeypatch.setattr("mcp_harness.telemetry.configure", configure)
     monkeypatch.setattr("logfire.instrument_pydantic_ai", instrument_pydantic_ai)
@@ -49,7 +49,7 @@ def test_main_configures_telemetry_then_instruments_then_connects(
         ("configure", "client-agent"),
         ("instrument",),
         ("open", "http://127.0.0.1:8000/mcp"),
-        ("serve", MODEL, "20"),
+        ("serve", "http://127.0.0.1:8000/mcp", MODEL, "20"),
     ]
 
 
@@ -61,7 +61,7 @@ def test_main_reads_url_and_attempts(monkeypatch: pytest.MonkeyPatch) -> None:
     entry.main()
     assert calls[-2:] == [
         ("open", "http://mcp-server:8000/mcp"),
-        ("serve", MODEL, "3"),
+        ("serve", "http://mcp-server:8000/mcp", MODEL, "3"),
     ]
 
 
@@ -88,7 +88,9 @@ def test_main_exits_non_zero_when_server_unreachable(
     monkeypatch.setenv("MCP_HARNESS_CONNECT_ATTEMPTS", "3")
     _ = _record(monkeypatch)
 
-    async def unreachable(_connect: object, _model: str, *, attempts: int) -> None:
+    async def unreachable(
+        _connect: object, _server: str, _model: str, *, attempts: int
+    ) -> None:
         msg = f"MCP server unreachable after {attempts} attempts"
         raise ConnectionFailedError(msg)
 
