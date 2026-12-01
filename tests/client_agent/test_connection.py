@@ -17,7 +17,7 @@ from mcp_harness.client_agent.connection import (
 )
 from mcp_harness.contract import TOOL_NAMES
 from mcp_harness.mcp_server import create_server
-from tests.conftest import InMemoryClient, connect
+from tests.conftest import EVENT_TIMEOUT, InMemoryClient, connect
 
 pytestmark = pytest.mark.asyncio
 
@@ -243,3 +243,53 @@ async def test_events_connection_gives_concurrent_calls_the_same_failure(
     assert isinstance(first, McpUnavailableError)
     assert first is second
     assert _connection_logs(capfire) == [(LOST, WARN, None)]
+
+
+@final
+class _HeldSleep:
+    """A retry delay that lasts until the test releases it."""
+
+    def __init__(self) -> None:
+        self.entered = asyncio.Event()
+        self.release = asyncio.Event()
+
+    async def __call__(self, _seconds: float) -> None:
+        self.entered.set()
+        _ = await self.release.wait()
+
+
+async def test_events_connection_keeps_reconnecting_when_one_caller_is_cancelled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    connector = _Connector(monkeypatch, failing={2})
+    sleep = _HeldSleep()
+    async with open_events_connection(connector, attempts=3, sleep=sleep) as events:
+        connector.kill()
+        leaving = asyncio.create_task(events.call(_same_client))
+        staying = asyncio.create_task(events.call(_same_client))
+        async with asyncio.timeout(EVENT_TIMEOUT):
+            _ = await sleep.entered.wait()
+            _ = leaving.cancel()
+            _done, _pending = await asyncio.wait([leaving])
+            sleep.release.set()
+            client = await staying
+    assert leaving.cancelled()
+    assert client is connector.clients[-1]
+    assert connector.calls == 1 + 2
+
+
+async def test_events_connection_close_stops_a_reconnect_in_progress(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    connector = _Connector(monkeypatch, failing={2})
+    sleep = _HeldSleep()
+    async with open_events_connection(connector, attempts=3, sleep=sleep) as events:
+        connector.kill()
+        waiting = asyncio.create_task(events.call(_ping))
+        async with asyncio.timeout(EVENT_TIMEOUT):
+            _ = await sleep.entered.wait()
+            await events.aclose()
+            sleep.release.set()
+            with pytest.raises(McpUnavailableError):
+                await waiting
+    assert connector.calls == 2

@@ -38,6 +38,11 @@ class McpUnavailableError(Exception):
     """The MCP server stayed unreachable for every reconnect attempt."""
 
 
+async def _settle[ResultT](task: asyncio.Task[ResultT]) -> None:
+    """Wait until `task` is done, without raising its error or cancelling it."""
+    _done, _pending = await asyncio.wait([task])
+
+
 @asynccontextmanager
 async def open_client(url: str) -> AsyncGenerator[HttpClient]:
     """Connect a Streamable HTTP client with the Events extension."""
@@ -105,7 +110,13 @@ class EventsConnection[TransportT: ClientTransport]:
         return await operation(await self._live_client())
 
     async def aclose(self) -> None:
-        """Close the current client, even one whose server went away."""
+        """Stop reconnecting and close the client, even one whose server is gone."""
+        if self._reconnecting is not None:
+            _ = self._reconnecting.cancel()
+            await _settle(self._reconnecting)
+        await self._close_client()
+
+    async def _close_client(self) -> None:
         stack, self._stack = self._stack, AsyncExitStack()
         self._client = None
         # `suppress` also removes these errors from an exception group.
@@ -126,7 +137,11 @@ class EventsConnection[TransportT: ClientTransport]:
             # One reconnect per outage episode, whoever notices it first.
             reconnecting = asyncio.create_task(self._reconnect())
             self._reconnecting = reconnecting
-        return await reconnecting
+        # A cancelled caller stops waiting; the reconnect goes on for the others.
+        await _settle(reconnecting)
+        if reconnecting.cancelled():
+            raise McpUnavailableError  # The connection was closed meanwhile.
+        return reconnecting.result()
 
     async def _reconnect(self) -> Client[TransportT]:
         await self._mark_lost()
@@ -148,7 +163,7 @@ class EventsConnection[TransportT: ClientTransport]:
         if self._client is None:
             return  # Already marked: the connection stays lost until a reconnect.
         logfire.warning("MCP events connection lost")
-        await self.aclose()
+        await self._close_client()
 
 
 @asynccontextmanager
