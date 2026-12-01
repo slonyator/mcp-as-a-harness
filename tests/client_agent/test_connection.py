@@ -6,6 +6,7 @@ from typing import Final, final
 import httpx2
 import pytest
 from fastmcp.client.transports import FastMCPTransport
+from fastmcp.exceptions import ToolError
 from logfire.testing import CaptureLogfire
 
 from mcp_harness.client_agent.connection import (
@@ -343,4 +344,96 @@ async def test_events_connection_gives_up_when_the_new_client_dies_too(
         (REOPENED, INFO, 1),
         (LOST, WARN, None),
         (REOPENED, INFO, 1),
+    ]
+
+
+@pytest.mark.parametrize(
+    "error",
+    [ToolError("Unknown task_id: x"), RuntimeError("model unavailable")],
+    ids=["tool error", "other error"],
+)
+async def test_events_connection_passes_on_errors_of_a_live_client(
+    error: Exception, monkeypatch: pytest.MonkeyPatch, capfire: CaptureLogfire
+) -> None:
+    connector = _Connector(monkeypatch)
+    runs: list[InMemoryClient] = []
+
+    async def fail(client: InMemoryClient) -> None:
+        runs.append(client)
+        raise error
+
+    async with open_events_connection(connector, attempts=1) as events:
+        with pytest.raises(type(error)) as raised:
+            await events.call(fail)
+    assert raised.value is error
+    assert len(runs) == 1
+    assert connector.calls == 1
+    assert _connection_logs(capfire) == []
+
+
+async def test_events_connection_passes_on_a_tool_error_without_rerunning(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    connector = _Connector(monkeypatch)
+    runs: list[InMemoryClient] = []
+
+    async def answer_then_die(client: InMemoryClient) -> None:
+        runs.append(client)
+        connector.kill()
+        msg = "Unknown task_id: x"
+        raise ToolError(msg)
+
+    async with open_events_connection(connector, attempts=1) as events:
+        with pytest.raises(ToolError):
+            await events.call(answer_then_die)
+    assert len(runs) == 1
+    assert connector.calls == 1
+
+
+@pytest.mark.parametrize(
+    "error",
+    [ToolError("Unknown task_id: x"), RuntimeError("model unavailable")],
+    ids=["tool error", "other error"],
+)
+async def test_events_connection_passes_on_errors_of_a_rerun(
+    error: Exception, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    connector = _Connector(monkeypatch)
+
+    async def die_then_fail(client: InMemoryClient) -> None:
+        if client is connector.clients[0]:
+            connector.kill()
+            msg = "All connection attempts failed"
+            raise httpx2.ConnectError(msg)
+        raise error
+
+    async with open_events_connection(connector, attempts=1) as events:
+        with pytest.raises(type(error)) as raised:
+            await events.call(die_then_fail)
+    assert raised.value is error
+    assert connector.calls == 2
+
+
+async def test_events_connection_reports_a_client_lost_to_two_callers_once(
+    monkeypatch: pytest.MonkeyPatch, capfire: CaptureLogfire
+) -> None:
+    connector = _Connector(monkeypatch)
+    async with open_events_connection(connector, attempts=1) as events:
+
+        async def die_and_be_replaced(_client: InMemoryClient) -> None:
+            connector.kill()
+            if connector.calls == 2:
+                # Another caller notices and reconnects before this one fails.
+                await events.call(_ping)
+            msg = "All connection attempts failed"
+            raise httpx2.ConnectError(msg)
+
+        with pytest.raises(McpUnavailableError):
+            await events.call(die_and_be_replaced)
+    assert connector.calls == 3
+    assert [message for message, _, _ in _connection_logs(capfire)] == [
+        LOST,
+        REOPENED,
+        LOST,
+        REOPENED,
     ]
