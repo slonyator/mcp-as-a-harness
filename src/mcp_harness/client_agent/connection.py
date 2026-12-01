@@ -34,6 +34,10 @@ class ConnectionFailedError(Exception):
     """The MCP server stayed unreachable for every allowed attempt."""
 
 
+class McpUnavailableError(Exception):
+    """The MCP server stayed unreachable for every reconnect attempt."""
+
+
 @asynccontextmanager
 async def open_client(url: str) -> AsyncGenerator[HttpClient]:
     """Connect a Streamable HTTP client with the Events extension."""
@@ -127,11 +131,16 @@ class EventsConnection[TransportT: ClientTransport]:
             attempt += 1
             return self._connect()
 
-        self._client = await self._enter(counted)
+        try:
+            self._client = await self._enter(counted)
+        except ConnectionFailedError as error:
+            raise McpUnavailableError from error
         logfire.info("MCP events connection reopened", attempt=attempt)
         return self._client
 
     async def _mark_lost(self) -> None:
+        if self._client is None:
+            return  # Already marked: the connection stays lost until a reconnect.
         logfire.warning("MCP events connection lost")
         await self.aclose()
 

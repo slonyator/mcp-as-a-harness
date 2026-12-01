@@ -9,6 +9,7 @@ from logfire.testing import CaptureLogfire
 
 from mcp_harness.client_agent.connection import (
     ConnectionFailedError,
+    McpUnavailableError,
     connect_with_retry,
     open_client,
     open_events_connection,
@@ -153,6 +154,10 @@ async def _tool_names(client: InMemoryClient) -> set[str]:
     return {tool.name for tool in await client.list_tools()}
 
 
+async def _ping(client: InMemoryClient) -> None:
+    _ = await client.list_tools()
+
+
 async def test_events_connection_closes_a_dead_client_without_raising(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -179,3 +184,24 @@ async def test_events_connection_reconnects_a_dead_client(
     assert connector.calls == 1 + 3
     assert sleeps == [1.0, 1.0]
     assert _connection_logs(capfire) == [(LOST, WARN, None), (REOPENED, INFO, 3)]
+
+
+async def test_events_connection_gives_up_and_tries_again_on_the_next_call(
+    monkeypatch: pytest.MonkeyPatch, capfire: CaptureLogfire
+) -> None:
+    connector = _Connector(monkeypatch, failing=range(2, 100))
+    sleeps: list[float] = []
+
+    async def sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+
+    async with open_events_connection(connector, attempts=3, sleep=sleep) as events:
+        connector.kill()
+        with pytest.raises(McpUnavailableError):
+            await events.call(_ping)
+        assert connector.calls == 1 + 3
+        assert sleeps == [1.0, 1.0]
+        with pytest.raises(McpUnavailableError):
+            await events.call(_ping)
+        assert connector.calls == 1 + 3 + 3
+    assert _connection_logs(capfire) == [(LOST, WARN, None)]
