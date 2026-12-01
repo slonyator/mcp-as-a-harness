@@ -1,1 +1,1 @@
-"""Interactive client agent that creates tasks and displays their results."""
+"""Client agent HTTP service that creates tasks and streams their results."""
