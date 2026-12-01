@@ -10,8 +10,9 @@ from fastmcp.client.transports import ClientTransport
 
 from mcp_harness.client_agent.connection import EventsConnection
 from mcp_harness.client_agent.listener import (
+    CompletionResults,
     completed_tasks,
-    fetch_task,
+    fetch_through,
     subscribe_from_now,
 )
 from mcp_harness.contract import Task
@@ -34,8 +35,8 @@ async def _until_server_lost[TransportT: ClientTransport](
 ) -> AsyncGenerator[Task]:
     """Yield from `tasks`, ending them if they fail because `client` died.
 
-    A lost server usually just ends the subscription. It can also fail a task
-    read, or a second subscription that reconnects on the closed session.
+    A lost server usually just ends the subscription. It can also fail a second
+    subscription that reconnects on the closed session.
     """
     async with aclosing(tasks):
         try:
@@ -47,11 +48,11 @@ async def _until_server_lost[TransportT: ClientTransport](
 
 
 async def _subscribe[TransportT: ClientTransport](
-    client: Client[TransportT],
+    client: Client[TransportT], results: CompletionResults
 ) -> AsyncGenerator[Task]:
-    """Subscribe to task.completed and fetch the tasks with the same client."""
+    """Subscribe to task.completed; the listener's results supply the tasks."""
     subscription = await subscribe_from_now(client)
-    return _until_server_lost(client, completed_tasks(client, subscription))
+    return _until_server_lost(client, completed_tasks(subscription, results))
 
 
 @dataclass(frozen=True, slots=True)
@@ -59,11 +60,14 @@ class McpTasks[TransportT: ClientTransport]:
     """Task access over the events connection, which replaces a dead client."""
 
     connection: EventsConnection[TransportT]
+    results: CompletionResults
 
     async def get(self, task_id: str) -> Task:
         """Call get_task on the server."""
-        return await self.connection.call(lambda client: fetch_task(client, task_id))
+        return await fetch_through(self.connection, task_id)
 
     async def completions(self) -> AsyncGenerator[Task]:
         """Subscribe to task.completed and return the completed tasks."""
-        return await self.connection.call(_subscribe)
+        return await self.connection.call(
+            lambda client: _subscribe(client, self.results)
+        )

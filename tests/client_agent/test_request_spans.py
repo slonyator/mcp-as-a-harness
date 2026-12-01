@@ -3,6 +3,7 @@
 import logfire
 import pytest
 from fastmcp import FastMCP
+from fastmcp_events import EventsExtension
 from logfire.testing import CaptureLogfire
 from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.trace import SpanKind
@@ -11,6 +12,7 @@ from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from mcp_harness.client_agent.api import create_app
+from mcp_harness.contract import TASK_COMPLETED, TaskCompleted
 from mcp_harness.mcp_server import create_server
 from tests.client_agent.asgi import serving
 from tests.conftest import connect
@@ -78,6 +80,10 @@ async def test_an_unreadable_task_records_an_exception(
     capfire: CaptureLogfire,
 ) -> None:
     server: FastMCP[None] = FastMCP("broken")
+    # Startup subscribes to task.completed, so the server must offer it.
+    events = EventsExtension()
+    server.add_extension(events)
+    _ = events.event(TASK_COMPLETED)(TaskCompleted)
 
     def get_task(task_id: str) -> dict[str, str]:
         return {"task_id": task_id}

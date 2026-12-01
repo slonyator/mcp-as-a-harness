@@ -1,23 +1,46 @@
 import asyncio
 from collections.abc import AsyncGenerator
 from contextlib import aclosing
+from typing import Final, final
 
 import pytest
 from fastmcp import Client
-from fastmcp.client.transports import ClientTransport
-from fastmcp_events import EventSubscription
+from fastmcp.client.transports import ClientTransport, FastMCPTransport
+from fastmcp_events import EventOccurrence, EventSubscription
 from logfire.testing import CaptureLogfire
 
 from mcp_harness.client_agent.api import create_app
-from mcp_harness.client_agent.listener import completed_tasks
-from mcp_harness.contract import Task
+from mcp_harness.client_agent.connection import open_events_connection
+from mcp_harness.client_agent.listener import (
+    CompletionResults,
+    Following,
+    completed_tasks,
+    fetch_task,
+    record_completions,
+)
+from mcp_harness.contract import TASK_COMPLETED, Task
 from mcp_harness.mcp_server import create_server
 from tests.client_agent.asgi import serving
-from tests.client_agent.support import CreateTaskModel, create_and_complete
-from tests.conftest import connect, tolerate_unclosed_push_stream
+from tests.client_agent.support import (
+    CountGetTask,
+    CreateTaskModel,
+    create_and_complete,
+    logged_task_ids,
+    wait_for_logs,
+)
+from tests.conftest import (
+    EVENT_TIMEOUT,
+    connect,
+    listen,
+    tolerate_unclosed_push_stream,
+)
 from tests.server_agent.helpers import logs
 
 pytestmark = pytest.mark.asyncio
+
+RESULT_LOG: Final = "task result {task_id}"
+# Long enough for an event that is already on its way to arrive.
+FOLLOW_UP_WAIT: Final = 0.2
 
 
 async def test_events_streams_a_task_completed_right_after_connecting(
@@ -72,11 +95,11 @@ def _hold_subscriptions(monkeypatch: pytest.MonkeyPatch) -> asyncio.Event:
     """Keep every subscription from opening its stream until the gate is set."""
     gate = asyncio.Event()
 
-    async def held[TransportT: ClientTransport](
-        client: Client[TransportT], subscription: EventSubscription
+    async def held(
+        subscription: EventSubscription, results: CompletionResults
     ) -> AsyncGenerator[Task]:
         _ = await gate.wait()
-        async with aclosing(completed_tasks(client, subscription)) as tasks:
+        async with aclosing(completed_tasks(subscription, results)) as tasks:
             async for task in tasks:
                 yield task
 
@@ -104,6 +127,8 @@ async def test_events_sends_each_completion_to_every_connected_client(
     capfire: CaptureLogfire,
 ) -> None:
     server = create_server()
+    fetches = CountGetTask()
+    server.add_middleware(fetches)
     app = create_app(lambda: connect(server), server, "test", attempts=1)
     with tolerate_unclosed_push_stream():
         async with (
@@ -118,34 +143,209 @@ async def test_events_sends_each_completion_to_every_connected_client(
             remaining = await first.next_event()
     assert [event["id"] for event in received] == [one.task_id, one.task_id]
     assert remaining["id"] == two.task_id
-    fetched = [
-        span.attributes["task_id"]
-        for span in logs(capfire, "task result {task_id}")
-        if span.attributes is not None
-    ]
-    assert fetched == [one.task_id, one.task_id, two.task_id]
+    assert logged_task_ids(capfire, RESULT_LOG) == [one.task_id, two.task_id]
+    assert fetches.calls == 2
 
 
-async def test_events_stream_fails_when_a_task_cannot_be_read(
+async def test_each_completion_is_fetched_and_logged_once_without_subscribers(
+    capfire: CaptureLogfire,
+) -> None:
+    server = create_server()
+    fetches = CountGetTask()
+    server.add_middleware(fetches)
+    app = create_app(lambda: connect(server), server, "test", attempts=1)
+    with tolerate_unclosed_push_stream():
+        async with serving(app), connect(server) as worker:
+            task = await create_and_complete(worker, "Some text.")
+            await wait_for_logs(capfire, RESULT_LOG, 1)
+    [log] = logs(capfire, RESULT_LOG)
+    assert log.attributes is not None
+    assert log.attributes["task_id"] == task.task_id
+    assert log.attributes["logfire.msg"] == f"task result {task.task_id}"
+    assert fetches.calls == 1
+    assert logs(capfire, "completion listener failed") == []
+
+
+def _gate_fetches(monkeypatch: pytest.MonkeyPatch) -> asyncio.Event:
+    """Keep every completed task from being fetched until the gate is set."""
+    gate = asyncio.Event()
+
+    async def gated[TransportT: ClientTransport](
+        client: Client[TransportT], task_id: str
+    ) -> Task:
+        _ = await gate.wait()
+        return await fetch_task(client, task_id)
+
+    monkeypatch.setattr("mcp_harness.client_agent.listener.fetch_task", gated)
+    return gate
+
+
+async def test_events_skips_a_completion_fetched_after_connecting_but_finished_before(
+    capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gate = _gate_fetches(monkeypatch)
+    server = create_server()
+    app = create_app(lambda: connect(server), server, "test", attempts=1)
+    with tolerate_unclosed_push_stream():
+        async with serving(app) as served, connect(server) as worker:
+            before = await create_and_complete(worker, "Before connecting.")
+            async with served.events() as stream:
+                during = await create_and_complete(worker, "While connected.")
+                gate.set()
+                event = await stream.next_event()
+                await wait_for_logs(capfire, RESULT_LOG, 2)
+                with pytest.raises(TimeoutError):
+                    async with asyncio.timeout(FOLLOW_UP_WAIT):
+                        _ = await stream.next_event()
+    assert event["id"] == during.task_id
+    assert logged_task_ids(capfire, RESULT_LOG) == [before.task_id, during.task_id]
+
+
+def _end_stream(
+    monkeypatch: pytest.MonkeyPatch, module: str, error: Exception | None = None
+) -> asyncio.Event:
+    """Replace the subscriptions `module` takes with streams that only end.
+
+    Each ends once the gate is set, raising `error` if given. `api` takes the
+    listener's subscription, `tasks` the one of each event stream.
+    """
+    gate = asyncio.Event()
+
+    class LostStream:
+        cursor: str | None = None
+
+        async def __aiter__(self) -> AsyncGenerator[EventOccurrence]:
+            _ = await gate.wait()
+            if error is not None:
+                raise error
+            nothing: list[EventOccurrence] = []
+            for occurrence in nothing:
+                yield occurrence
+
+    async def subscribe(_client: object) -> LostStream:
+        return LostStream()
+
+    monkeypatch.setattr(
+        f"mcp_harness.client_agent.{module}.subscribe_from_now", subscribe
+    )
+    return gate
+
+
+async def test_events_stream_fails_when_its_subscription_fails_on_a_live_client(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def unreadable[TransportT: ClientTransport](
-        _client: Client[TransportT], task_id: str
-    ) -> Task:
-        msg = f"unreadable task {task_id}"
-        raise RuntimeError(msg)
-
-    monkeypatch.setattr("mcp_harness.client_agent.listener.fetch_task", unreadable)
+    failing = _end_stream(monkeypatch, "tasks", RuntimeError("broken subscription"))
     server = create_server()
     app = create_app(lambda: connect(server), server, "test", attempts=1)
 
-    async def follow_one_task() -> None:
+    async def follow() -> None:
         async with served.events() as stream:
-            _ = await create_and_complete(worker, "Some text.")
+            failing.set()
             _ = await stream.rest()
 
     with tolerate_unclosed_push_stream():
-        async with serving(app) as served, connect(server) as worker:
+        async with serving(app) as served:
             with pytest.raises(ExceptionGroup) as raised:
-                await follow_one_task()
-    assert raised.group_contains(RuntimeError, match="unreadable task", depth=None)
+                await follow()
+    assert raised.group_contains(RuntimeError, match="broken subscription", depth=None)
+
+
+async def test_events_end_when_their_subscription_fails_with_its_client_gone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The listener's stream stays open, so only the stream's own failure ends it.
+    _ = _end_stream(monkeypatch, "api")
+
+    @final
+    class DyingStream:
+        cursor: str | None = None
+
+        def __init__(self, client: Client[FastMCPTransport]) -> None:
+            self._client = client
+
+        async def __aiter__(self) -> AsyncGenerator[EventOccurrence]:
+            monkeypatch.setattr(self._client, "is_connected", lambda: False)
+            nothing: list[EventOccurrence] = []
+            for occurrence in nothing:
+                yield occurrence
+            msg = "session closed"
+            raise RuntimeError(msg)
+
+    async def subscribe(client: Client[FastMCPTransport]) -> DyingStream:
+        return DyingStream(client)
+
+    monkeypatch.setattr("mcp_harness.client_agent.tasks.subscribe_from_now", subscribe)
+    server = create_server()
+    app = create_app(lambda: connect(server), server, "test", attempts=1)
+    with tolerate_unclosed_push_stream():
+        async with serving(app) as served, served.events() as stream:
+            assert await stream.rest() == ""
+
+
+@final
+class _Replay:
+    """A stream of already received occurrences."""
+
+    cursor: str | None = None
+
+    def __init__(self, occurrences: list[EventOccurrence]) -> None:
+        self._occurrences = occurrences
+        self.ended = asyncio.Event()
+
+    async def __aiter__(self) -> AsyncGenerator[EventOccurrence]:
+        for occurrence in self._occurrences:
+            yield occurrence
+        self.ended.set()
+
+
+async def test_a_replayed_completion_is_fetched_and_logged_once(
+    capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    server = create_server()
+    fetches = CountGetTask()
+    server.add_middleware(fetches)
+    with tolerate_unclosed_push_stream():
+        async with connect(server) as worker:
+            received = await listen(worker, TASK_COMPLETED)
+            task = await create_and_complete(worker, "Some text.")
+            [occurrence] = await received
+        replayed = _Replay([occurrence, occurrence])
+
+        async def subscribe(_client: object) -> _Replay:
+            return replayed
+
+        monkeypatch.setattr(
+            "mcp_harness.client_agent.api.subscribe_from_now", subscribe
+        )
+        app = create_app(lambda: connect(server), server, "test", attempts=1)
+        async with serving(app):
+            # The replay is all there is, so the stream ends after both.
+            async with asyncio.timeout(EVENT_TIMEOUT):
+                _ = await replayed.ended.wait()
+    assert logged_task_ids(capfire, RESULT_LOG) == [task.task_id]
+    assert fetches.calls == 1
+
+
+@final
+class _FailingStream:
+    """A stream that fails as soon as it is read."""
+
+    cursor: str | None = None
+
+    async def __aiter__(self) -> AsyncGenerator[EventOccurrence]:
+        nothing: list[EventOccurrence] = []
+        for occurrence in nothing:
+            yield occurrence
+        msg = "stream lost"
+        raise RuntimeError(msg)
+
+
+async def test_the_listener_raises_what_its_stream_fails_with() -> None:
+    server = create_server()
+    async with (
+        connect(server) as client,
+        open_events_connection(lambda: connect(server), attempts=1) as events,
+    ):
+        following = Following(client, _FailingStream())
+        with pytest.raises(RuntimeError, match="stream lost"):
+            await record_completions(events, following, CompletionResults())

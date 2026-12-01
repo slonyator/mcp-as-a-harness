@@ -1,5 +1,7 @@
 """FastAPI application factory for the client agent."""
 
+import asyncio
+import contextlib
 from collections.abc import AsyncGenerator, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 
@@ -16,6 +18,12 @@ from mcp_harness.client_agent.connection import (
     open_events_connection,
 )
 from mcp_harness.client_agent.dependencies import AppState
+from mcp_harness.client_agent.listener import (
+    CompletionResults,
+    Following,
+    record_completions,
+    subscribe_from_now,
+)
 from mcp_harness.client_agent.routes import events_router, tasks_router
 from mcp_harness.client_agent.streams import OpenStreams
 from mcp_harness.client_agent.tasks import McpTasks
@@ -24,6 +32,12 @@ from mcp_harness.client_agent.tasks import McpTasks
 def _mcp_unavailable(_request: Request, _error: Exception) -> JSONResponse:
     body: dict[str, str] = {"detail": "MCP server unavailable"}
     return JSONResponse(body, status.HTTP_503_SERVICE_UNAVAILABLE)
+
+
+async def _follow_from_now[TransportT: ClientTransport](
+    client: Client[TransportT],
+) -> Following[TransportT]:
+    return Following(client, await subscribe_from_now(client))
 
 
 def create_app[TransportT: ClientTransport](
@@ -37,6 +51,7 @@ def create_app[TransportT: ClientTransport](
     """Build the app; its lifespan connects the client, then enters the agent.
 
     The client is replaced when the MCP server goes away and a request needs it.
+    The lifespan also runs the listener that records task completions.
     Closing `streams` ends the app's open event streams.
     """
     open_streams = streams or OpenStreams()
@@ -45,7 +60,20 @@ def create_app[TransportT: ClientTransport](
     async def lifespan(_app: FastAPI) -> AsyncGenerator[AppState]:
         agent = create_agent(server, model)
         async with open_events_connection(connect, attempts=attempts) as events, agent:
-            yield {"agent": agent, "tasks": McpTasks(events), "streams": open_streams}
+            results = CompletionResults()
+            # Subscribed before startup ends: no later completion is missed.
+            following = await events.call(_follow_from_now)
+            listener = asyncio.create_task(
+                record_completions(events, following, results)
+            )
+            try:
+                tasks = McpTasks(events, results)
+                yield {"agent": agent, "tasks": tasks, "streams": open_streams}
+            finally:
+                # Stopped while the connection it uses is still open.
+                _ = listener.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await listener
 
     app = FastAPI(title="MCP Harness client agent", lifespan=lifespan)
     app.add_exception_handler(McpUnavailableError, _mcp_unavailable)

@@ -1,14 +1,18 @@
 """Client-agent test support: a scripted model, a worker and telemetry checks."""
 
+import asyncio
 from collections.abc import Awaitable, Callable, Generator
 from contextlib import contextmanager
-from typing import Final, final
+from typing import Final, final, override
 
 import logfire
 from fastapi import FastAPI
 from fastmcp import Client
 from fastmcp.client.transports import ClientTransport
+from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
+from fastmcp.tools import ToolResult
 from logfire.testing import CaptureLogfire
+from mcp_types import CallToolRequestParams
 from opentelemetry.sdk.trace import ReadableSpan
 from pydantic import TypeAdapter
 from pydantic_ai.messages import (
@@ -22,12 +26,14 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 from mcp_harness.contract import (
     COMPLETE_TASK,
     CREATE_TASK,
+    GET_TASK,
     Task,
     TaskResult,
     complete_task_arguments,
     create_task_arguments,
     task_from_result,
 )
+from tests.conftest import EVENT_TIMEOUT
 from tests.server_agent.helpers import logs
 
 REPLY = "created"
@@ -36,8 +42,10 @@ REOPENED: Final = "MCP events connection reopened"
 # Logfire's numbers for the `info` and `warning` levels.
 INFO: Final = 9
 WARN: Final = 13
+_LOG_POLL_SECONDS: Final = 0.01
 _RESULT: Final = TaskResult(summary="Done.", keywords=["one", "two", "three"])
 _REQUEST_SPAN: Final = "GET /events"
+_POLL_SPAN: Final = "MCP send events/poll task.completed"
 # FastAPI emits a native span of the same name when the app is not instrumented.
 _INSTRUMENTATION: Final = "opentelemetry.instrumentation.fastapi"
 _RESPONSE = TypeAdapter(ModelResponse)
@@ -53,6 +61,43 @@ async def create_and_complete[TransportT: ClientTransport](
     )
     arguments = complete_task_arguments(created.task_id, _RESULT)
     return task_from_result(await client.call_tool(COMPLETE_TASK, arguments))
+
+
+async def wait_for_logs(capfire: CaptureLogfire, template: str, count: int) -> None:
+    """Wait until `count` logs with `template` have been captured."""
+    for _ in range(int(EVENT_TIMEOUT / _LOG_POLL_SECONDS)):
+        if len(logs(capfire, template)) >= count:
+            return
+        await asyncio.sleep(_LOG_POLL_SECONDS)
+    msg = f"fewer than {count} logs {template!r} were captured"
+    raise AssertionError(msg)
+
+
+def logged_task_ids(capfire: CaptureLogfire, template: str) -> list[object]:
+    """The `task_id` of every captured log with `template`, in order."""
+    return [
+        log.attributes["task_id"]
+        for log in logs(capfire, template)
+        if log.attributes is not None
+    ]
+
+
+@final
+class CountGetTask(Middleware):
+    """Server middleware that counts the get_task calls."""
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    @override
+    async def on_call_tool(
+        self,
+        context: MiddlewareContext[CallToolRequestParams],
+        call_next: CallNext[CallToolRequestParams, ToolResult],
+    ) -> ToolResult:
+        if context.message.name == GET_TASK:
+            self.calls += 1
+        return await call_next(context)
 
 
 @contextmanager
@@ -75,15 +120,22 @@ def request_spans(capfire: CaptureLogfire) -> list[ReadableSpan]:
     ]
 
 
-def assert_request_span_holds_the_result_log(capfire: CaptureLogfire) -> None:
-    """One finished request span is the parent of the `task result` log."""
+def assert_request_span_holds_its_subscription(capfire: CaptureLogfire) -> None:
+    """One finished request span is the parent of its subscription's first poll."""
     [request] = request_spans(capfire)
-    [log] = logs(capfire, "task result {task_id}")
     context = request.get_span_context()
     assert context is not None
-    assert log.parent is not None
-    assert log.parent.trace_id == context.trace_id
-    assert log.parent.span_id == context.span_id
+    [poll] = [
+        span
+        for span in capfire.exporter.exported_spans
+        if span.name == _POLL_SPAN
+        and span.parent is not None
+        and span.parent.span_id == context.span_id
+        and span.attributes is not None
+        and span.attributes.get("logfire.span_type") == "span"
+    ]
+    assert poll.parent is not None
+    assert poll.parent.trace_id == context.trace_id
 
 
 def connection_logs(capfire: CaptureLogfire) -> list[tuple[str, object, object]]:

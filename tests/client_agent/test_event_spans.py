@@ -8,7 +8,7 @@ from mcp_harness.client_agent.streams import OpenStreams
 from mcp_harness.mcp_server import create_server
 from tests.client_agent.asgi import serving
 from tests.client_agent.support import (
-    assert_request_span_holds_the_result_log,
+    assert_request_span_holds_its_subscription,
     create_and_complete,
     instrumented,
     request_spans,
@@ -29,7 +29,7 @@ async def test_disconnecting_exports_the_request_span(
                 _ = await create_and_complete(worker, "Some text.")
                 _ = await stream.next_event()
                 assert request_spans(capfire) == []
-            assert_request_span_holds_the_result_log(capfire)
+            assert_request_span_holds_its_subscription(capfire)
 
 
 async def test_closing_the_streams_ends_them_and_exports_the_request_span(
@@ -51,7 +51,7 @@ async def test_closing_the_streams_ends_them_and_exports_the_request_span(
             streams.close()
             assert await stream.rest() == ""
             # Still connected: the server ended the request by itself.
-            assert_request_span_holds_the_result_log(capfire)
+            assert_request_span_holds_its_subscription(capfire)
 
 
 async def test_a_stream_opened_after_closing_ends_at_once(
