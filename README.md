@@ -8,7 +8,7 @@ Philipp Schmid's [Why I'm Bullish on MCP for 2027](https://www.philschmid.de/mcp
 
 ```mermaid
 flowchart TD
-    U[User] --> C[Client Agent — PydanticAI]
+    U[User] -->|HTTP| C[Client Agent — FastAPI + PydanticAI]
     C -->|Tool calls and skill discovery| M[MCP Server — FastMCP]
     M -->|task.completed| C
     M -->|task.created| S[Server / Event Agent — PydanticAI]
@@ -16,9 +16,9 @@ flowchart TD
     T[Internal timer] -->|Creates task| M
 ```
 
-- **`client-agent`:** interactive CLI. A PydanticAI agent, limited to
-  `create_task`, turns each non-blank input line into a task. A background
-  subscription to `task.completed` displays every result.
+- **`client-agent`:** FastAPI app. A PydanticAI agent, limited to
+  `create_task`, turns each posted text into a task. Each `/events` connection
+  subscribes to `task.completed` and streams the results.
 - **`mcp-server`:** exposes tools, typed events and a skill, keeps task state in
   memory and creates one autonomous task with an internal timer.
 - **`server-agent`:** subscribes to `task.created`, loads the skill over MCP and
@@ -43,6 +43,24 @@ only `contract` and `telemetry`.
 - The Events extension is experimental (`fastmcp-events 4.2.6`, SEP-3415), with
   push delivery over Streamable HTTP at `:8000/mcp`.
 
+## Client agent API
+
+| Request | Response |
+|---|---|
+| `POST /tasks` with `{"text": "..."}` | `201` with `{"task_id": "...", "reply": "..."}`. Blank text is `422`; a model run that creates no task is `502`. |
+| `GET /tasks/{task_id}` | The task: `task_id`, `description`, `status` and `result`. Unknown ID is `404`. |
+| `GET /events` | Server-Sent Events: one `task.completed` event (`id` is the task ID, `data` the task) for every task completed while connected. |
+
+The interactive API documentation is at `http://127.0.0.1:8001/docs`. To run the
+client agent without Compose, start the MCP server, export
+`MCP_HARNESS_MODEL` and the provider key, and run:
+
+```sh
+uv run --locked --all-extras python -m mcp_harness.client_agent
+```
+
+The process reads its environment, not `.env`.
+
 ## Development
 
 ```sh
@@ -59,10 +77,10 @@ branch coverage. It makes no network or paid-model calls.
 make e2e
 ```
 
-Opt-in and paid: builds the Compose stack in a throwaway project, types a
-sentence into the real client CLI and checks the stored task, the summary, the
-three keywords and the timer task, using the real model. It needs Docker and a
-`.env` with a real provider key. `make check` never runs it.
+Opt-in and paid: builds the Compose stack in a throwaway project, posts a
+sentence to the real client API and checks the streamed and stored task, the
+summary, the three keywords and the timer task, using the real model. It needs
+Docker and a `.env` with a real provider key. `make check` never runs it.
 
 ## Configuration
 
@@ -76,6 +94,8 @@ Copy `.env.example` to `.env` (git-ignored). Never commit keys.
 | `MCP_HARNESS_CONNECT_ATTEMPTS` | Initial connection attempts, 1 s apart. Default 20. Leave unset rather than empty. |
 | `MCP_HARNESS_AUTONOMOUS_DELAY_SECONDS` | Timer delay. Default 30. |
 | `MCP_HARNESS_MCP_URL` | Set by Compose to `http://mcp-server:8000/mcp`. |
+| `MCP_HARNESS_CLIENT_HOST` | Client API bind address. Default `127.0.0.1`; set by Compose to `0.0.0.0`. |
+| `MCP_HARNESS_CLIENT_PORT` | Client API port. Default `8001`; Compose publishes it on `127.0.0.1:8001`. |
 | `MCP_HARNESS_HOST` | Set by Compose to `0.0.0.0` for `mcp-server`. |
 
 ## Run and verify
@@ -84,9 +104,13 @@ Copy `.env.example` to `.env` (git-ignored). Never commit keys.
 cp .env.example .env
 # Set MCP_HARNESS_MODEL and the matching provider key in .env
 docker compose up --build -d
-docker compose attach client-agent   # detach with Ctrl-P Ctrl-Q
+curl -N http://127.0.0.1:8001/events   # keep open to watch results
 # In another terminal:
-docker compose logs -f mcp-server server-agent
+curl -s http://127.0.0.1:8001/tasks \
+  -H 'content-type: application/json' \
+  -d '{"text": "MCP lets agents share tools, events and skills."}'
+curl -s http://127.0.0.1:8001/tasks/<task_id>
+docker compose logs -f
 ```
 
 Autonomous scenario without the client:
@@ -102,9 +126,11 @@ Clean up with `docker compose down --rmi local`.
 
 1. **Three services.** `docker compose ps --services --status running` lists
    exactly `client-agent`, `mcp-server` and `server-agent`.
-2. **Client scenario.** Attach, type a sentence and press Enter. The client
-   prints a reply, then `task <id> completed`, `summary: ...` and
-   `keywords: a, b, c`. Find the ID and the ordered log lines:
+2. **Client scenario.** With `curl -N http://127.0.0.1:8001/events` running,
+   post a sentence. The response is `201` with `task_id` and `reply`; the event
+   stream then shows `event: task.completed`, the task with its summary and three
+   keywords as `data`, and `id: <task_id>`. Find the ID and the ordered log
+   lines:
 
    ```sh
    ID=$(docker compose logs --no-color mcp-server | grep -o 'task created [0-9a-f]\{32\} source=client' | tail -1 | cut -d' ' -f3)
@@ -114,8 +140,9 @@ Clean up with `docker compose down --rmi local`.
    Expected, in order: `task created <id> source=client`,
    `event received task.created <id>`,
    `skill loaded skill://task-processing/SKILL.md for <id>`, `agent run <id>`,
-   `task completed <id>`, `task result <id>`. The timer task also appears in the
-   attached client about 30 s after `up`; filter by `$ID`.
+   `task completed <id>`, `task result <id>`. The client logs `task result` once
+   per connected event stream, so connect before posting. The timer task also
+   appears on a stream connected within about 30 s of `up`; filter by `$ID`.
 3. **Autonomous scenario.** After the stop and restart above, wait about 40 s:
 
    ```sh
@@ -127,8 +154,8 @@ Clean up with `docker compose down --rmi local`.
    followed by the same five-line sequence through `task completed <id>`, with no
    user input.
 
-Verification notes: with `MCP_HARNESS_MODEL=test` the display shows
-`summary: a` and `keywords: a, a, a`. Real summaries and keywords need a
+Verification notes: with `MCP_HARNESS_MODEL=test` the result has summary `a`
+and keywords `a`, `a`, `a`. Real summaries and keywords need a
 provider key (R1/R2 not verified: no provider key).
 
 ## Known limitations
@@ -137,6 +164,15 @@ provider key (R1/R2 not verified: no provider key).
   after a fresh subscription. Within one process the agent resumes from its last
   cursor.
 - State is lost on restart.
+- The client API has no authentication. Keep it on loopback or a trusted
+  network; every `POST /tasks` calls the model.
+- `/events` does not replay completions from before the connection, including
+  after a reconnect with `Last-Event-ID`.
+- Restart `client-agent` after restarting `mcp-server`: its events connection
+  does not recover, so `GET /tasks/{task_id}` and `/events` can keep failing
+  while `POST /tasks` works.
+- Stopping the client agent with event streams open takes about 5 s, after which
+  uvicorn cancels them and logs a `CancelledError` for each.
 - A protocol error exits the event agent and Compose restarts it
   (`restart: on-failure`).
 - The timer fires once per server process.
