@@ -1,7 +1,7 @@
-"""Client-agent test doubles: a scripted model."""
+"""Client-agent test doubles: a scripted model and a worker."""
 
 from collections.abc import Awaitable, Callable
-from typing import final
+from typing import Final, final
 
 from pydantic import TypeAdapter
 from pydantic_ai.messages import (
@@ -12,11 +12,30 @@ from pydantic_ai.messages import (
 )
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
-from mcp_harness.contract import CREATE_TASK, create_task_arguments
+from mcp_harness.contract import (
+    COMPLETE_TASK,
+    CREATE_TASK,
+    Task,
+    TaskResult,
+    complete_task_arguments,
+    create_task_arguments,
+    task_from_result,
+)
+from tests.conftest import InMemoryClient
 
 REPLY = "created"
+_RESULT: Final = TaskResult(summary="Done.", keywords=["one", "two", "three"])
 _RESPONSE = TypeAdapter(ModelResponse)
 type BeforeToolCall = Callable[[str], Awaitable[None]]
+
+
+async def create_and_complete(client: InMemoryClient, description: str) -> Task:
+    """Create a task and complete it, as a client and a worker would."""
+    created = task_from_result(
+        await client.call_tool(CREATE_TASK, create_task_arguments(description))
+    )
+    arguments = complete_task_arguments(created.task_id, _RESULT)
+    return task_from_result(await client.call_tool(COMPLETE_TASK, arguments))
 
 
 def _tool_call(tool_name: str, arguments: dict[str, object]) -> ModelResponse:
