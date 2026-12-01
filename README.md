@@ -53,6 +53,17 @@ make check
 `make check` runs lint, four type checkers, `tach`, `deptry` and pytest with 100%
 branch coverage. It makes no network or paid-model calls.
 
+### Real-model end-to-end test
+
+```sh
+make e2e
+```
+
+Opt-in and paid: builds the Compose stack in a throwaway project, types a
+sentence into the real client CLI and checks the stored task, the summary, the
+three keywords and the timer task, using the real model. It needs Docker and a
+`.env` with a real provider key. `make check` never runs it.
+
 ## Configuration
 
 Copy `.env.example` to `.env` (git-ignored). Never commit keys.

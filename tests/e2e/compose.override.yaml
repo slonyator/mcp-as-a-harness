@@ -1,0 +1,5 @@
+# Test-only: publish the MCP server on a free loopback port chosen per run.
+services:
+  mcp-server:
+    ports:
+      - "127.0.0.1:${MCP_HARNESS_E2E_PORT}:8000"

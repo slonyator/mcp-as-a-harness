@@ -32,6 +32,10 @@ else
 	@echo "Skipping test: src and tests are absent."
 endif
 
+.PHONY: e2e
+e2e:
+	MCP_HARNESS_E2E=1 uv run --locked --all-extras pytest tests/e2e --no-cov -p no:cacheprovider -o log_cli=true -o log_cli_level=INFO
+
 .PHONY: logfire-smoke
 LOGFIRE_SEND_TO_LOGFIRE ?= false
 
