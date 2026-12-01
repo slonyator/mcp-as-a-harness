@@ -4,8 +4,10 @@ The MCP server is real: Streamable HTTP on a loopback port, stopped and started
 again under the running app.
 """
 
+import asyncio
 import functools
 
+import httpx2
 import pytest
 from fastapi import FastAPI
 from logfire.testing import CaptureLogfire
@@ -28,7 +30,7 @@ from tests.client_agent.support import (
     connection_logs,
     create_and_complete,
 )
-from tests.conftest import tolerate_unclosed_push_stream
+from tests.conftest import EVENT_TIMEOUT, tolerate_unclosed_push_stream
 from tests.server_agent.helpers import logs
 
 pytestmark = [
@@ -88,9 +90,61 @@ async def test_events_streams_completions_after_mcp_server_restart(
                     task = await create_and_complete(worker, "After the restart.")
                 event = await stream.next_event()
     assert stream.status == 200
-    assert event["event"] == "task.completed"
-    assert event["id"] == task.task_id
+    assert (event["event"], event["id"]) == ("task.completed", task.task_id)
     assert Task.model_validate_json(event["data"]) == task
-    [log] = logs(capfire, "task result {task_id}")
-    assert log.attributes is not None
-    assert log.attributes["task_id"] == task.task_id
+    delivered = [
+        log.attributes["task_id"]
+        for log in logs(capfire, "task result {task_id}")
+        if log.attributes is not None
+    ]
+    assert delivered == [task.task_id]
+
+
+async def _get(app: Served, path: str) -> httpx2.Response:
+    """GET a response that ends; an event stream that opens instead times out."""
+    async with asyncio.timeout(EVENT_TIMEOUT):
+        return await app.http.get(path)
+
+
+def _assert_unavailable(response: httpx2.Response) -> None:
+    assert response.status_code == 503
+    assert response.headers["content-type"] == "application/json"
+    assert response.content == b'{"detail":"MCP server unavailable"}'
+
+
+async def test_requests_during_outage_get_503_then_recover() -> None:
+    with tolerate_unclosed_push_stream():
+        async with RestartableMcpServer() as mcp, serving(_app(mcp)) as served:
+            await _stop_under_an_open_stream(mcp, served)
+            read = await _get(served, "/tasks/abc")
+            followed = await _get(served, "/events")
+            await mcp.start()
+            async with served.events() as stream:
+                recovered = stream.status
+    _assert_unavailable(read)
+    _assert_unavailable(followed)
+    assert recovered == 200
+
+
+@pytest.mark.parametrize("path", ["/tasks/abc", "/events"])
+async def test_the_request_that_discovers_the_outage_gets_503(
+    path: str, capfire: CaptureLogfire
+) -> None:
+    with tolerate_unclosed_push_stream():
+        async with RestartableMcpServer() as mcp, serving(_app(mcp)) as served:
+            await mcp.stop()
+            response = await _get(served, path)
+    _assert_unavailable(response)
+    assert connection_logs(capfire) == [(LOST, WARN, None)]
+
+
+async def test_a_restart_that_no_request_hits_keeps_the_client(
+    capfire: CaptureLogfire,
+) -> None:
+    async with RestartableMcpServer() as mcp, serving(_app(mcp)) as served:
+        await mcp.stop()
+        await mcp.start()
+        created = await _create_elsewhere(mcp, "After the restart.")
+        response = await served.http.get(f"/tasks/{created.task_id}")
+    assert response.status_code == 200
+    assert connection_logs(capfire) == []
