@@ -1,4 +1,4 @@
-"""Initial MCP connection with bounded retries."""
+"""MCP connections with bounded retries, and replacing a dead events client."""
 
 import asyncio
 from collections.abc import AsyncGenerator, Awaitable, Callable
@@ -82,7 +82,10 @@ async def connect_with_retry[T](
 
 @final
 class EventsConnection[TransportT: ClientTransport]:
-    """The events client."""
+    """The events client, replaced by a fresh one after its server went away.
+
+    A client that lost its server never recovers, so the next call reconnects.
+    """
 
     def __init__(
         self,
