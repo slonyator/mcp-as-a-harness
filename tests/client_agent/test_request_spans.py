@@ -2,9 +2,11 @@
 
 import logfire
 import pytest
+from fastmcp import FastMCP
 from logfire.testing import CaptureLogfire
 from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.trace import SpanKind
+from pydantic import ValidationError
 from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
@@ -70,3 +72,21 @@ async def test_an_unknown_task_records_no_exception(capfire: CaptureLogfire) -> 
     assert span.attributes is not None
     assert span.attributes["http.status_code"] == 404
     assert _exception_types(span) == []
+
+
+async def test_an_unreadable_task_records_an_exception(
+    capfire: CaptureLogfire,
+) -> None:
+    server: FastMCP[None] = FastMCP("broken")
+
+    def get_task(task_id: str) -> dict[str, str]:
+        return {"task_id": task_id}
+
+    _ = server.add_tool(get_task)
+    app = create_app(lambda: connect(server), server, "test", attempts=1)
+    with logfire.instrument_fastapi(app):
+        async with serving(app) as served:
+            with pytest.raises(ValidationError):
+                _ = await served.http.get("/tasks/any")
+    span = _request_span(capfire, "GET /tasks/{task_id}")
+    assert "pydantic_core._pydantic_core.ValidationError" in _exception_types(span)
