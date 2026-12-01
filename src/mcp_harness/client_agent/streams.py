@@ -11,17 +11,19 @@ class OpenStreams:
 
     def __init__(self) -> None:
         """Start with no open stream."""
+        self._closed: bool = False
         self._waiting: set[anyio.CancelScope] = set()
 
     def close(self) -> None:
-        """End every open stream."""
+        """End every open stream, and any stream opened from now on."""
+        self._closed = True
         for scope in self._waiting:
             scope.cancel()
 
     async def until_closed[T](self, items: AsyncGenerator[T]) -> AsyncGenerator[T]:
         """Yield from `items` until they end or the streams are closed."""
         async with aclosing(items):
-            while (item := await self._next(items)) is not None:
+            while not self._closed and (item := await self._next(items)) is not None:
                 yield item
 
     async def _next[T](self, items: AsyncGenerator[T]) -> T | None:

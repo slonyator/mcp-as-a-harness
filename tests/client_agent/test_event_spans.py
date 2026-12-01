@@ -90,3 +90,19 @@ async def test_closing_the_streams_ends_them_and_exports_the_request_span(
             assert await stream.rest() == ""
             # Still connected: the server ended the request by itself.
             assert_request_span_holds_the_result_log(capfire)
+
+
+async def test_a_stream_opened_after_closing_ends_at_once(
+    capfire: CaptureLogfire,
+) -> None:
+    server = create_server()
+    streams = OpenStreams()
+    app = create_app(
+        lambda: connect(server), server, "test", attempts=1, streams=streams
+    )
+    with tolerate_unclosed_push_stream(), instrumented(app):
+        async with serving(app) as served:
+            streams.close()
+            async with served.events() as stream:
+                assert await stream.rest() == ""
+    assert len(request_spans(capfire)) == 1
