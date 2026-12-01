@@ -1,13 +1,14 @@
 """Task access over the connected events client, as the routes use it."""
 
+from collections.abc import AsyncGenerator
 from dataclasses import dataclass
 from typing import Protocol
 
 from fastmcp import Client
 from fastmcp.client.transports import ClientTransport
 
-from mcp_harness.client_agent.listener import fetch_task
-from mcp_harness.contract import Task
+from mcp_harness.client_agent.listener import completed_tasks, fetch_task
+from mcp_harness.contract import TASK_COMPLETED, Task, subscribe
 
 
 class Tasks(Protocol):
@@ -15,6 +16,10 @@ class Tasks(Protocol):
 
     async def get(self, task_id: str) -> Task:
         """Return the task stored on the server."""
+        ...
+
+    def completions(self) -> AsyncGenerator[Task]:
+        """Yield each task completed from now on."""
         ...
 
 
@@ -27,3 +32,8 @@ class McpTasks[TransportT: ClientTransport]:
     async def get(self, task_id: str) -> Task:
         """Call get_task on the server."""
         return await fetch_task(self.client, task_id)
+
+    def completions(self) -> AsyncGenerator[Task]:
+        """Subscribe to task.completed and yield the completed tasks."""
+        subscription = subscribe(self.client, TASK_COMPLETED)
+        return completed_tasks(self.client, subscription)

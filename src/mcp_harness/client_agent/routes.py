@@ -1,8 +1,10 @@
 """HTTP routes of the client agent."""
 
+from collections.abc import AsyncIterable
 from typing import Annotated
 
 from fastapi import APIRouter, HTTPException, status
+from fastapi.sse import EventSourceResponse, ServerSentEvent
 from fastmcp.exceptions import ToolError
 from pydantic import BaseModel, StringConstraints
 
@@ -12,9 +14,10 @@ from mcp_harness.client_agent.agent import (
     handle_input,
 )
 from mcp_harness.client_agent.dependencies import AgentDep, TasksDep
-from mcp_harness.contract import Task
+from mcp_harness.contract import TASK_COMPLETED, Task
 
 tasks_router = APIRouter(prefix="/tasks", tags=["tasks"])
+events_router = APIRouter(prefix="/events", tags=["events"])
 
 
 class NewTask(BaseModel):
@@ -39,8 +42,17 @@ async def read_task(task_id: str, tasks: TasksDep) -> Task:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(error)) from error
 
 
+async def stream_completions(tasks: TasksDep) -> AsyncIterable[ServerSentEvent]:
+    """Stream every task completed while the caller is connected."""
+    async for task in tasks.completions():
+        yield ServerSentEvent(data=task, event=TASK_COMPLETED, id=task.task_id)
+
+
 # Registered by call: strict mypy rejects the `Any` in the decorators' types.
 tasks_router.add_api_route(
     "", create_task, methods=["POST"], status_code=status.HTTP_201_CREATED
 )
 tasks_router.add_api_route("/{task_id}", read_task, methods=["GET"])
+events_router.add_api_route(
+    "", stream_completions, methods=["GET"], response_class=EventSourceResponse
+)

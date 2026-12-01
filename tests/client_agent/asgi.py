@@ -1,7 +1,8 @@
 """In-process HTTP access to the client app, with its lifespan running.
 
-`ASGITransport` neither runs the lifespan nor hands its state to requests, so
-these helpers do what an ASGI server does.
+`ASGITransport` neither runs the lifespan nor hands its state to requests, and
+it buffers a whole response, which never ends for an event stream. These helpers
+do what an ASGI server does in both cases.
 """
 
 import asyncio
@@ -12,7 +13,7 @@ from typing import Final
 
 import httpx2
 from fastapi import FastAPI
-from pydantic import TypeAdapter
+from pydantic import BaseModel, TypeAdapter
 
 from tests.conftest import EVENT_TIMEOUT
 
@@ -25,7 +26,55 @@ type Send = Callable[[Message], Awaitable[None]]
 type ASGIApp = Callable[[Scope, Receive, Send], Awaitable[None]]
 
 
+class _ResponseStart(BaseModel):
+    status: int
+    headers: list[tuple[bytes, bytes]]
+
+
+class _ResponseBody(BaseModel):
+    body: bytes
+
+
 _PAYLOAD: Final = TypeAdapter(dict[str, str])
+_START: Final = TypeAdapter(_ResponseStart)
+_BODY: Final = TypeAdapter(_ResponseBody)
+
+
+@dataclass(slots=True)
+class EventStream:
+    """An open Server-Sent Events response."""
+
+    status: int
+    headers: dict[bytes, bytes]
+    _sent: asyncio.Queue[Message]
+    _buffer: str = ""
+
+    async def next_event(self) -> dict[str, str]:
+        """Wait for the next event and return its fields."""
+        async with asyncio.timeout(EVENT_TIMEOUT):
+            while "\n\n" not in self._buffer:
+                chunk = _BODY.validate_python(await self._sent.get())
+                self._buffer += chunk.body.decode()
+        block, _, self._buffer = self._buffer.partition("\n\n")
+        fields = (line.partition(": ") for line in block.split("\n"))
+        return {name: value for name, _, value in fields}
+
+
+def _get_scope(path: str) -> Scope:
+    return {
+        "type": "http",
+        "asgi": {"version": "3.0", "spec_version": "2.3"},
+        "http_version": "1.1",
+        "method": "GET",
+        "scheme": "http",
+        "path": path,
+        "raw_path": path.encode(),
+        "query_string": b"",
+        "root_path": "",
+        "headers": [],
+        "client": ("127.0.0.1", 123),
+        "server": ("client-agent", 80),
+    }
 
 
 async def _call(app: ASGIApp, scope: Scope, receive: Receive, send: Send) -> None:
@@ -34,9 +83,10 @@ async def _call(app: ASGIApp, scope: Scope, receive: Receive, send: Send) -> Non
 
 @dataclass(frozen=True, slots=True)
 class Served:
-    """A running app, reached through `http`."""
+    """A running app: plain requests through `http`, streams through `events`."""
 
     http: httpx2.AsyncClient
+    app: ASGIApp
 
     async def post_task(self, payload: dict[str, str]) -> httpx2.Response:
         """Send `payload` as the JSON body of POST /tasks."""
@@ -45,6 +95,31 @@ class Served:
             content=_PAYLOAD.dump_json(payload),
             headers={"content-type": "application/json"},
         )
+
+    @asynccontextmanager
+    async def events(self) -> AsyncGenerator[EventStream]:
+        """Connect to GET /events and disconnect on exit."""
+        sent: asyncio.Queue[Message] = asyncio.Queue()
+        requests: list[Message] = [{"type": "http.request", "body": b""}]
+        disconnected = asyncio.Event()
+
+        async def receive() -> Message:
+            if requests:
+                return requests.pop()
+            _ = await disconnected.wait()
+            return {"type": "http.disconnect"}
+
+        response = asyncio.create_task(
+            _call(self.app, _get_scope("/events"), receive, sent.put)
+        )
+        try:
+            async with asyncio.timeout(EVENT_TIMEOUT):
+                start = _START.validate_python(await sent.get())
+            yield EventStream(start.status, dict(start.headers), sent)
+        finally:
+            disconnected.set()
+            async with asyncio.timeout(EVENT_TIMEOUT):
+                await response
 
 
 @asynccontextmanager
@@ -80,4 +155,4 @@ async def serving(app: FastAPI) -> AsyncGenerator[Served]:
     async with _lifespan(served, state):
         transport = httpx2.ASGITransport(app=with_state)
         async with httpx2.AsyncClient(transport=transport, base_url=BASE_URL) as http:
-            yield Served(http)
+            yield Served(http, with_state)

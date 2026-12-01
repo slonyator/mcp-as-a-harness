@@ -1,5 +1,6 @@
 """Display every task.completed result received while subscribed."""
 
+from collections.abc import AsyncGenerator
 from contextlib import aclosing
 from typing import TextIO
 
@@ -34,14 +35,23 @@ async def fetch_task[TransportT: ClientTransport](
     return task_from_result(await client.call_tool(GET_TASK, arguments))
 
 
-async def display_completions[TransportT: ClientTransport](
-    client: Client[TransportT], subscription: EventSubscription, output: TextIO
-) -> None:
-    """Fetch and print the task behind every received task.completed event."""
+async def completed_tasks[TransportT: ClientTransport](
+    client: Client[TransportT], subscription: EventSubscription
+) -> AsyncGenerator[Task]:
+    """Fetch and log the task behind every received task.completed event."""
     async with aclosing(aiter(subscription)) as occurrences:
         async for occurrence in occurrences:
             completed = task_completed_from(occurrence)
             task = await fetch_task(client, completed.task_id)
             logfire.info("task result {task_id}", task_id=task.task_id)
+            yield task
+
+
+async def display_completions[TransportT: ClientTransport](
+    client: Client[TransportT], subscription: EventSubscription, output: TextIO
+) -> None:
+    """Fetch and print the task behind every received task.completed event."""
+    async with aclosing(completed_tasks(client, subscription)) as tasks:
+        async for task in tasks:
             _ = output.write(format_result(task))
             output.flush()

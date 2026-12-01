@@ -12,7 +12,7 @@ from pydantic_ai.models import Model
 from mcp_harness.client_agent.agent import create_agent
 from mcp_harness.client_agent.connection import connect_with_retry
 from mcp_harness.client_agent.dependencies import AppState
-from mcp_harness.client_agent.routes import tasks_router
+from mcp_harness.client_agent.routes import events_router, tasks_router
 from mcp_harness.client_agent.tasks import McpTasks
 
 
@@ -33,4 +33,5 @@ def create_app[TransportT: ClientTransport](
 
     app = FastAPI(title="MCP Harness client agent", lifespan=lifespan)
     app.include_router(tasks_router)
+    app.include_router(events_router)
     return app
