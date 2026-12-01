@@ -2,14 +2,17 @@
 
 import asyncio
 import logging
+import signal
 import socket
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
+from types import FrameType
 from typing import Final
 
 import httpx2
 import pytest
 import uvicorn
+from fastapi import FastAPI
 from logfire.testing import CaptureLogfire
 from pydantic import TypeAdapter
 
@@ -77,3 +80,35 @@ async def test_shutdown_ends_open_streams_and_exports_their_request_spans(
                 await serving
             assert_request_span_holds_the_result_log(capfire)
     assert [r.message for r in caplog.records if r.levelno >= logging.ERROR] == []
+
+
+def _app_signalled_at_startup(signum: signal.Signals) -> FastAPI:
+    """An app whose process receives `signum` while it starts."""
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> AsyncGenerator[None]:
+        signal.raise_signal(signum)
+        yield
+
+    return FastAPI(lifespan=lifespan)
+
+
+@pytest.mark.parametrize("signum", [signal.SIGTERM, signal.SIGINT])
+def test_run_returns_after_a_signal_stops_the_server(signum: signal.Signals) -> None:
+    killed: list[int] = []
+
+    def would_kill(received: int, _frame: FrameType | None) -> None:
+        # Stands in for the default SIGTERM action, which ends the process.
+        killed.append(received)
+
+    app = _app_signalled_at_startup(signum)
+    config = uvicorn.Config(app, port=0, log_config=None)
+    previous = signal.signal(signal.SIGTERM, would_kill)
+    try:
+        Server(config, OpenStreams()).run()
+        assert signal.getsignal(signal.SIGTERM) is would_kill
+    except KeyboardInterrupt:
+        pytest.fail("the interrupt escaped Server.run")
+    finally:
+        _ = signal.signal(signal.SIGTERM, previous)
+    assert killed == []
