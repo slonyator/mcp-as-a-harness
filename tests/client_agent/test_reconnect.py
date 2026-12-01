@@ -14,7 +14,7 @@ from fastmcp import Client
 from fastmcp.client.transports import ClientTransport
 from logfire.testing import CaptureLogfire
 from opentelemetry.sdk.trace import ReadableSpan
-from opentelemetry.trace import SpanKind
+from opentelemetry.trace import SpanKind, StatusCode
 
 from mcp_harness.client_agent.api import create_app
 from mcp_harness.client_agent.connection import open_client
@@ -246,9 +246,10 @@ async def test_a_server_that_answers_with_an_http_error_gets_503_then_recovers(
 def _is_error(span: ReadableSpan) -> bool:
     attributes = span.attributes or {}
     level = attributes.get("logfire.level_num")
-    # Logfire derives the level from the status unless the span sets one.
-    return (isinstance(level, int) and level >= ERROR) or any(
-        event.name == "exception" for event in span.events
+    return (
+        span.status.status_code is StatusCode.ERROR
+        or (isinstance(level, int) and level >= ERROR)
+        or any(event.name == "exception" for event in span.events)
     )
 
 
@@ -286,3 +287,12 @@ async def test_a_server_restart_leaves_no_error_level_record(
     assert connection_logs(capfire) == [(LOST, WARN, None), (REOPENED, INFO, 1)]
     assert logged_task_ids(capfire, "task result {task_id}") == [task.task_id]
     assert _error_records(capfire) == []
+    # The streams that the restart cut are there, as warnings.
+    lost = [
+        (span.attributes or {}).get("logfire.level_num")
+        for span in capfire.exporter.exported_spans
+        if span.name == "MCP send events/stream task.completed"
+        and (span.attributes or {}).get("logfire.span_type") != "pending_span"
+        and (span.attributes or {}).get("rpc.response.status_code") == "-32000"
+    ]
+    assert lost == [WARN, WARN]
