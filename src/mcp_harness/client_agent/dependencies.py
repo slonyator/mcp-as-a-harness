@@ -1,11 +1,13 @@
 """Per-application resources, set up by the lifespan and injected into routes."""
 
+from collections.abc import AsyncGenerator
 from typing import Annotated, TypedDict
 
 from fastapi import Depends, Request
 from pydantic_ai import Agent
 
 from mcp_harness.client_agent.tasks import Tasks
+from mcp_harness.contract import Task
 
 type ClientAgent = Agent[None, str]
 
@@ -35,5 +37,13 @@ def get_tasks(request: AppRequest) -> Tasks:
     return request.state["tasks"]
 
 
+async def get_completions(
+    tasks: Annotated[Tasks, Depends(get_tasks)],
+) -> AsyncGenerator[Task]:
+    """Start following completions before the response to the caller starts."""
+    return await tasks.completions()
+
+
 type AgentDep = Annotated[ClientAgent, Depends(get_agent)]
 type TasksDep = Annotated[Tasks, Depends(get_tasks)]
+type CompletionsDep = Annotated[AsyncGenerator[Task], Depends(get_completions)]

@@ -13,7 +13,11 @@ from mcp_harness.client_agent.agent import (
     Submission,
     handle_input,
 )
-from mcp_harness.client_agent.dependencies import AgentDep, TasksDep
+from mcp_harness.client_agent.dependencies import (
+    AgentDep,
+    CompletionsDep,
+    TasksDep,
+)
 from mcp_harness.contract import TASK_COMPLETED, Task
 
 tasks_router = APIRouter(prefix="/tasks", tags=["tasks"])
@@ -42,9 +46,11 @@ async def read_task(task_id: str, tasks: TasksDep) -> Task:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(error)) from error
 
 
-async def stream_completions(tasks: TasksDep) -> AsyncIterable[ServerSentEvent]:
+async def stream_completions(
+    completions: CompletionsDep,
+) -> AsyncIterable[ServerSentEvent]:
     """Stream every task completed while the caller is connected."""
-    async for task in tasks.completions():
+    async for task in completions:
         yield ServerSentEvent(data=task, event=TASK_COMPLETED, id=task.task_id)
 
 

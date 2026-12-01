@@ -7,8 +7,12 @@ from typing import Protocol
 from fastmcp import Client
 from fastmcp.client.transports import ClientTransport
 
-from mcp_harness.client_agent.listener import completed_tasks, fetch_task
-from mcp_harness.contract import TASK_COMPLETED, Task, subscribe
+from mcp_harness.client_agent.listener import (
+    completed_tasks,
+    fetch_task,
+    subscribe_from_now,
+)
+from mcp_harness.contract import Task
 
 
 class Tasks(Protocol):
@@ -18,8 +22,8 @@ class Tasks(Protocol):
         """Return the task stored on the server."""
         ...
 
-    def completions(self) -> AsyncGenerator[Task]:
-        """Yield each task completed from now on."""
+    async def completions(self) -> AsyncGenerator[Task]:
+        """Return a stream of every task completed after this call."""
         ...
 
 
@@ -33,7 +37,7 @@ class McpTasks[TransportT: ClientTransport]:
         """Call get_task on the server."""
         return await fetch_task(self.client, task_id)
 
-    def completions(self) -> AsyncGenerator[Task]:
-        """Subscribe to task.completed and yield the completed tasks."""
-        subscription = subscribe(self.client, TASK_COMPLETED)
+    async def completions(self) -> AsyncGenerator[Task]:
+        """Subscribe to task.completed and return the completed tasks."""
+        subscription = await subscribe_from_now(self.client)
         return completed_tasks(self.client, subscription)

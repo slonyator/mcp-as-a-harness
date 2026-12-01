@@ -7,12 +7,14 @@ from typing import TextIO
 import logfire
 from fastmcp import Client
 from fastmcp.client.transports import ClientTransport
-from fastmcp_events import EventSubscription
+from fastmcp_events import EventSubscription, models
 
 from mcp_harness.contract import (
     GET_TASK,
+    TASK_COMPLETED,
     Task,
     get_task_arguments,
+    subscribe,
     task_completed_from,
     task_from_result,
 )
@@ -33,6 +35,24 @@ async def fetch_task[TransportT: ClientTransport](
     """Call get_task on the server."""
     arguments = get_task_arguments(task_id)
     return task_from_result(await client.call_tool(GET_TASK, arguments))
+
+
+async def subscribe_from_now[TransportT: ClientTransport](
+    client: Client[TransportT],
+) -> EventSubscription:
+    """Subscribe to task.completed from the server's current position.
+
+    A push subscription opens its stream only once it is iterated. Taking the
+    cursor first means no completion in between is missed.
+    """
+    # Polling without a cursor returns no events, only the current position.
+    # `poll_events_mcp` takes an unparameterized `Client`, which strict type
+    # checking rejects, so this sends the same request through the session.
+    request = models.PollEventsRequest(
+        params=models.PollEventsParams(name=TASK_COMPLETED)
+    )
+    position = await client.session.send_request(request, models.PollEventsResult)
+    return subscribe(client, TASK_COMPLETED, cursor=position.cursor)
 
 
 async def completed_tasks[TransportT: ClientTransport](
