@@ -6,6 +6,8 @@ from typing import Final, final
 
 import logfire
 from fastapi import FastAPI
+from fastmcp import Client
+from fastmcp.client.transports import ClientTransport
 from logfire.testing import CaptureLogfire
 from opentelemetry.sdk.trace import ReadableSpan
 from pydantic import TypeAdapter
@@ -26,7 +28,6 @@ from mcp_harness.contract import (
     create_task_arguments,
     task_from_result,
 )
-from tests.conftest import InMemoryClient
 from tests.server_agent.helpers import logs
 
 REPLY = "created"
@@ -43,7 +44,9 @@ _RESPONSE = TypeAdapter(ModelResponse)
 type BeforeToolCall = Callable[[str], Awaitable[None]]
 
 
-async def create_and_complete(client: InMemoryClient, description: str) -> Task:
+async def create_and_complete[TransportT: ClientTransport](
+    client: Client[TransportT], description: str
+) -> Task:
     """Create a task and complete it, as a client and a worker would."""
     created = task_from_result(
         await client.call_tool(CREATE_TASK, create_task_arguments(description))

@@ -20,8 +20,16 @@ from mcp_harness.contract import (
 )
 from tests.client_agent.asgi import Served, serving
 from tests.client_agent.http_server import RestartableMcpServer
-from tests.client_agent.support import INFO, LOST, REOPENED, WARN, connection_logs
+from tests.client_agent.support import (
+    INFO,
+    LOST,
+    REOPENED,
+    WARN,
+    connection_logs,
+    create_and_complete,
+)
 from tests.conftest import tolerate_unclosed_push_stream
+from tests.server_agent.helpers import logs
 
 pytestmark = [
     pytest.mark.asyncio,
@@ -66,3 +74,23 @@ async def test_get_task_works_after_mcp_server_restart(
     assert created.status == "pending"
     assert forgotten.status_code == 404
     assert connection_logs(capfire) == [(LOST, WARN, None), (REOPENED, INFO, 1)]
+
+
+async def test_events_streams_completions_after_mcp_server_restart(
+    capfire: CaptureLogfire,
+) -> None:
+    with tolerate_unclosed_push_stream():
+        async with RestartableMcpServer() as mcp, serving(_app(mcp)) as served:
+            await _stop_under_an_open_stream(mcp, served)
+            await mcp.start()
+            async with served.events() as stream:
+                async with open_client(mcp.url) as worker:
+                    task = await create_and_complete(worker, "After the restart.")
+                event = await stream.next_event()
+    assert stream.status == 200
+    assert event["event"] == "task.completed"
+    assert event["id"] == task.task_id
+    assert Task.model_validate_json(event["data"]) == task
+    [log] = logs(capfire, "task result {task_id}")
+    assert log.attributes is not None
+    assert log.attributes["task_id"] == task.task_id
