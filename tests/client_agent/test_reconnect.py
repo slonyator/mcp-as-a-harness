@@ -13,6 +13,8 @@ from fastapi import FastAPI
 from fastmcp import Client
 from fastmcp.client.transports import ClientTransport
 from logfire.testing import CaptureLogfire
+from opentelemetry.sdk.trace import ReadableSpan
+from opentelemetry.trace import SpanKind
 
 from mcp_harness.client_agent.api import create_app
 from mcp_harness.client_agent.connection import open_client
@@ -26,6 +28,7 @@ from mcp_harness.contract import (
 from tests.client_agent.asgi import Served, serving
 from tests.client_agent.http_server import RestartableMcpServer
 from tests.client_agent.support import (
+    ERROR,
     INFO,
     LOST,
     REOPENED,
@@ -238,3 +241,48 @@ async def test_a_server_that_answers_with_an_http_error_gets_503_then_recovers(
     _assert_unavailable(refused)
     _assert_unavailable(followed)
     assert recovered.status_code == 404
+
+
+def _is_error(span: ReadableSpan) -> bool:
+    attributes = span.attributes or {}
+    level = attributes.get("logfire.level_num")
+    # Logfire derives the level from the status unless the span sets one.
+    return (isinstance(level, int) and level >= ERROR) or any(
+        event.name == "exception" for event in span.events
+    )
+
+
+def _error_records(capfire: CaptureLogfire) -> list[str]:
+    """The finished spans and logs the client agent and its MCP client record
+    as errors or with an exception.
+
+    Spans of the in-process server and the caller's request are left out: the
+    test ends the second request by disconnecting, which FastAPI records.
+    """
+    return [
+        span.name
+        for span in capfire.exporter.exported_spans
+        if (span.attributes or {}).get("logfire.span_type") != "pending_span"
+        and span.kind is not SpanKind.SERVER
+        and _is_error(span)
+    ]
+
+
+async def test_a_server_restart_leaves_no_error_level_record(
+    capfire: CaptureLogfire,
+) -> None:
+    with tolerate_unclosed_push_stream():
+        async with RestartableMcpServer() as mcp, serving(_app(mcp)) as served:
+            async with served.events() as stream:
+                await mcp.stop()
+                assert await stream.rest() == ""
+            await wait_for_logs(capfire, LOST, 1)
+            await mcp.start()
+            async with served.events() as stream:
+                async with open_client(mcp.url) as worker:
+                    task = await create_and_complete(worker, "After the restart.")
+                event = await stream.next_event()
+    assert event["id"] == task.task_id
+    assert connection_logs(capfire) == [(LOST, WARN, None), (REOPENED, INFO, 1)]
+    assert logged_task_ids(capfire, "task result {task_id}") == [task.task_id]
+    assert _error_records(capfire) == []
