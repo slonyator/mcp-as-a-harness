@@ -1,8 +1,7 @@
-"""Display every task.completed result received while subscribed."""
+"""Follow task.completed events and fetch the completed tasks."""
 
 from collections.abc import AsyncGenerator
 from contextlib import aclosing
-from typing import TextIO
 
 import logfire
 from fastmcp import Client
@@ -18,15 +17,6 @@ from mcp_harness.contract import (
     task_completed_from,
     task_from_result,
 )
-
-
-def format_result(task: Task) -> str:
-    """Render a task's result for the terminal."""
-    if task.result is None:
-        return f"task {task.task_id} has no result\n"
-    keywords = ", ".join(task.result.keywords)
-    summary = task.result.summary
-    return f"task {task.task_id} completed\nsummary: {summary}\nkeywords: {keywords}\n"
 
 
 async def fetch_task[TransportT: ClientTransport](
@@ -65,13 +55,3 @@ async def completed_tasks[TransportT: ClientTransport](
             task = await fetch_task(client, completed.task_id)
             logfire.info("task result {task_id}", task_id=task.task_id)
             yield task
-
-
-async def display_completions[TransportT: ClientTransport](
-    client: Client[TransportT], subscription: EventSubscription, output: TextIO
-) -> None:
-    """Fetch and print the task behind every received task.completed event."""
-    async with aclosing(completed_tasks(client, subscription)) as tasks:
-        async for task in tasks:
-            _ = output.write(format_result(task))
-            output.flush()

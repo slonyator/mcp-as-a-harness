@@ -1,9 +1,7 @@
-"""Client-agent test doubles: a scripted model and an observable output."""
+"""Client-agent test doubles: a scripted model."""
 
-import asyncio
-import io
 from collections.abc import Awaitable, Callable
-from typing import final, override
+from typing import final
 
 from pydantic import TypeAdapter
 from pydantic_ai.messages import (
@@ -15,32 +13,10 @@ from pydantic_ai.messages import (
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from mcp_harness.contract import CREATE_TASK, create_task_arguments
-from tests.conftest import EVENT_TIMEOUT
 
 REPLY = "created"
 _RESPONSE = TypeAdapter(ModelResponse)
 type BeforeToolCall = Callable[[str], Awaitable[None]]
-
-
-@final
-class Output(io.StringIO):
-    """A text stream whose writes wake up `wait_for`."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.name = "output"
-        self._written = asyncio.Event()
-
-    @override
-    def write(self, s: str, /) -> int:
-        self._written.set()
-        return super().write(s)
-
-    async def wait_for(self, text: str) -> None:
-        async with asyncio.timeout(EVENT_TIMEOUT):
-            while text not in self.getvalue():
-                self._written.clear()
-                _ = await self._written.wait()
 
 
 def _tool_call(tool_name: str, arguments: dict[str, object]) -> ModelResponse:
