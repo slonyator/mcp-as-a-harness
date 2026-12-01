@@ -1,7 +1,7 @@
 import asyncio
 from collections.abc import AsyncGenerator, Callable, Collection
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
-from typing import final
+from typing import Final, final
 
 import httpx2
 import pytest
@@ -16,6 +16,7 @@ from mcp_harness.client_agent.connection import (
     open_client,
     open_events_connection,
 )
+from mcp_harness.client_agent.mcp_errors import PROTOCOL_ERROR
 from mcp_harness.contract import TOOL_NAMES
 from mcp_harness.mcp_server import create_server
 from tests.client_agent.support import INFO, LOST, REOPENED, WARN, connection_logs
@@ -103,8 +104,19 @@ class _Connector:
     """
 
     def __init__(
-        self, monkeypatch: pytest.MonkeyPatch, *, failing: Collection[int] = ()
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        *,
+        failing: Collection[int] = (),
+        error: Exception | None = None,
+        exit_error: Exception | None = None,
     ) -> None:
+        """Fail the connects numbered in `failing`, counted from 1."""
+        unreachable = "Client failed to connect: All connection attempts failed"
+        self._error = error or RuntimeError(unreachable)
+        self._exit_error = exit_error or httpx2.ConnectError(
+            "All connection attempts failed"
+        )
         self.calls = 0
         self.clients: list[InMemoryClient] = []
         self._dead: list[InMemoryClient] = []
@@ -116,14 +128,12 @@ class _Connector:
     async def __call__(self) -> AsyncGenerator[InMemoryClient]:
         self.calls += 1
         if self.calls in self._failing:
-            msg = "Client failed to connect: All connection attempts failed"
-            raise RuntimeError(msg)
+            raise self._error
         async with connect(self._server) as client:
             self.clients.append(client)
             yield client
             if client in self._dead:
-                msg = "All connection attempts failed"
-                raise httpx2.ConnectError(msg)
+                raise self._exit_error
 
     def kill(self) -> None:
         """Make the latest client dead."""
@@ -140,10 +150,29 @@ async def _ping(client: InMemoryClient) -> None:
     _ = await client.list_tools()
 
 
+def _status_error() -> httpx2.HTTPStatusError:
+    request = httpx2.Request("POST", "http://mcp-server:8000/mcp")
+    response = httpx2.Response(503, request=request)
+    return httpx2.HTTPStatusError("503", request=request, response=response)
+
+
+# What connecting to, or leaving, a server that is not working can raise.
+CONNECTION_FAILURES: Final = (
+    pytest.param(PROTOCOL_ERROR(-32603, "Server returned an error"), id="protocol"),
+    pytest.param(_status_error(), id="http status"),
+    pytest.param(httpx2.ReadError("connection reset"), id="transport"),
+    pytest.param(
+        ExceptionGroup("connect failed", [httpx2.ReadError("connection reset")]),
+        id="group",
+    ),
+)
+
+
+@pytest.mark.parametrize("error", CONNECTION_FAILURES)
 async def test_events_connection_closes_a_dead_client_without_raising(
-    monkeypatch: pytest.MonkeyPatch,
+    error: Exception, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    connector = _Connector(monkeypatch)
+    connector = _Connector(monkeypatch, exit_error=error)
     async with open_events_connection(connector, attempts=1) as events:
         connector.kill()
         await events.aclose()
@@ -417,3 +446,40 @@ async def test_events_connection_reports_a_client_lost_to_two_callers_once(
         LOST,
         REOPENED,
     ]
+
+
+@pytest.mark.parametrize("error", CONNECTION_FAILURES)
+async def test_events_connection_retries_a_reconnect_that_fails_to_connect(
+    error: Exception, monkeypatch: pytest.MonkeyPatch, capfire: CaptureLogfire
+) -> None:
+    connector = _Connector(monkeypatch, failing={2, 3}, error=error)
+    sleeps: list[float] = []
+
+    async def sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+
+    async with open_events_connection(connector, attempts=5, sleep=sleep) as events:
+        connector.kill()
+        names = await events.call(_tool_names)
+    assert names == TOOL_NAMES
+    assert connector.calls == 1 + 3
+    assert sleeps == [1.0, 1.0]
+    assert connection_logs(capfire) == [(LOST, WARN, None), (REOPENED, INFO, 3)]
+
+
+@pytest.mark.parametrize("error", CONNECTION_FAILURES)
+async def test_events_connection_is_unavailable_after_every_attempt_fails_to_connect(
+    error: Exception, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    connector = _Connector(monkeypatch, failing=range(2, 100), error=error)
+    sleeps: list[float] = []
+
+    async def sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+
+    async with open_events_connection(connector, attempts=3, sleep=sleep) as events:
+        connector.kill()
+        with pytest.raises(McpUnavailableError):
+            await events.call(_ping)
+    assert connector.calls == 1 + 3
+    assert sleeps == [1.0, 1.0]

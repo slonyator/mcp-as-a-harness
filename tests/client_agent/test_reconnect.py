@@ -188,3 +188,20 @@ async def test_an_event_stream_ends_when_reading_a_task_finds_the_server_gone(
         ):
             _ = await create_and_complete(worker, "Then the server stops.")
             assert await stream.rest() == ""
+
+
+async def test_a_server_that_answers_with_an_http_error_gets_503_then_recovers() -> (
+    None
+):
+    with tolerate_unclosed_push_stream():
+        async with RestartableMcpServer() as mcp, serving(_app(mcp)) as served:
+            await _stop_under_an_open_stream(mcp, served)
+            await mcp.start(FastAPI())  # It has no MCP endpoint, so answers 404.
+            refused = await _get(served, "/tasks/abc")
+            followed = await _get(served, "/events")
+            await mcp.stop()
+            await mcp.start()
+            recovered = await _get(served, "/tasks/abc")
+    _assert_unavailable(refused)
+    _assert_unavailable(followed)
+    assert recovered.status_code == 404

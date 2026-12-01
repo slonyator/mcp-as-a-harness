@@ -24,8 +24,13 @@ RETRY_INTERVAL_SECONDS: Final = 1.0
 type HttpClient = Client[StreamableHttpTransport]
 type Sleep = Callable[[float], Awaitable[None]]
 
-# What a client whose server went away raises, also on leaving its context.
-TRANSPORT_ERRORS: Final = (httpx2.TransportError, PROTOCOL_ERROR)
+# What a server that is gone or not working makes a client raise, on connecting
+# and on leaving its context.
+CONNECTION_ERRORS: Final = (
+    httpx2.TransportError,
+    httpx2.HTTPStatusError,
+    PROTOCOL_ERROR,
+)
 
 
 class ConnectionFailedError(Exception):
@@ -55,13 +60,14 @@ async def _enter_with_retry[T](
     connect: Callable[[], AbstractAsyncContextManager[T]],
     attempts: int,
     sleep: Sleep,
+    retry_on: tuple[type[Exception], ...],
 ) -> T:
     for attempt in range(1, attempts + 1):
-        try:
+        # `suppress` also removes these errors from an exception group.
+        with suppress(*retry_on):
             return await stack.enter_async_context(connect())
-        except RuntimeError:
-            if attempt < attempts:
-                await sleep(RETRY_INTERVAL_SECONDS)
+        if attempt < attempts:
+            await sleep(RETRY_INTERVAL_SECONDS)
     msg = f"MCP server unreachable after {attempts} attempts"
     raise ConnectionFailedError(msg)
 
@@ -72,10 +78,14 @@ async def connect_with_retry[T](
     *,
     attempts: int,
     sleep: Sleep = asyncio.sleep,
+    retry_on: tuple[type[Exception], ...] = (RuntimeError,),
 ) -> AsyncGenerator[T]:
-    """Enter `connect()`, retrying every second up to `attempts` times."""
+    """Enter `connect()`, retrying every second up to `attempts` times.
+
+    An error that is not in `retry_on` propagates at once.
+    """
     async with AsyncExitStack() as stack:
-        yield await _enter_with_retry(stack, connect, attempts, sleep)
+        yield await _enter_with_retry(stack, connect, attempts, sleep, retry_on)
 
 
 @final
@@ -102,7 +112,7 @@ class EventsConnection[TransportT: ClientTransport]:
 
     async def open(self) -> None:
         """Make the first connection; raise ConnectionFailedError if none works."""
-        self._client = await self._enter(self._connect)
+        self._client = await self._enter(self._connect, (RuntimeError,))
 
     async def call[ResultT](
         self, operation: Callable[[Client[TransportT]], Awaitable[ResultT]]
@@ -137,7 +147,7 @@ class EventsConnection[TransportT: ClientTransport]:
         stack, self._stack = self._stack, AsyncExitStack()
         self._client = None
         # `suppress` also removes these errors from an exception group.
-        with suppress(*TRANSPORT_ERRORS):
+        with suppress(*CONNECTION_ERRORS):
             await stack.aclose()
 
     async def _rerun[ResultT](
@@ -156,9 +166,13 @@ class EventsConnection[TransportT: ClientTransport]:
             raise McpUnavailableError from error
 
     async def _enter(
-        self, connect: Callable[[], AbstractAsyncContextManager[Client[TransportT]]]
+        self,
+        connect: Callable[[], AbstractAsyncContextManager[Client[TransportT]]],
+        retry_on: tuple[type[Exception], ...],
     ) -> Client[TransportT]:
-        client = connect_with_retry(connect, attempts=self._attempts, sleep=self._sleep)
+        client = connect_with_retry(
+            connect, attempts=self._attempts, sleep=self._sleep, retry_on=retry_on
+        )
         return await self._stack.enter_async_context(client)
 
     async def _live_client(self) -> Client[TransportT]:
@@ -184,8 +198,10 @@ class EventsConnection[TransportT: ClientTransport]:
             attempt += 1
             return self._connect()
 
+        # While a server restarts, it can also answer with an error.
+        retry_on = (RuntimeError, *CONNECTION_ERRORS)
         try:
-            self._client = await self._enter(counted)
+            self._client = await self._enter(counted, retry_on)
         except ConnectionFailedError as error:
             raise McpUnavailableError from error
         logfire.info("MCP events connection reopened", attempt=attempt)

@@ -5,6 +5,7 @@ from types import TracebackType
 from typing import Final, Self, final
 
 import uvicorn
+from starlette.applications import Starlette
 
 from mcp_harness.mcp_server import create_server
 from tests.conftest import EVENT_TIMEOUT
@@ -45,10 +46,10 @@ class RestartableMcpServer:
     ) -> None:
         await self.stop()
 
-    async def start(self) -> None:
-        """Serve a new MCP server, which knows no earlier task."""
+    async def start(self, app: Starlette | None = None) -> None:
+        """Serve `app`, by default a new MCP server that knows no earlier task."""
         config = uvicorn.Config(
-            create_server().http_app(path="/mcp"),
+            app or create_server().http_app(path="/mcp"),
             host="127.0.0.1",
             port=self._port,
             log_config=None,
