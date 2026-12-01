@@ -1,6 +1,7 @@
 """Task access over the events connection, as the routes use it."""
 
 from collections.abc import AsyncGenerator
+from contextlib import aclosing
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -28,12 +29,29 @@ class Tasks(Protocol):
         ...
 
 
+async def _until_server_lost[TransportT: ClientTransport](
+    client: Client[TransportT], tasks: AsyncGenerator[Task]
+) -> AsyncGenerator[Task]:
+    """Yield from `tasks`, ending them if they fail because `client` died.
+
+    A lost server usually just ends the subscription. It can also fail a task
+    read, or a second subscription that reconnects on the closed session.
+    """
+    async with aclosing(tasks):
+        try:
+            async for task in tasks:
+                yield task
+        except Exception:
+            if client.is_connected():
+                raise
+
+
 async def _subscribe[TransportT: ClientTransport](
     client: Client[TransportT],
 ) -> AsyncGenerator[Task]:
     """Subscribe to task.completed and fetch the tasks with the same client."""
     subscription = await subscribe_from_now(client)
-    return completed_tasks(client, subscription)
+    return _until_server_lost(client, completed_tasks(client, subscription))
 
 
 @dataclass(frozen=True, slots=True)
