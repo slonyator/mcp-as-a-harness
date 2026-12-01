@@ -22,6 +22,7 @@ from mcp_harness.contract import (
 )
 from mcp_harness.mcp_server import create_server
 from tests.client_agent.asgi import serving
+from tests.client_agent.support import CreateTaskModel
 from tests.conftest import InMemoryClient, connect, tolerate_unclosed_push_stream
 from tests.server_agent.helpers import logs
 
@@ -63,6 +64,29 @@ async def test_events_streams_a_task_completed_right_after_connecting(
     assert log.attributes["logfire.msg"] == f"task result {task.task_id}"
 
 
+async def test_events_delivers_a_completion_during_an_agent_run() -> None:
+    server = create_server()
+    delivered: list[tuple[str, str]] = []
+
+    async def complete_elsewhere(_prompt: str) -> None:
+        # Runs inside the POST's first model request.
+        task = await _create_and_complete(worker, "Elsewhere.")
+        delivered.append((task.task_id, (await stream.next_event())["id"]))
+
+    scripted = CreateTaskModel(before_tool_call=complete_elsewhere)
+    app = create_app(lambda: connect(server), server, scripted.model, attempts=1)
+    with tolerate_unclosed_push_stream():
+        async with (
+            serving(app) as served,
+            connect(server) as worker,
+            served.events() as stream,
+        ):
+            response = await served.post_task({"text": "Mine."})
+    assert response.status_code == 201
+    [(completed, streamed)] = delivered
+    assert streamed == completed
+
+
 def _hold_subscriptions(monkeypatch: pytest.MonkeyPatch) -> asyncio.Event:
     """Keep every subscription from opening its stream until the gate is set."""
     gate = asyncio.Event()
@@ -93,3 +117,29 @@ async def test_events_delivers_a_completion_that_precedes_the_open_stream(
                 gate.set()
                 event = await stream.next_event()
     assert event["id"] == task.task_id
+
+
+async def test_events_sends_each_completion_to_every_connected_client(
+    capfire: CaptureLogfire,
+) -> None:
+    server = create_server()
+    app = create_app(lambda: connect(server), server, "test", attempts=1)
+    with tolerate_unclosed_push_stream():
+        async with (
+            serving(app) as served,
+            connect(server) as worker,
+            served.events() as first,
+        ):
+            async with served.events() as second:
+                one = await _create_and_complete(worker, "One.")
+                received = [await first.next_event(), await second.next_event()]
+            two = await _create_and_complete(worker, "Two.")
+            remaining = await first.next_event()
+    assert [event["id"] for event in received] == [one.task_id, one.task_id]
+    assert remaining["id"] == two.task_id
+    fetched = [
+        span.attributes["task_id"]
+        for span in logs(capfire, "task result {task_id}")
+        if span.attributes is not None
+    ]
+    assert fetched == [one.task_id, one.task_id, two.task_id]
