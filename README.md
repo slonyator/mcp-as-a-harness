@@ -34,7 +34,7 @@ only `contract` and `telemetry`.
 | Tool | Input | Behavior |
 |---|---|---|
 | `create_task` | `description` | Stores a pending task and emits `task.created`. |
-| `get_task` | `task_id` | Returns the task; unknown ID is a `ToolError`. |
+| `get_task` | `task_id` | Returns the task; unknown ID is a tool error result (`isError`), not a server exception. |
 | `complete_task` | `task_id`, `result` | First result wins and emits `task.completed` once. |
 
 - Events `task.created` and `task.completed` carry `task_id` only.
