@@ -14,7 +14,7 @@ import httpx2
 import logfire
 from fastmcp import Client
 from fastmcp.client.transports import ClientTransport, StreamableHttpTransport
-from fastmcp.exceptions import McpError
+from fastmcp.exceptions import McpError, ToolError
 from fastmcp_events import EventsClientExtension
 
 RETRY_INTERVAL_SECONDS: Final = 1.0
@@ -106,8 +106,24 @@ class EventsConnection[TransportT: ClientTransport]:
     async def call[ResultT](
         self, operation: Callable[[Client[TransportT]], Awaitable[ResultT]]
     ) -> ResultT:
-        """Run `operation` on a connected client, replacing a dead one first."""
-        return await operation(await self._live_client())
+        """Run `operation` on a connected client, replacing a dead one first.
+
+        An operation that loses its client runs once more on a new one. A
+        `ToolError` is the server's answer and passes through, as does any error
+        raised while the client stays connected.
+
+        Raises:
+            McpUnavailableError: No client could connect, or the new one died too.
+        """
+        client = await self._live_client()
+        try:
+            return await operation(client)
+        except ToolError:
+            raise
+        except Exception:
+            if client.is_connected():
+                raise
+        return await self._rerun(operation)
 
     async def aclose(self) -> None:
         """Stop reconnecting and close the client, even one whose server is gone."""
@@ -122,6 +138,21 @@ class EventsConnection[TransportT: ClientTransport]:
         # `suppress` also removes these errors from an exception group.
         with suppress(*TRANSPORT_ERRORS):
             await stack.aclose()
+
+    async def _rerun[ResultT](
+        self, operation: Callable[[Client[TransportT]], Awaitable[ResultT]]
+    ) -> ResultT:
+        client = await self._live_client()
+        try:
+            return await operation(client)
+        except ToolError:
+            raise
+        except Exception as error:
+            if client.is_connected():
+                raise
+            if client is self._client:
+                await self._mark_lost()
+            raise McpUnavailableError from error
 
     async def _enter(
         self, connect: Callable[[], AbstractAsyncContextManager[Client[TransportT]]]

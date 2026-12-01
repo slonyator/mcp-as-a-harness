@@ -293,3 +293,54 @@ async def test_events_connection_close_stops_a_reconnect_in_progress(
             with pytest.raises(McpUnavailableError):
                 await waiting
     assert connector.calls == 2
+
+
+@final
+class _DyingOperation:
+    """Fails by losing the server during its first `deaths` runs."""
+
+    def __init__(self, connector: _Connector, *, deaths: int) -> None:
+        self.clients: list[InMemoryClient] = []
+        self._connector = connector
+        self._deaths = deaths
+
+    async def __call__(self, client: InMemoryClient) -> str:
+        self.clients.append(client)
+        if len(self.clients) <= self._deaths:
+            self._connector.kill()
+            msg = "All connection attempts failed"
+            raise httpx2.ConnectError(msg)
+        return "done"
+
+
+async def test_events_connection_reruns_an_operation_that_lost_its_client(
+    monkeypatch: pytest.MonkeyPatch, capfire: CaptureLogfire
+) -> None:
+    connector = _Connector(monkeypatch)
+    operation = _DyingOperation(connector, deaths=1)
+    async with open_events_connection(connector, attempts=1) as events:
+        result = await events.call(operation)
+    assert result == "done"
+    assert operation.clients == connector.clients
+    assert len(connector.clients) == 2
+    assert _connection_logs(capfire) == [(LOST, WARN, None), (REOPENED, INFO, 1)]
+
+
+async def test_events_connection_gives_up_when_the_new_client_dies_too(
+    monkeypatch: pytest.MonkeyPatch, capfire: CaptureLogfire
+) -> None:
+    connector = _Connector(monkeypatch)
+    operation = _DyingOperation(connector, deaths=2)
+    async with open_events_connection(connector, attempts=1) as events:
+        with pytest.raises(McpUnavailableError) as raised:
+            _: str = await events.call(operation)
+        assert len(operation.clients) == 2
+        # Each dead client is reported once, also by the call that follows.
+        assert await events.call(operation) == "done"
+    assert isinstance(raised.value.__cause__, httpx2.ConnectError)
+    assert _connection_logs(capfire) == [
+        (LOST, WARN, None),
+        (REOPENED, INFO, 1),
+        (LOST, WARN, None),
+        (REOPENED, INFO, 1),
+    ]
