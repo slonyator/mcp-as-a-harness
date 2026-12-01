@@ -14,6 +14,7 @@ from typing import Protocol
 import logfire
 from fastmcp import Client
 from fastmcp.client.transports import ClientTransport
+from fastmcp.exceptions import ToolError
 from fastmcp_events import EventOccurrence, EventSubscription, models
 
 from mcp_harness.client_agent.connection import (
@@ -21,6 +22,7 @@ from mcp_harness.client_agent.connection import (
     EventsConnection,
     McpUnavailableError,
 )
+from mcp_harness.client_agent.mcp_errors import PROTOCOL_ERROR
 from mcp_harness.contract import (
     GET_TASK,
     TASK_COMPLETED,
@@ -87,29 +89,32 @@ class Following[TransportT: ClientTransport]:
 
 
 class CompletionResults:
-    """The completed tasks the listener has fetched, kept by task ID."""
+    """The completed tasks the listener has fetched, kept by task ID.
+
+    A task whose fetch failed is kept as `None`.
+    """
 
     def __init__(self) -> None:
         """Start without any result, with the listener running."""
-        self._results: dict[str, asyncio.Future[Task]] = {}
+        self._results: dict[str, asyncio.Future[Task | None]] = {}
 
     def is_resolved(self, task_id: str) -> bool:
         """Whether the listener has already handled `task_id`."""
         return task_id in self._results and self._results[task_id].done()
 
-    def resolve(self, task_id: str, task: Task) -> None:
+    def resolve(self, task_id: str, task: Task | None) -> None:
         """Hand the fetched task to everyone who asks for `task_id`."""
         self._result(task_id).set_result(task)
 
-    async def get(self, task_id: str) -> Task:
+    async def get(self, task_id: str) -> Task | None:
         """Wait until the listener has fetched `task_id` and return the task."""
         # A stream that disconnects here must not cancel the others' result.
         return await asyncio.shield(self._result(task_id))
 
-    def _result(self, task_id: str) -> asyncio.Future[Task]:
+    def _result(self, task_id: str) -> asyncio.Future[Task | None]:
         # A stream may ask for a task before the listener has seen its event.
         if task_id not in self._results:
-            self._results[task_id] = asyncio.Future[Task]()
+            self._results[task_id] = asyncio.Future[Task | None]()
         return self._results[task_id]
 
 
@@ -118,9 +123,23 @@ async def _record_completion[TransportT: ClientTransport](
     task_id: str,
     results: CompletionResults,
 ) -> None:
-    task = await fetch_through(connection, task_id)
-    logfire.info("task result {task_id}", task_id=task_id)
-    results.resolve(task_id, task)
+    try:
+        task = await fetch_through(connection, task_id)
+    # The connection raises `RuntimeError` here only while its client is
+    # connected, such as for a result that breaks the tool's schema. A server
+    # that is gone also ends the listener's stream, which stops the listener.
+    except (
+        ToolError,
+        PROTOCOL_ERROR,
+        ValueError,
+        RuntimeError,
+        McpUnavailableError,
+    ):
+        logfire.exception("task result failed {task_id}", task_id=task_id)
+        results.resolve(task_id, None)
+    else:
+        logfire.info("task result {task_id}", task_id=task_id)
+        results.resolve(task_id, task)
 
 
 async def _record_from[TransportT: ClientTransport](
@@ -180,7 +199,12 @@ async def record_completions[TransportT: ClientTransport](
 async def completed_tasks(
     subscription: Occurrences, results: CompletionResults
 ) -> AsyncGenerator[Task]:
-    """Return the listener's task for every event on a stream's own subscription."""
+    """Return the listener's task for every event on a stream's own subscription.
+
+    Tasks that could not be fetched are skipped.
+    """
     async with aclosing(aiter(subscription)) as occurrences:
         async for occurrence in occurrences:
-            yield await results.get(task_completed_from(occurrence).task_id)
+            task = await results.get(task_completed_from(occurrence).task_id)
+            if task is not None:
+                yield task

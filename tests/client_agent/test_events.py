@@ -1,13 +1,19 @@
 import asyncio
 from collections.abc import AsyncGenerator
 from contextlib import aclosing
-from typing import Final, final
+from typing import Final, final, override
 
 import pytest
 from fastmcp import Client
 from fastmcp.client.transports import ClientTransport, FastMCPTransport
+from fastmcp.exceptions import ToolError
+from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
+from fastmcp.tools import ToolResult
 from fastmcp_events import EventOccurrence, EventSubscription
 from logfire.testing import CaptureLogfire
+from mcp import MCPError
+from mcp_types import CallToolRequestParams
+from opentelemetry._logs import SeverityNumber
 
 from mcp_harness.client_agent.api import create_app
 from mcp_harness.client_agent.connection import open_events_connection
@@ -18,7 +24,7 @@ from mcp_harness.client_agent.listener import (
     fetch_task,
     record_completions,
 )
-from mcp_harness.contract import TASK_COMPLETED, Task
+from mcp_harness.contract import GET_TASK, TASK_COMPLETED, Task
 from mcp_harness.mcp_server import create_server
 from tests.client_agent.asgi import serving
 from tests.client_agent.support import (
@@ -222,6 +228,57 @@ async def test_events_disconnecting_during_a_fetch_keeps_the_task_for_other_stre
     assert event["id"] == task.task_id
 
 
+def _fail_first_fetch(monkeypatch: pytest.MonkeyPatch, error: Exception) -> None:
+    """Raise `error` instead of fetching the first completed task."""
+    failed: list[str] = []
+
+    async def failing[TransportT: ClientTransport](
+        client: Client[TransportT], task_id: str
+    ) -> Task:
+        if not failed:
+            failed.append(task_id)
+            raise error
+        return await fetch_task(client, task_id)
+
+    monkeypatch.setattr("mcp_harness.client_agent.listener.fetch_task", failing)
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        ToolError("Unknown task_id"),
+        ValueError("unreadable task"),
+        MCPError(code=-32603, message="Internal error"),
+    ],
+    ids=["tool-error", "value-error", "mcp-error"],
+)
+async def test_events_skips_a_task_whose_fetch_fails(
+    capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    _fail_first_fetch(monkeypatch, error)
+    server = create_server()
+    app = create_app(lambda: connect(server), server, "test", attempts=1)
+    with tolerate_unclosed_push_stream():
+        async with (
+            serving(app) as served,
+            connect(server) as worker,
+            served.events() as stream,
+        ):
+            failed = await create_and_complete(worker, "Fails.")
+            fetched = await create_and_complete(worker, "Succeeds.")
+            event = await stream.next_event()
+            async with served.events() as later:
+                assert later.status == 200
+    assert event["id"] == fetched.task_id
+    [log] = logs(capfire, "task result failed {task_id}")
+    assert log.attributes is not None
+    assert log.attributes["task_id"] == failed.task_id
+    assert log.attributes["logfire.level_num"] == SeverityNumber.ERROR.value
+    assert [event.name for event in log.events] == ["exception"]
+    assert logged_task_ids(capfire, RESULT_LOG) == [fetched.task_id]
+    assert logs(capfire, "completion listener failed") == []
+
+
 def _end_stream(
     monkeypatch: pytest.MonkeyPatch, module: str, error: Exception | None = None
 ) -> asyncio.Event:
@@ -250,6 +307,47 @@ def _end_stream(
         f"mcp_harness.client_agent.{module}.subscribe_from_now", subscribe
     )
     return gate
+
+
+@final
+class _InvalidFirstResult(Middleware):
+    """Answer the first get_task with content that breaks the tool's schema."""
+
+    def __init__(self) -> None:
+        self.answered = False
+
+    @override
+    async def on_call_tool(
+        self,
+        context: MiddlewareContext[CallToolRequestParams],
+        call_next: CallNext[CallToolRequestParams, ToolResult],
+    ) -> ToolResult:
+        if context.message.name != GET_TASK or self.answered:
+            return await call_next(context)
+        self.answered = True
+        content: dict[str, object] = {"unexpected": True}
+        return ToolResult(structured_content=content)
+
+
+async def test_events_skips_a_task_whose_result_breaks_the_tool_schema(
+    capfire: CaptureLogfire,
+) -> None:
+    server = create_server()
+    server.add_middleware(_InvalidFirstResult())
+    app = create_app(lambda: connect(server), server, "test", attempts=1)
+    with tolerate_unclosed_push_stream():
+        async with (
+            connect(server) as worker,
+            serving(app) as served,
+            served.events() as stream,
+        ):
+            failed = await create_and_complete(worker, "Invalid.")
+            fetched = await create_and_complete(worker, "Valid.")
+            event = await stream.next_event()
+    assert event["id"] == fetched.task_id
+    assert logged_task_ids(capfire, "task result failed {task_id}") == [failed.task_id]
+    assert logged_task_ids(capfire, RESULT_LOG) == [fetched.task_id]
+    assert logs(capfire, "completion listener failed") == []
 
 
 async def test_events_stream_fails_when_its_subscription_fails_on_a_live_client(

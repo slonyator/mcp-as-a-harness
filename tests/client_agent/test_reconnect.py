@@ -10,10 +10,13 @@ import functools
 import httpx2
 import pytest
 from fastapi import FastAPI
+from fastmcp import Client
+from fastmcp.client.transports import ClientTransport
 from logfire.testing import CaptureLogfire
 
 from mcp_harness.client_agent.api import create_app
 from mcp_harness.client_agent.connection import open_client
+from mcp_harness.client_agent.listener import fetch_task
 from mcp_harness.contract import (
     CREATE_TASK,
     Task,
@@ -192,6 +195,32 @@ async def test_a_restart_that_no_request_hits_keeps_the_client(
         response = await served.http.get(f"/tasks/{created.task_id}")
     assert response.status_code == 200
     assert connection_logs(capfire) == []
+
+
+async def test_an_event_stream_ends_when_reading_a_task_finds_the_server_gone(
+    capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def stop_then_fetch[TransportT: ClientTransport](
+        client: Client[TransportT], task_id: str
+    ) -> Task:
+        await mcp.stop()
+        return await fetch_task(client, task_id)
+
+    monkeypatch.setattr("mcp_harness.client_agent.listener.fetch_task", stop_then_fetch)
+    with tolerate_unclosed_push_stream():
+        async with (
+            RestartableMcpServer() as mcp,
+            serving(_app(mcp)) as served,
+            served.events() as stream,
+            open_client(mcp.url) as worker,
+        ):
+            task = await create_and_complete(worker, "Then the server stops.")
+            assert await stream.rest() == ""
+            await wait_for_logs(capfire, "task result failed {task_id}", 1)
+    # The task is skipped; the listener goes on to resubscribe.
+    assert logged_task_ids(capfire, "task result failed {task_id}") == [task.task_id]
+    assert logged_task_ids(capfire, "task result {task_id}") == []
+    assert logs(capfire, "completion listener failed") == []
 
 
 async def test_a_server_that_answers_with_an_http_error_gets_503_then_recovers(
