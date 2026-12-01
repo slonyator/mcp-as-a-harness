@@ -2,17 +2,31 @@
 
 import asyncio
 from collections.abc import AsyncGenerator, Awaitable, Callable
-from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager
-from typing import Final
+from contextlib import (
+    AbstractAsyncContextManager,
+    AsyncExitStack,
+    asynccontextmanager,
+    suppress,
+)
+from typing import Final, final
 
+import httpx2
 from fastmcp import Client
-from fastmcp.client.transports import StreamableHttpTransport
+from fastmcp.client.transports import ClientTransport, StreamableHttpTransport
+from fastmcp.exceptions import McpError
 from fastmcp_events import EventsClientExtension
 
 RETRY_INTERVAL_SECONDS: Final = 1.0
 
 type HttpClient = Client[StreamableHttpTransport]
 type Sleep = Callable[[float], Awaitable[None]]
+
+# What a client whose server went away raises, also on leaving its context.
+# `MCPError.__init__` takes `Any`, so mypy rejects every reference to the class.
+TRANSPORT_ERRORS: Final[tuple[type[Exception], ...]] = (
+    httpx2.TransportError,
+    McpError,  # type: ignore[misc]
+)
 
 
 class ConnectionFailedError(Exception):
@@ -54,3 +68,52 @@ async def connect_with_retry[T](
     """Enter `connect()`, retrying every second up to `attempts` times."""
     async with AsyncExitStack() as stack:
         yield await _enter_with_retry(stack, connect, attempts, sleep)
+
+
+@final
+class EventsConnection[TransportT: ClientTransport]:
+    """The events client."""
+
+    def __init__(
+        self,
+        connect: Callable[[], AbstractAsyncContextManager[Client[TransportT]]],
+        *,
+        attempts: int,
+        sleep: Sleep = asyncio.sleep,
+    ) -> None:
+        """Connect with `connect`, trying up to `attempts` times."""
+        self._connect = connect
+        self._attempts = attempts
+        self._sleep = sleep
+        self._stack = AsyncExitStack()
+        self._client: Client[TransportT] | None = None
+
+    async def open(self) -> None:
+        """Make the first connection; raise ConnectionFailedError if none works."""
+        client = connect_with_retry(
+            self._connect, attempts=self._attempts, sleep=self._sleep
+        )
+        self._client = await self._stack.enter_async_context(client)
+
+    async def aclose(self) -> None:
+        """Close the current client, even one whose server went away."""
+        stack, self._stack = self._stack, AsyncExitStack()
+        # `suppress` also removes these errors from an exception group.
+        with suppress(*TRANSPORT_ERRORS):
+            await stack.aclose()
+
+
+@asynccontextmanager
+async def open_events_connection[TransportT: ClientTransport](
+    connect: Callable[[], AbstractAsyncContextManager[Client[TransportT]]],
+    *,
+    attempts: int,
+    sleep: Sleep = asyncio.sleep,
+) -> AsyncGenerator[EventsConnection[TransportT]]:
+    """Connect the events client and close it on exit."""
+    connection = EventsConnection(connect, attempts=attempts, sleep=sleep)
+    await connection.open()
+    try:
+        yield connection
+    finally:
+        await connection.aclose()

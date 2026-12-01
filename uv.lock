@@ -1305,6 +1305,7 @@ dependencies = [
 client-agent = [
     { name = "anyio" },
     { name = "fastapi" },
+    { name = "httpx2" },
     { name = "logfire", extra = ["fastapi"] },
     { name = "pydantic-ai-slim", extra = ["anthropic", "mcp", "openai"] },
     { name = "uvicorn" },
@@ -1339,6 +1340,7 @@ requires-dist = [
     { name = "fastapi", marker = "extra == 'client-agent'", specifier = "==0.165.0" },
     { name = "fastmcp", specifier = "==4.2.6" },
     { name = "fastmcp-events", specifier = "==4.2.6" },
+    { name = "httpx2", marker = "extra == 'client-agent'", specifier = "==2.16.2" },
     { name = "logfire", specifier = "==6.0.1" },
     { name = "logfire", extras = ["fastapi"], marker = "extra == 'client-agent'", specifier = "==6.0.1" },
     { name = "pydantic", specifier = "==2.14.4" },

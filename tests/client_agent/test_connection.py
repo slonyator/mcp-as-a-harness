@@ -1,6 +1,8 @@
-from collections.abc import AsyncGenerator, Callable
+from collections.abc import AsyncGenerator, Callable, Collection
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from typing import final
 
+import httpx2
 import pytest
 from fastmcp.client.transports import FastMCPTransport
 
@@ -8,6 +10,7 @@ from mcp_harness.client_agent.connection import (
     ConnectionFailedError,
     connect_with_retry,
     open_client,
+    open_events_connection,
 )
 from mcp_harness.contract import TOOL_NAMES
 from mcp_harness.mcp_server import create_server
@@ -80,3 +83,55 @@ async def test_open_client_uses_streamable_http_url(
         tools = await client.list_tools()
     assert urls == ["http://mcp-server:8000/mcp"]
     assert {tool.name for tool in tools} == TOOL_NAMES
+
+
+def _disconnected() -> bool:
+    return False
+
+
+@final
+class _Connector:
+    """Scripted connect factory over in-memory clients that a test can kill.
+
+    A killed client reports that it is disconnected, and leaving its context
+    raises, as a client does whose server went away.
+    """
+
+    def __init__(
+        self, monkeypatch: pytest.MonkeyPatch, *, failing: Collection[int] = ()
+    ) -> None:
+        self.calls = 0
+        self.clients: list[InMemoryClient] = []
+        self._dead: list[InMemoryClient] = []
+        self._failing = failing
+        self._monkeypatch = monkeypatch
+        self._server = create_server()
+
+    @asynccontextmanager
+    async def __call__(self) -> AsyncGenerator[InMemoryClient]:
+        self.calls += 1
+        if self.calls in self._failing:
+            msg = "Client failed to connect: All connection attempts failed"
+            raise RuntimeError(msg)
+        async with connect(self._server) as client:
+            self.clients.append(client)
+            yield client
+            if client in self._dead:
+                msg = "All connection attempts failed"
+                raise httpx2.ConnectError(msg)
+
+    def kill(self) -> None:
+        """Make the latest client dead."""
+        client = self.clients[-1]
+        self._dead.append(client)
+        self._monkeypatch.setattr(client, "is_connected", _disconnected)
+
+
+async def test_events_connection_closes_a_dead_client_without_raising(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    connector = _Connector(monkeypatch)
+    async with open_events_connection(connector, attempts=1) as events:
+        connector.kill()
+        await events.aclose()
+    assert connector.calls == 1
