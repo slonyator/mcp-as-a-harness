@@ -111,6 +111,12 @@ pretty = true
 [tool.pydantic-mypy]
 init_typed = true
 
+# FastAPI's route decorators return Callable[[DecoratedCallable], ...],
+# whose TypeVar is bound to Callable[..., Any]. Other modules stay strict.
+[[tool.mypy.overrides]]
+module = ["mcp_harness.client_agent.routes"]
+disallow_any_expr = false
+
 [tool.basedpyright]
 include = ["src", "tests"]
 pythonVersion = "3.14"

@@ -31,6 +31,7 @@ class NewTask(BaseModel):
     text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 
 
+@tasks_router.post("", status_code=status.HTTP_201_CREATED)
 async def create_task(new_task: NewTask, agent: AgentDep) -> Submission:
     """Run the agent once on the text and report the task it created."""
     try:
@@ -39,6 +40,7 @@ async def create_task(new_task: NewTask, agent: AgentDep) -> Submission:
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(error)) from error
 
 
+@tasks_router.get("/{task_id}", response_model=Task)
 async def read_task(task_id: str, tasks: TasksDep) -> Task | JSONResponse:
     """Return the task as stored on the MCP server."""
     try:
@@ -49,21 +51,10 @@ async def read_task(task_id: str, tasks: TasksDep) -> Task | JSONResponse:
         return JSONResponse(body, status.HTTP_404_NOT_FOUND)
 
 
+@events_router.get("", response_class=EventSourceResponse)
 async def stream_completions(
     completions: CompletionsDep,
 ) -> AsyncIterable[ServerSentEvent]:
     """Stream every task completed while the caller is connected."""
     async for task in completions:
         yield ServerSentEvent(data=task, event=TASK_COMPLETED, id=task.task_id)
-
-
-# Registered by call: strict mypy rejects the `Any` in the decorators' types.
-tasks_router.add_api_route(
-    "", create_task, methods=["POST"], status_code=status.HTTP_201_CREATED
-)
-tasks_router.add_api_route(
-    "/{task_id}", read_task, methods=["GET"], response_model=Task
-)
-events_router.add_api_route(
-    "", stream_completions, methods=["GET"], response_class=EventSourceResponse
-)
