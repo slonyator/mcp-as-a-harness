@@ -372,6 +372,26 @@ async def test_events_end_when_their_own_subscription_ends(
             assert await stream.rest() == ""
 
 
+async def test_events_waiting_for_a_fetch_end_when_the_listener_stops(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The listener's stream is lost before it delivers the completion.
+    lost = _end_stream(monkeypatch, "api")
+    server = create_server()
+    app = create_app(lambda: connect(server), server, "test", attempts=1)
+    with tolerate_unclosed_push_stream():
+        async with (
+            connect(server) as worker,
+            serving(app) as served,
+            served.events() as stream,
+        ):
+            _ = await create_and_complete(worker, "Unrecorded.")
+            # The event stream gets the event and waits for the listener.
+            await asyncio.sleep(FOLLOW_UP_WAIT)
+            lost.set()
+            assert await stream.rest() == ""
+
+
 @final
 class _InvalidFirstResult(Middleware):
     """Answer the first get_task with content that breaks the tool's schema."""
