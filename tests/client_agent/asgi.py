@@ -33,6 +33,7 @@ class _ResponseStart(BaseModel):
 
 class _ResponseBody(BaseModel):
     body: bytes
+    more_body: bool = False
 
 
 _PAYLOAD: Final = TypeAdapter(dict[str, str])
@@ -47,6 +48,7 @@ class EventStream:
     status: int
     headers: dict[bytes, bytes]
     _sent: asyncio.Queue[Message]
+    _response: asyncio.Task[None]
     _buffer: str = ""
 
     async def next_event(self) -> dict[str, str]:
@@ -58,6 +60,18 @@ class EventStream:
         block, _, self._buffer = self._buffer.partition("\n\n")
         fields = (line.partition(": ") for line in block.split("\n"))
         return {name: value for name, _, value in fields}
+
+    async def rest(self) -> str:
+        """Wait for the server to end the request and return the unread text."""
+        more = True
+        async with asyncio.timeout(EVENT_TIMEOUT):
+            while more:
+                chunk = _BODY.validate_python(await self._sent.get())
+                self._buffer += chunk.body.decode()
+                more = chunk.more_body
+            await self._response
+        unread, self._buffer = self._buffer, ""
+        return unread
 
 
 def _get_scope(path: str) -> Scope:
@@ -115,7 +129,7 @@ class Served:
         try:
             async with asyncio.timeout(EVENT_TIMEOUT):
                 start = _START.validate_python(await sent.get())
-            yield EventStream(start.status, dict(start.headers), sent)
+            yield EventStream(start.status, dict(start.headers), sent, response)
         finally:
             disconnected.set()
             async with asyncio.timeout(EVENT_TIMEOUT):

@@ -13,6 +13,7 @@ dependencies = [
 [project.optional-dependencies]
 mcp-server = []
 client-agent = [
+    "anyio==4.16.0",
     "fastapi==0.165.0",
     "logfire[fastapi]==6.0.1",
     "pydantic-ai-slim[mcp,openai,anthropic]==2.77.0",
