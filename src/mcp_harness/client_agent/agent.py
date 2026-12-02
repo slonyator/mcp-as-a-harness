@@ -40,7 +40,7 @@ _hooks: Hooks[CreatedTasks] = Hooks()
 
 
 @_hooks.on.after_tool_execute(tools=[CREATE_TASK])
-def _record_created_task(
+async def _record_created_task(
     ctx: RunContext[CreatedTasks],
     /,
     *,
