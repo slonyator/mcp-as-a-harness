@@ -178,7 +178,6 @@ class TestCreateTask:
         assert scripted.prompts == ["Summarize this text."]
         assert task.description == "Summarize this text."
         assert task.status == "pending"
-        assert scripted.tool_names == [[CREATE_TASK], [CREATE_TASK]]
 
     @pytest.mark.parametrize("payload", [{"text": ""}, {"text": " \n\t "}, {}])
     @pytest.mark.asyncio

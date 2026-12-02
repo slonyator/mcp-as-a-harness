@@ -11,6 +11,7 @@ from fastmcp import Client, FastMCP
 from fastmcp.client.transports import ClientTransport
 from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
 from fastmcp.tools import ToolResult
+from fastmcp_events import EventOccurrence, EventsExtension
 from logfire.testing import CaptureLogfire
 from mcp_types import CallToolRequestParams
 from opentelemetry.sdk.trace import ReadableSpan
@@ -27,14 +28,16 @@ from mcp_harness.contract import (
     COMPLETE_TASK,
     CREATE_TASK,
     GET_TASK,
+    TASK_COMPLETED,
     Task,
+    TaskCompleted,
     TaskResult,
     complete_task_arguments,
     create_task_arguments,
     task_from_result,
 )
 from mcp_harness.mcp_server import create_server
-from tests.conftest import EVENT_TIMEOUT
+from tests.conftest import EVENT_TIMEOUT, connect, listen
 from tests.spans import logs
 
 REPLY = "created"
@@ -82,6 +85,19 @@ def logged_task_ids(capfire: CaptureLogfire, template: str) -> list[object]:
         for log in logs(capfire, template)
         if log.attributes is not None
     ]
+
+
+async def completed_occurrences(task_ids: list[str]) -> list[EventOccurrence]:
+    """The task.completed occurrences a server emits for `task_ids`, in order."""
+    server: FastMCP[None] = FastMCP("completions")
+    events = EventsExtension()
+    server.add_extension(events)
+    _ = events.event(TASK_COMPLETED)(TaskCompleted)
+    async with connect(server) as client:
+        received = await listen(client, TASK_COMPLETED, count=len(task_ids))
+        for task_id in task_ids:
+            await events.emit(TaskCompleted(task_id=task_id), event_id=task_id)
+        return await asyncio.wait_for(received, EVENT_TIMEOUT)
 
 
 @final

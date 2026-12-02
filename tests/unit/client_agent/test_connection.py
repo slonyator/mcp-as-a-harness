@@ -5,18 +5,23 @@ from typing import Final, final
 
 import httpx2
 import pytest
+from fastmcp import Client
+from fastmcp.client.transports import ClientTransport
 from fastmcp.exceptions import ToolError
 from logfire.testing import CaptureLogfire
 
 from mcp_harness.client_agent.connection import (
     ConnectionFailedError,
+    EventsConnection,
     McpUnavailableError,
+    open_client,
     open_events_connection,
 )
 from mcp_harness.client_agent.mcp_errors import PROTOCOL_ERROR
 from mcp_harness.contract import COMPLETE_TASK, CREATE_TASK, GET_TASK
 from mcp_harness.mcp_server import create_server
 from tests.conftest import EVENT_TIMEOUT, InMemoryClient, connect
+from tests.unit.client_agent.http_server import RestartableMcpServer
 from tests.unit.client_agent.support import INFO, LOST, REOPENED, WARN, connection_logs
 
 TOOL_NAMES: Final = {CREATE_TASK, GET_TASK, COMPLETE_TASK}
@@ -90,7 +95,9 @@ class Connector:
         self._monkeypatch.setattr(client, "is_connected", disconnected)
 
 
-async def tool_names(client: InMemoryClient) -> set[str]:
+async def tool_names[TransportT: ClientTransport](
+    client: Client[TransportT],
+) -> set[str]:
     return {tool.name for tool in await client.list_tools()}
 
 
@@ -150,38 +157,115 @@ class DyingOperation:
         return "done"
 
 
-class TestOpenEventsConnection:
+class TestOpen:
     @pytest.mark.asyncio
-    async def test_first_connect_gives_up_after_configured_attempts(self) -> None:
+    async def test_gives_up_after_the_configured_attempts(self) -> None:
         attempts: list[int] = []
         sleeps: list[float] = []
 
         async def sleep(seconds: float) -> None:
             sleeps.append(seconds)
+
+        connection = EventsConnection(flaky(99, attempts), attempts=3, sleep=sleep)
 
         with pytest.raises(ConnectionFailedError, match="after 3 attempts"):
-            async with open_events_connection(
-                flaky(99, attempts), attempts=3, sleep=sleep
-            ):
-                pytest.fail("connected unexpectedly")
+            await connection.open()
         assert attempts == [1, 2, 3]
         assert sleeps == [1.0, 1.0]
 
     @pytest.mark.asyncio
-    async def test_first_connect_proceeds_once_a_connection_succeeds(self) -> None:
+    async def test_proceeds_once_a_connection_succeeds(self) -> None:
         attempts: list[int] = []
         sleeps: list[float] = []
 
         async def sleep(seconds: float) -> None:
             sleeps.append(seconds)
 
-        async with open_events_connection(
-            flaky(2, attempts), attempts=20, sleep=sleep
-        ) as events:
-            tools = await events.call(tool_names)
-        assert tools
+        connection = EventsConnection(flaky(2, attempts), attempts=20, sleep=sleep)
+        await connection.open()
+        try:
+            tools = await connection.call(tool_names)
+        finally:
+            await connection.aclose()
+        assert tools == TOOL_NAMES
         assert attempts == [1, 2, 3]
         assert sleeps == [1.0, 1.0]
+
+    @pytest.mark.asyncio
+    async def test_does_not_retry_an_error_that_is_not_a_failed_connection(
+        self,
+    ) -> None:
+        calls: list[int] = []
+
+        @asynccontextmanager
+        async def broken() -> AsyncGenerator[InMemoryClient]:
+            calls.append(1)
+            msg = "unexpected"
+            if calls:
+                raise ValueError(msg)
+            async with connect(create_server()) as client:
+                yield client
+
+        connection = EventsConnection(broken, attempts=3)
+
+        with pytest.raises(ValueError, match="unexpected"):
+            await connection.open()
+        assert calls == [1]
+
+
+class TestOpenEventsConnection:
+    @pytest.mark.asyncio
+    async def test_yields_a_connected_connection_and_closes_it_on_exit(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        connector = Connector(monkeypatch)
+        async with open_events_connection(connector, attempts=1) as events:
+            names = await events.call(tool_names)
+        assert names == TOOL_NAMES
+        assert not connector.clients[0].is_connected()
+
+    @pytest.mark.asyncio
+    async def test_closes_the_connection_when_the_body_raises(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        connector = Connector(monkeypatch)
+
+        async def fail_inside() -> None:
+            async with open_events_connection(connector, attempts=1):
+                msg = "body failed"
+                raise ValueError(msg)
+
+        with pytest.raises(ValueError, match="body failed"):
+            await fail_inside()
+        assert not connector.clients[0].is_connected()
+
+    @pytest.mark.asyncio
+    async def test_gives_up_when_no_attempt_connects(self) -> None:
+        attempts: list[int] = []
+
+        async def sleep(_seconds: float) -> None:
+            await asyncio.sleep(0)
+
+        with pytest.raises(ConnectionFailedError, match="after 2 attempts"):
+            async with open_events_connection(
+                flaky(99, attempts), attempts=2, sleep=sleep
+            ):
+                pytest.fail("connected unexpectedly")
+        assert attempts == [1, 2]
+
+
+class TestOpenClient:
+    @pytest.mark.asyncio
+    @pytest.mark.filterwarnings("ignore:Found propagated context:RuntimeWarning")
+    async def test_connects_to_the_server_at_the_url_and_disconnects_on_exit(
+        self,
+    ) -> None:
+        async with RestartableMcpServer() as mcp, open_client(mcp.url) as client:
+            connected = client.is_connected()
+            names = await tool_names(client)
+        assert connected
+        assert names == TOOL_NAMES
+        assert not client.is_connected()
 
 
 class TestAclose:
