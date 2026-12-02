@@ -4,5 +4,5 @@ from typing import Final
 
 from mcp import MCPError
 
-# What a request raises for an error response, a timeout or a closed connection.
 PROTOCOL_ERROR: Final[type[Exception]] = MCPError
+"""What a request raises for an error response, a timeout or a closed connection."""

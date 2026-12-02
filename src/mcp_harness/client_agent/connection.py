@@ -24,13 +24,15 @@ RETRY_INTERVAL_SECONDS: Final = 1.0
 type HttpClient = Client[StreamableHttpTransport]
 type Sleep = Callable[[float], Awaitable[None]]
 
-# What a server that is gone or not working makes a client raise, on connecting
-# and on leaving its context.
 CONNECTION_ERRORS: Final = (
     httpx2.TransportError,
     httpx2.HTTPStatusError,
     PROTOCOL_ERROR,
 )
+"""What a server that is gone or not working makes a client raise.
+
+A client raises these on connecting and on leaving its context.
+"""
 
 
 class ConnectionFailedError(Exception):
@@ -62,8 +64,11 @@ async def _enter_with_retry[T](
     sleep: Sleep,
     retry_on: tuple[type[Exception], ...],
 ) -> T:
+    """Enter `connect()` until it succeeds or `attempts` run out.
+
+    `suppress` also removes the `retry_on` errors from an exception group.
+    """
     for attempt in range(1, attempts + 1):
-        # `suppress` also removes these errors from an exception group.
         with suppress(*retry_on):
             return await stack.enter_async_context(connect())
         if attempt < attempts:
@@ -144,9 +149,12 @@ class EventsConnection[TransportT: ClientTransport]:
         await self._close_client()
 
     async def _close_client(self) -> None:
+        """Close the client, whose server may be gone.
+
+        `suppress` also removes these errors from an exception group.
+        """
         stack, self._stack = self._stack, AsyncExitStack()
         self._client = None
-        # `suppress` also removes these errors from an exception group.
         with suppress(*CONNECTION_ERRORS):
             await stack.aclose()
 
@@ -176,20 +184,25 @@ class EventsConnection[TransportT: ClientTransport]:
         return await self._stack.enter_async_context(client)
 
     async def _live_client(self) -> Client[TransportT]:
+        """The connected client, awaiting a reconnect when there is none.
+
+        One reconnect runs per outage episode, whoever notices it first. A
+        cancelled caller stops waiting; the reconnect goes on for the others.
+        A reconnect cancelled meanwhile means the connection was closed.
+        """
         if self._client is not None and self._client.is_connected():
             return self._client
         reconnecting = self._reconnecting
         if reconnecting is None or reconnecting.done():
-            # One reconnect per outage episode, whoever notices it first.
             reconnecting = asyncio.create_task(self._reconnect())
             self._reconnecting = reconnecting
-        # A cancelled caller stops waiting; the reconnect goes on for the others.
         await _settle(reconnecting)
         if reconnecting.cancelled():
-            raise McpUnavailableError  # The connection was closed meanwhile.
+            raise McpUnavailableError
         return reconnecting.result()
 
     async def _reconnect(self) -> Client[TransportT]:
+        """Open a new client; a restarting server can also answer with an error."""
         await self._mark_lost()
         attempt = 0
 
@@ -198,7 +211,6 @@ class EventsConnection[TransportT: ClientTransport]:
             attempt += 1
             return self._connect()
 
-        # While a server restarts, it can also answer with an error.
         retry_on = (RuntimeError, *CONNECTION_ERRORS)
         try:
             self._client = await self._enter(counted, retry_on)
@@ -208,8 +220,9 @@ class EventsConnection[TransportT: ClientTransport]:
         return self._client
 
     async def _mark_lost(self) -> None:
+        """Log the loss and close the client, once until the next reconnect."""
         if self._client is None:
-            return  # Already marked: the connection stays lost until a reconnect.
+            return
         logfire.warning("MCP events connection lost")
         await self._close_client()
 

@@ -23,8 +23,8 @@ from opentelemetry.trace import Status, StatusCode
 
 _STREAM_SPAN_PREFIX: Final = "MCP send events/stream"
 _RESPONSE_CODE: Final = "rpc.response.status_code"
-# The JSON-RPC code of a connection that closed with the request still open.
 _CONNECTION_CLOSED: Final = "-32000"
+"""The JSON-RPC code of a connection that closed with the request still open."""
 _LEVEL_NUM: Final = "logfire.level_num"
 _WARNING: Final = 13
 
@@ -38,6 +38,11 @@ class _StreamLoss(SpanProcessor):
 
     @override
     def on_start(self, span: Span, parent_context: Context | None = None) -> None:
+        """Replace `set_status` on the span of one event stream request.
+
+        The span is this one request's own; replacing the method on it leaves
+        every other span, and the SDK's class, as they are.
+        """
         if not (self.enabled and span.name.startswith(_STREAM_SPAN_PREFIX)):
             return
         set_status = cast(
@@ -50,19 +55,20 @@ class _StreamLoss(SpanProcessor):
             else:
                 set_status(status, description)
 
-        # The span is this one request's own; replacing the method on it leaves
-        # every other span, and the SDK's class, as they are.
         cast("dict[str, object]", vars(span))["set_status"] = decide
 
 
 @contextmanager
 def expected_stream_loss() -> Generator[None]:
-    """Record event stream spans started in this scope by their outcome."""
+    """Record event stream spans started in this scope by their outcome.
+
+    A provider cannot drop a processor, so leaving the scope makes this one
+    stop doing anything.
+    """
     processor = _StreamLoss()
     provider = logfire.DEFAULT_LOGFIRE_INSTANCE.config.get_tracer_provider()
     provider.add_span_processor(processor)
     try:
         yield
     finally:
-        # A provider cannot drop a processor, so this one stops doing anything.
         processor.enabled = False

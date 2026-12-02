@@ -42,11 +42,13 @@ async def create_task(new_task: NewTask, agent: AgentDep) -> Submission:
 
 @tasks_router.get("/{task_id}", response_model=Task)
 async def read_task(task_id: str, tasks: TasksDep) -> Task | JSONResponse:
-    """Return the task as stored on the MCP server."""
+    """Return the task as stored on the MCP server.
+
+    An expected miss is returned: Logfire records whatever a route raises.
+    """
     try:
         return await tasks.get(task_id)
     except ToolError as error:
-        # An expected miss is returned: Logfire records whatever a route raises.
         body: dict[str, str] = {"detail": str(error)}
         return JSONResponse(body, status.HTTP_404_NOT_FOUND)
 

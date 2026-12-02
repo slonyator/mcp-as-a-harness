@@ -51,10 +51,11 @@ async def subscribe_from_now[TransportT: ClientTransport](
 
     A push subscription opens its stream only once it is iterated. Taking the
     cursor first means no completion in between is missed.
+
+    Polling without a cursor returns no events, only the current position.
+    `poll_events_mcp` takes an unparameterized `Client`, which strict type
+    checking rejects, so this sends the same request through the session.
     """
-    # Polling without a cursor returns no events, only the current position.
-    # `poll_events_mcp` takes an unparameterized `Client`, which strict type
-    # checking rejects, so this sends the same request through the session.
     request = models.PollEventsRequest(
         params=models.PollEventsParams(name=TASK_COMPLETED)
     )
@@ -122,8 +123,9 @@ class CompletionResults:
 
         Raises:
             ListenerStoppedError: The listener stopped; the wait is cancelled.
+
+        The scope covers one wait, so the same task enters and leaves it.
         """
-        # The scope covers one wait, so the same task enters and leaves it.
         with anyio.CancelScope() as scope:
             if self._stopped:
                 scope.cancel()
@@ -147,12 +149,14 @@ class CompletionResults:
 
         Raises:
             ListenerStoppedError: The listener stopped while this waited.
+
+        The result is shielded: a stream that disconnects here must not cancel
+        the others' result.
         """
-        # A stream that disconnects here must not cancel the others' result.
         return await self.unless_stopped(asyncio.shield(self._result(task_id)))
 
     def _result(self, task_id: str) -> asyncio.Future[Task | None]:
-        # A stream may ask for a task before the listener has seen its event.
+        """The task's future; a stream may ask before the listener saw its event."""
         if task_id not in self._results:
             self._results[task_id] = asyncio.Future[Task | None]()
         return self._results[task_id]
@@ -163,11 +167,14 @@ async def _record_completion[TransportT: ClientTransport](
     task_id: str,
     results: CompletionResults,
 ) -> None:
+    """Fetch the task and resolve `results` with it, or with None on failure.
+
+    The connection raises `RuntimeError` here only while its client is
+    connected, such as for a result that breaks the tool's schema. A server
+    that is gone also ends the listener's stream, which stops the listener.
+    """
     try:
         task = await fetch_through(connection, task_id)
-    # The connection raises `RuntimeError` here only while its client is
-    # connected, such as for a result that breaks the tool's schema. A server
-    # that is gone also ends the listener's stream, which stops the listener.
     except (
         ToolError,
         PROTOCOL_ERROR,
@@ -187,10 +194,10 @@ async def _record_from[TransportT: ClientTransport](
     occurrences: Occurrences,
     results: CompletionResults,
 ) -> None:
+    """Record each occurrence's task; a resumed subscription can repeat some."""
     async with aclosing(aiter(occurrences)) as received:
         async for occurrence in received:
             task_id = task_completed_from(occurrence).task_id
-            # A resumed subscription can repeat the last occurrences.
             if not results.is_resolved(task_id):
                 await _record_completion(connection, task_id, results)
 
@@ -198,8 +205,11 @@ async def _record_from[TransportT: ClientTransport](
 def _resume[TransportT: ClientTransport](
     client: Client[TransportT], cursor: str | None
 ) -> Awaitable[Following[TransportT]]:
+    """Subscribe from `cursor` as an awaitable, which `connection.call` runs.
+
+    Subscribing has nothing to wait for, hence the zero-length sleep.
+    """
     following = Following(client, subscribe(client, TASK_COMPLETED, cursor=cursor))
-    # `connection.call` runs an awaitable; this one has nothing to wait for.
     return asyncio.sleep(0, following)
 
 
@@ -237,9 +247,12 @@ async def record_completions[TransportT: ClientTransport](
 
 
 def _listener_done(results: CompletionResults, listener: asyncio.Task[None]) -> None:
+    """Stop `results`; ending any way but a cancel is a failure.
+
+    Cancelling is how the app stops its listener. A stream that merely ended
+    leaves no exception to record.
+    """
     results.stop()
-    # Cancelling is how the app stops its listener; ending any other way is a
-    # failure. A stream that merely ended leaves no exception to record.
     if not listener.cancelled():
         logfire.error("completion listener failed", _exc_info=listener.exception())
 
