@@ -5,8 +5,7 @@ source module.
 Rule: every interface name has a `Test<Name>` class in the test module that
 mirrors its defining module (`src/mcp_harness/pkg/mod.py` ->
 `tests/unit/pkg/test_mod.py`, `src/mcp_harness/mod.py` ->
-`tests/unit/test_mod.py`, or every module of a same-named package
-`tests/unit/pkg/test_mod/`). `<Name>` is the PascalCase of the last dotted
+`tests/unit/test_mod.py`). `<Name>` is the PascalCase of the last dotted
 segment (`Listener.start` -> `TestStart`).
 
 Interface names are the exported functions, and the public methods of the
@@ -23,12 +22,17 @@ imported in `__init__.py` (including one defined there) is a `ValueError`. A
 module whose last path segment starts with `_` (`__init__.py`, `__main__.py`)
 is private and contributes no interface names and has no mirror test module.
 
-The other direction: a `Test*` class of a mirror test module (or of any module
-of a mirror package) whose name is not the expected class of an interface name
-of the mirrored source module is a stray. A source module with no interface
-name is not checked for strays. A `test_*.py` file of the unit tree that mirrors
-no source module is an orphan, and a test function at module level of a unit
-test module is loose.
+The other direction: a `Test*` class of a mirror test module whose name is not
+the expected class of an interface name of the mirrored source module is a
+stray. A source module with no interface name is not checked for strays.
+
+The unit tree is an exact mirror of the package: every `.py` file in it is a
+mirror test module, or a `conftest.py` or `__init__.py` in a directory that
+mirrors a source package. Any other file is an orphan: a `test_*.py` file that
+mirrors no source module (a test package split by theme included), a helper
+module, or a `conftest.py` or `__init__.py` in a directory that mirrors no
+source package. A test function at module level of a unit test module is
+loose.
 
 Enforced on the real repo by `test_real_repo_has_no_gaps`,
 `test_real_repo_has_no_strays`, `test_real_repo_has_no_orphans` and
@@ -44,6 +48,7 @@ from tests.lint.conftest import python_sources
 
 PACKAGE = Path("src", "mcp_harness")
 UNIT_TESTS = Path("tests", "unit")
+PACKAGE_FILES = frozenset({"conftest.py", "__init__.py"})
 
 
 class Name(NamedTuple):
@@ -159,22 +164,21 @@ class InterfaceScan:
         ]
 
     def orphans(self) -> list[Finding]:
-        sources = {
-            path.relative_to(self._repo_root / PACKAGE).with_suffix("")
-            for path in python_sources(self._repo_root / PACKAGE)
-            if not path.name.startswith("_")
+        package = self._repo_root / PACKAGE
+        unit = self._repo_root / UNIT_TESTS
+        sources = [path.relative_to(package) for path in python_sources(package)]
+        modules = {
+            path.with_suffix("") for path in sources if not path.name.startswith("_")
         }
+        packages = {parent for path in sources for parent in path.parents}
         findings: list[Finding] = []
-        for test_file in self._unit_test_files():
-            relative = test_file.relative_to(self._repo_root / UNIT_TESTS)
-            mirrored = self._mirrored_module(relative)
-            if mirrored not in sources:
+        for test_file in python_sources(unit):
+            problem = self._layout_problem(
+                test_file.relative_to(unit), modules, packages
+            )
+            if problem is not None:
                 findings.append(
-                    Finding(
-                        test_file.relative_to(self._repo_root),
-                        1,
-                        "mirrors no source module",
-                    )
+                    Finding(test_file.relative_to(self._repo_root), 1, problem)
                 )
         return findings
 
@@ -194,27 +198,30 @@ class InterfaceScan:
             if path.name.startswith("test_")
         ]
 
-    def _mirrored_module(self, relative: Path) -> Path:
-        """The source module (without suffix, below `src/mcp_harness`) that a
-        unit test file mirrors: `pkg/test_mod.py` and `pkg/test_mod/test_x.py`
-        both mirror `pkg/mod`."""
-        parent = relative.parent
-        if parent.name.startswith("test_"):
-            return parent.parent / parent.name.removeprefix("test_")
-        return parent / relative.stem.removeprefix("test_")
+    def _layout_problem(
+        self, relative: Path, modules: set[Path], packages: set[Path]
+    ) -> str | None:
+        """Why a file of the unit tree breaks the mirror, or `None` when it fits."""
+        if relative.name.startswith("test_"):
+            mirrored = relative.parent / relative.stem.removeprefix("test_")
+            return None if mirrored in modules else "mirrors no source module"
+        if relative.name not in PACKAGE_FILES:
+            return "is not a mirror test module, conftest.py or __init__.py"
+        if relative.parent not in packages:
+            return "mirrors no source package"
+        return None
 
     def _test_classes(self, test_module: Path) -> set[str]:
         return {node.name for _, node in self._test_class_nodes(test_module)}
 
     def _test_class_nodes(self, test_module: Path) -> list[tuple[Path, ast.ClassDef]]:
-        """Top-level classes of the mirror module, or of every module in a
-        same-named mirror package split by theme."""
+        """Top-level classes of the mirror module, none when it does not exist."""
         path = self._repo_root / test_module
-        modules = [path] if path.exists() else sorted(path.with_suffix("").glob("*.py"))
+        if not path.exists():
+            return []
         return [
-            (module.relative_to(self._repo_root), node)
-            for module in modules
-            for node in ast.parse(module.read_text(encoding="utf-8")).body
+            (test_module, node)
+            for node in ast.parse(path.read_text(encoding="utf-8")).body
             if isinstance(node, ast.ClassDef)
         ]
 

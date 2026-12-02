@@ -9,6 +9,7 @@ from tests.lint.interface_scan import PACKAGE as PACKAGE_PATH
 from tests.lint.interface_scan import InterfaceScan, Name
 
 PACKAGE = "src/mcp_harness"
+_NOT_MIRRORED = "is not a mirror test module, conftest.py or __init__.py"
 
 STORE_INIT = (
     '"""Store interface."""\n'
@@ -342,9 +343,7 @@ class TestGaps:
 
         assert len(InterfaceScan(repo.root).gaps()) == 3
 
-    def test_mirror_package_unions_the_classes_of_its_modules(
-        self, repo: FakeRepo
-    ) -> None:
+    def test_classes_of_a_split_test_package_do_not_count(self, repo: FakeRepo) -> None:
         write_store(repo)
         repo.write(
             "tests/unit/store/test_records/test_reads.py",
@@ -355,7 +354,7 @@ class TestGaps:
             "class TestPut:\n    pass\n",
         )
 
-        assert InterfaceScan(repo.root).gaps() == []
+        assert len(InterfaceScan(repo.root).gaps()) == 3
 
     def test_no_gaps_when_every_name_has_its_class(self, repo: FakeRepo) -> None:
         repo.write(f"{PACKAGE}/edits.py", "def apply_edits() -> None: ...\n")
@@ -389,19 +388,6 @@ class TestStrays:
             )
         ]
 
-    def test_mirror_package_classes_count_together(self, repo: FakeRepo) -> None:
-        write_store(repo)
-        repo.write(
-            "tests/unit/store/test_records/test_reads.py",
-            "class TestGet:\n    pass\n\n\nclass TestLoad:\n    pass\n",
-        )
-        repo.write(
-            "tests/unit/store/test_records/test_writes.py",
-            "class TestPut:\n    pass\n",
-        )
-
-        assert InterfaceScan(repo.root).strays() == []
-
 
 class TestOrphans:
     def test_test_module_of_a_source_module_is_not_an_orphan(
@@ -411,9 +397,18 @@ class TestOrphans:
         repo.write(f"{PACKAGE}/store/records.py", STORE_RECORDS)
         repo.write("tests/unit/test_edits.py", "")
         repo.write("tests/unit/store/test_records.py", "")
-        repo.write("tests/unit/store/test_records/test_reads.py", "")
 
         assert InterfaceScan(repo.root).orphans() == []
+
+    def test_split_test_package_is_an_orphan(self, repo: FakeRepo) -> None:
+        repo.write(f"{PACKAGE}/store/records.py", STORE_RECORDS)
+        repo.write("tests/unit/store/test_records/test_reads.py", "")
+
+        orphans = InterfaceScan(repo.root).orphans()
+
+        assert [orphan.render() for orphan in orphans] == [
+            "tests/unit/store/test_records/test_reads.py:1 mirrors no source module",
+        ]
 
     def test_feature_named_test_module_is_an_orphan(self, repo: FakeRepo) -> None:
         repo.write(f"{PACKAGE}/edits.py", "def apply_edits() -> None: ...\n")
@@ -433,11 +428,42 @@ class TestOrphans:
 
         assert len(InterfaceScan(repo.root).orphans()) == 1
 
-    def test_helper_modules_are_not_orphans(self, repo: FakeRepo) -> None:
+    def test_conftest_and_init_of_a_mirrored_package_are_not_orphans(
+        self, repo: FakeRepo
+    ) -> None:
+        repo.write(f"{PACKAGE}/store/records.py", STORE_RECORDS)
+        repo.write("tests/unit/__init__.py", "")
         repo.write("tests/unit/conftest.py", "")
-        repo.write("tests/unit/builders.py", "")
+        repo.write("tests/unit/store/__init__.py", "")
+        repo.write("tests/unit/store/conftest.py", "")
 
         assert InterfaceScan(repo.root).orphans() == []
+
+    def test_helper_module_is_an_orphan(self, repo: FakeRepo) -> None:
+        repo.write(f"{PACKAGE}/store/records.py", STORE_RECORDS)
+        repo.write("tests/unit/builders.py", "")
+        repo.write("tests/unit/store/asgi.py", "")
+
+        orphans = InterfaceScan(repo.root).orphans()
+
+        assert [orphan.render() for orphan in orphans] == [
+            f"tests/unit/builders.py:1 {_NOT_MIRRORED}",
+            f"tests/unit/store/asgi.py:1 {_NOT_MIRRORED}",
+        ]
+
+    def test_conftest_and_init_outside_a_mirrored_package_are_orphans(
+        self, repo: FakeRepo
+    ) -> None:
+        repo.write(f"{PACKAGE}/edits.py", "def apply_edits() -> None: ...\n")
+        repo.write("tests/unit/fakes/__init__.py", "")
+        repo.write("tests/unit/fakes/conftest.py", "")
+
+        orphans = InterfaceScan(repo.root).orphans()
+
+        assert [orphan.render() for orphan in orphans] == [
+            "tests/unit/fakes/__init__.py:1 mirrors no source package",
+            "tests/unit/fakes/conftest.py:1 mirrors no source package",
+        ]
 
 
 class TestLooseTests:
@@ -459,12 +485,12 @@ class TestLooseTests:
             "tests/unit/test_edits.py:8 test_async_loose",
         ]
 
-    def test_methods_and_helper_modules_are_not_loose(self, repo: FakeRepo) -> None:
+    def test_methods_and_conftest_functions_are_not_loose(self, repo: FakeRepo) -> None:
         repo.write(
             "tests/unit/test_edits.py",
             "class TestApplyEdits:\n    def test_one(self) -> None: ...\n",
         )
-        repo.write("tests/unit/builders.py", "def test_builder() -> None: ...\n")
+        repo.write("tests/unit/conftest.py", "def test_builder() -> None: ...\n")
 
         assert InterfaceScan(repo.root).loose_tests() == []
 

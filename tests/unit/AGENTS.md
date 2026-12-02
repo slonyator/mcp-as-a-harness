@@ -8,21 +8,20 @@ that span several packages, restart a real server under a running app or
 run an entry point belong in `tests/integration/`; those that need the
 Docker stack belong in `tests/e2e/`.
 
-## File layout mirrors `src/mcp_harness/`
+## File layout is an exact mirror of `src/mcp_harness/`
 
 One test file per source module, name matched exactly
 (`src/mcp_harness/client_agent/routes.py` →
 `tests/unit/client_agent/test_routes.py`,
 `src/mcp_harness/contract.py` → `tests/unit/test_contract.py`); the test
 lives where the tested code lives, never in a file named after a feature,
-a test kind or an event. Beside the mirror tree sit only `conftest.py`
-files, `__init__.py` files and plain helper modules that tests import
-(`tests/unit/client_agent/support.py`, `tests/unit/server_agent/helpers.py`).
-A large test module may split into a same-named package of themed
-modules (`tests/unit/client_agent/test_routes/`), whose classes count
-together. A source module whose name starts with an underscore
-(`__init__.py`, `__main__.py`) has no mirror test module; entry points
-are proven in `tests/integration/`.
+a test kind or an event, and never split into a package of themed
+modules. The only other Python files in the tree are a `conftest.py` and
+an `__init__.py` in a directory that mirrors a source package. A helper
+module that tests import lives in `tests/support/`, never here. A source
+module whose name starts with an underscore (`__init__.py`,
+`__main__.py`) has no mirror test module; entry points are proven in
+`tests/integration/`.
 
 ## One class per interface name
 
@@ -56,8 +55,7 @@ testing it.
 
 - `tests/lint/test_interface_scan.py` (scanner in
   `tests/lint/interface_scan.py`) enforces the layout and the class per
-  interface name: gaps, strays, orphan test modules and loose test
-  functions.
+  interface name: gaps, strays, orphan files and loose test functions.
 - `tests/lint/test_private_names.py` (scanner in
   `tests/lint/private_names.py`) enforces the rule above. The scan is
   syntactic: it flags a private attribute by its name, and does not see a
@@ -79,16 +77,16 @@ Both run with the rest of the suite under `make check`.
 A fixture exists only when two or more tests share identical setup;
 otherwise the setup is inline. Helpers carry plain names (no leading
 underscore) and contain no comments; a rationale goes into the docstring
-of the helper or test it explains. A fixture or helper lives with the
-suite that owns it, and another tier imports it from there:
+of the helper or test it explains. A fixture used by one package of the
+unit tree lives in that package's `conftest.py`; a helper module that
+tests import lives outside the tier:
 
 - `tests/conftest.py` holds the in-memory MCP client helpers and the
   autouse isolation of model requests and Logfire.
 - `tests/spans.py` holds the readers of captured spans and logs.
-- `tests/unit/client_agent/` holds the in-process ASGI access to the
-  client app, the restartable MCP server and the scripted model.
-- `tests/unit/server_agent/helpers.py` holds the recording model and the
-  fake event streams of the event agent.
+- `tests/support/` holds the in-process ASGI access to the client app,
+  the restartable MCP server, the scripted model, and the recording
+  model and fake event streams of the event agent.
 
 ## Telemetry
 
