@@ -20,6 +20,7 @@ from typing import Final
 
 import httpx2
 from fastapi import FastAPI
+from opentelemetry.propagate import inject
 from pydantic import BaseModel, TypeAdapter
 
 from tests.conftest import EVENT_TIMEOUT, tolerate_unclosed_push_stream
@@ -84,6 +85,9 @@ class EventStream:
 
 
 def get_scope(path: str) -> Scope:
+    carrier: dict[str, str] = {}
+    inject(carrier)
+    headers = [(name.encode(), value.encode()) for name, value in carrier.items()]
     return {
         "type": "http",
         "asgi": {"version": "3.0", "spec_version": "2.3"},
@@ -94,7 +98,7 @@ def get_scope(path: str) -> Scope:
         "raw_path": path.encode(),
         "query_string": b"",
         "root_path": "",
-        "headers": [],
+        "headers": headers,
         "client": ("127.0.0.1", 123),
         "server": ("client-agent", 80),
     }
@@ -165,6 +169,11 @@ async def lifespan(app: ASGIApp, state: dict[str, AsgiValue]) -> AsyncGenerator[
             await running
 
 
+async def propagate_context(request: httpx2.Request) -> None:
+    """Send the caller's trace context so the app's request span joins its trace."""
+    inject(request.headers)
+
+
 @asynccontextmanager
 async def serving(app: FastAPI) -> AsyncGenerator[Served]:
     """Run the app's lifespan and yield access to the running app.
@@ -182,6 +191,8 @@ async def serving(app: FastAPI) -> AsyncGenerator[Served]:
         async with lifespan(served, state):
             transport = httpx2.ASGITransport(app=with_state)
             async with httpx2.AsyncClient(
-                transport=transport, base_url=BASE_URL
+                transport=transport,
+                base_url=BASE_URL,
+                event_hooks={"request": [propagate_context]},
             ) as http:
                 yield Served(http, with_state)
