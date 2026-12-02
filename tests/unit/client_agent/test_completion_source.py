@@ -50,8 +50,9 @@ async def take_through(subscription: Subscription, task_id: str) -> list[str]:
     received: list[str] = []
     with tolerate_unclosed_push_stream():
         async with aclosing(aiter(subscription)) as task_ids:
-            while task_id not in received:
-                received.append(await asyncio.wait_for(anext(task_ids), EVENT_TIMEOUT))
+            async with asyncio.timeout(EVENT_TIMEOUT):
+                while task_id not in received:
+                    received.append(await anext(task_ids))
     return received
 
 

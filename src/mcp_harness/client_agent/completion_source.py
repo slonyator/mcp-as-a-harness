@@ -1,7 +1,7 @@
 """Everything the client agent asks the MCP server about completions."""
 
 import asyncio
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Awaitable
 from contextlib import aclosing
 from typing import Final, Protocol, final
 
@@ -131,10 +131,19 @@ async def _subscribe_from_now[TransportT: ClientTransport](
     return _McpSubscription(client, subscription)
 
 
-async def _resume[TransportT: ClientTransport](
+def _resume[TransportT: ClientTransport](
     client: Client[TransportT], cursor: str | None
-) -> Subscription:
-    return _McpSubscription(client, subscribe(client, TASK_COMPLETED, cursor=cursor))
+) -> Awaitable[Subscription]:
+    """Subscribe from `cursor` as an awaitable, which `connection.call` runs.
+
+    Subscribing has nothing to wait for, so the awaitable is already done.
+    """
+    subscription = _McpSubscription(
+        client, subscribe(client, TASK_COMPLETED, cursor=cursor)
+    )
+    done = asyncio.Future[Subscription]()
+    done.set_result(subscription)
+    return done
 
 
 @final
