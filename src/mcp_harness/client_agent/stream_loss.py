@@ -21,6 +21,7 @@ from opentelemetry.context import Context
 from opentelemetry.sdk.trace import Span, SpanProcessor
 from opentelemetry.trace import Status, StatusCode
 
+type SetStatus = Callable[[Status | StatusCode, str | None], None]
 _STREAM_SPAN_PREFIX: Final = "MCP send events/stream"
 _RESPONSE_CODE: Final = "rpc.response.status_code"
 _CONNECTION_CLOSED: Final = "-32000"
@@ -45,9 +46,7 @@ class _StreamLoss(SpanProcessor):
         """
         if not (self.enabled and span.name.startswith(_STREAM_SPAN_PREFIX)):
             return
-        set_status = cast(
-            "Callable[[Status | StatusCode, str | None], None]", span.set_status
-        )
+        set_status = cast("SetStatus", span.set_status)
 
         def decide(status: Status | StatusCode, description: str | None = None) -> None:
             if (span.attributes or {}).get(_RESPONSE_CODE) == _CONNECTION_CLOSED:
@@ -55,7 +54,7 @@ class _StreamLoss(SpanProcessor):
             else:
                 set_status(status, description)
 
-        cast("dict[str, object]", vars(span))["set_status"] = decide
+        cast("dict[str, SetStatus]", vars(span))["set_status"] = decide
 
 
 @contextmanager

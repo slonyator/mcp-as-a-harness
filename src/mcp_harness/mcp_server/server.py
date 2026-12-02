@@ -12,7 +12,7 @@ from fastmcp.exceptions import ToolError
 from fastmcp.skills.provider import SkillsDirectoryProvider
 from fastmcp.tools import ToolResult
 from fastmcp_events import EventsExtension
-from pydantic import BaseModel
+from pydantic import BaseModel, JsonValue
 
 from mcp_harness.contract import (
     TASK_COMPLETED,
@@ -29,7 +29,7 @@ type TaskSource = Literal["client", "timer"]
 
 
 class _AdvertisedOutput(BaseModel):
-    output_schema: dict[str, object]
+    output_schema: dict[str, JsonValue]
 
 
 def _unknown_task(task_id: str) -> str:
