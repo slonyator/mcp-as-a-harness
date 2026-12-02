@@ -49,6 +49,9 @@ run `make check` before you push.
 - **State lives in memory.** Nothing is persisted.
 - **Tests come first.** A behavior change or fix starts with a failing test
   (`tests/AGENTS.md`).
+- **A change is verified in Logfire, not only by green tests.** Run the
+  affected integration test with `make test-telemetry` and query its trace
+  (`.agents/skills/telemetry-verification/SKILL.md`).
 - **No comments in `src/` or `tests/`**, suppression comments included. A "why"
   goes in a docstring (`tests/lint/test_no_comments.py`).
 - **`object` is banned in annotations and `cast()` targets.** An exception sits

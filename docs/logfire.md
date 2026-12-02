@@ -36,6 +36,14 @@ Expect a span named `mcp-harness.logfire-smoke` and a nested
    `mcp-harness` and open the `mcp-harness.logfire-smoke` span. Verify the
    nested log appears. The dashboard confirms delivery.
 
+## Verify a change from the tests
+
+`make test-telemetry` runs the integration tests and sends each one to the
+`slonyator/mcp-harness` project as a trace of its own, tagged with a run id, the
+commit and the branch. It needs the credentials from the first section and
+never runs in `make check`. `TELEMETRY_TESTS=<path>` narrows it. Query the
+run's records as `.agents/skills/telemetry-verification/SKILL.md` says.
+
 ## Deployments
 
 Each service entry point configures Logfire through `src/mcp_harness/telemetry.py`

@@ -22,6 +22,14 @@ A new tier directory gets its own `AGENTS.md` and a row here.
 - `tests/spans.py` holds the readers for captured spans and logs. Tests assert
   on telemetry through it.
 
+## Telemetry
+
+- **Each test's telemetry can go to Logfire as well as in memory.**
+  `make test-telemetry` sends the integration tier, one trace per test, tagged
+  with a run id, the commit and the branch; it never runs in `make check`.
+- **A green run is verified in its trace.** Query it as
+  `.agents/skills/telemetry-verification/SKILL.md` says.
+
 ## Tooling
 
 - **pytest only.** `unittest` is banned; use `pytest-mock`'s `mocker` and

@@ -25,5 +25,11 @@ with a real model is one tier up, in `tests/e2e/`.
   and spans that task leaves, read through `tests/spans.py`.
 - **Test files are named after the scenario they prove**, not after a `src/`
   module, so the mirror layout of `tests/unit/AGENTS.md` does not apply.
+- **Every behavior that crosses a package or service boundary has an
+  integration test here**, and its trace in Logfire is the evidence that the
+  system did the right thing (`make test-telemetry`).
+- **A green run carries no error record** except in a test that exists to
+  prove an outage or a failing request. The last event stream of a test ends
+  the way the server's shutdown ends it, not by a client disconnect.
 - **Every wait has a timeout**, so a stuck stream fails the test instead of
   hanging it.
