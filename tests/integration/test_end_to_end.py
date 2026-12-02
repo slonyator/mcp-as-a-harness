@@ -23,41 +23,39 @@ from tests.unit.client_agent.support import REPLY, CreateTaskModel
 from tests.unit.server_agent.helpers import RESULT, RecordingModel, connect_agent
 
 pytestmark = pytest.mark.asyncio
-
 TEXT: Final = "MCP lets agents share tools, events and skills through one server."
 STRINGS: Final = TypeAdapter(dict[str, str])
-
 TIMER_DELAY_SECONDS: Final = 1.0
-_CREATED = "task created {task_id} source={source}"
-_RECEIVED = "event received {event_type} {task_id}"
-_SKILL = "skill loaded {skill_uri} for {task_id}"
-_RUN = "agent run {task_id}"
-_COMPLETED = "task completed {task_id}"
-_RESULT_RECEIVED = "task result {task_id}"
-_FLOW = (_CREATED, _RECEIVED, _SKILL, _RUN, _COMPLETED, _RESULT_RECEIVED)
+CREATED = "task created {task_id} source={source}"
+RECEIVED = "event received {event_type} {task_id}"
+SKILL = "skill loaded {skill_uri} for {task_id}"
+RUN = "agent run {task_id}"
+COMPLETED = "task completed {task_id}"
+RESULT_RECEIVED = "task result {task_id}"
+FLOW = (CREATED, RECEIVED, SKILL, RUN, COMPLETED, RESULT_RECEIVED)
 
 
-def _flow(capfire: CaptureLogfire) -> list[tuple[str, object]]:
+def flow(capfire: CaptureLogfire) -> list[tuple[str, object]]:
     return [
         (template, span.attributes["task_id"])
-        for template in _FLOW
+        for template in FLOW
         for span in logs(capfire, template)
         if span.attributes is not None
     ]
 
 
-def _order(capfire: CaptureLogfire) -> list[str]:
+def ordering(capfire: CaptureLogfire) -> list[str]:
     return [
         str(span.attributes["logfire.msg_template"])
         for span in capfire.exporter.exported_spans
         if span.attributes is not None
-        and span.attributes.get("logfire.msg_template") in _FLOW
-        and span.attributes.get("logfire.span_type") != "pending_span"
+        and span.attributes.get("logfire.msg_template") in FLOW
+        and (span.attributes.get("logfire.span_type") != "pending_span")
     ]
 
 
-def _created_task_id(capfire: CaptureLogfire, source: str) -> str:
-    [log] = logs(capfire, _CREATED)
+def created_task_id(capfire: CaptureLogfire, source: str) -> str:
+    [log] = logs(capfire, CREATED)
     assert log.attributes is not None
     assert log.attributes["source"] == source
     task_id = log.attributes["task_id"]
@@ -65,16 +63,16 @@ def _created_task_id(capfire: CaptureLogfire, source: str) -> str:
     return task_id
 
 
-def _assert_flow(capfire: CaptureLogfire, task_id: str) -> None:
-    assert _flow(capfire) == [(template, task_id) for template in _FLOW]
-    order = _order(capfire)
-    assert order.index(_RECEIVED) < order.index(_SKILL) < order.index(_RUN)
-    assert order.index(_RUN) < order.index(_COMPLETED)
-    assert order.index(_RUN) < order.index(_RESULT_RECEIVED)
+def assert_flow(capfire: CaptureLogfire, task_id: str) -> None:
+    assert flow(capfire) == [(template, task_id) for template in FLOW]
+    order = ordering(capfire)
+    assert order.index(RECEIVED) < order.index(SKILL) < order.index(RUN)
+    assert order.index(RUN) < order.index(COMPLETED)
+    assert order.index(RUN) < order.index(RESULT_RECEIVED)
 
 
 @asynccontextmanager
-async def _event_agent(
+async def event_agent(
     server: FastMCP[None], model: RecordingModel
 ) -> AsyncGenerator[None]:
     """Run the event agent against `server` for the length of the block."""
@@ -91,11 +89,11 @@ async def _event_agent(
             await consumer
 
 
-def _client_app(server: FastMCP[None], scripted: CreateTaskModel) -> FastAPI:
+def client_app(server: FastMCP[None], scripted: CreateTaskModel) -> FastAPI:
     return create_app(lambda: connect(server), server, scripted.model, attempts=1)
 
 
-def _completed(task_id: str, description: str) -> Task:
+def completed(task_id: str, description: str) -> Task:
     return Task(
         task_id=task_id, description=description, status="completed", result=RESULT
     )
@@ -105,10 +103,10 @@ async def test_posted_text_is_processed_and_streamed(capfire: CaptureLogfire) ->
     model = RecordingModel()
     scripted = CreateTaskModel()
     server = create_server()
-    app = _client_app(server, scripted)
+    app = client_app(server, scripted)
     with tolerate_unclosed_push_stream():
         async with (
-            _event_agent(server, model),
+            event_agent(server, model),
             serving(app) as served,
             served.events() as stream,
         ):
@@ -117,13 +115,13 @@ async def test_posted_text_is_processed_and_streamed(capfire: CaptureLogfire) ->
             task_id = STRINGS.validate_json(posted.content)["task_id"]
             fetched = await served.http.get(f"/tasks/{task_id}")
     assert STRINGS.validate_json(posted.content)["reply"] == REPLY
-    assert task_id == _created_task_id(capfire, "client")
+    assert task_id == created_task_id(capfire, "client")
     assert scripted.prompts == [TEXT]
     assert model.prompts == [TEXT]
     assert event["id"] == task_id
-    assert Task.model_validate_json(event["data"]) == _completed(task_id, TEXT)
-    assert Task.model_validate_json(fetched.content) == _completed(task_id, TEXT)
-    _assert_flow(capfire, task_id)
+    assert Task.model_validate_json(event["data"]) == completed(task_id, TEXT)
+    assert Task.model_validate_json(fetched.content) == completed(task_id, TEXT)
+    assert_flow(capfire, task_id)
 
 
 async def test_timer_task_is_processed_and_streamed_without_input(
@@ -132,19 +130,19 @@ async def test_timer_task_is_processed_and_streamed_without_input(
     model = RecordingModel()
     scripted = CreateTaskModel()
     server = create_server(autonomous_delay_seconds=TIMER_DELAY_SECONDS)
-    app = _client_app(server, scripted)
+    app = client_app(server, scripted)
     with tolerate_unclosed_push_stream():
         async with (
-            _event_agent(server, model),
+            event_agent(server, model),
             serving(app) as served,
             served.events() as stream,
         ):
             event = await stream.next_event()
-    task_id = _created_task_id(capfire, "timer")
+    task_id = created_task_id(capfire, "timer")
     assert scripted.prompts == []
     assert model.prompts == [AUTONOMOUS_DESCRIPTION]
     assert event["id"] == task_id
-    assert Task.model_validate_json(event["data"]) == _completed(
+    assert Task.model_validate_json(event["data"]) == completed(
         task_id, AUTONOMOUS_DESCRIPTION
     )
-    _assert_flow(capfire, task_id)
+    assert_flow(capfire, task_id)

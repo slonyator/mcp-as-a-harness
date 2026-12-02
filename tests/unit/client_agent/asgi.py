@@ -18,7 +18,6 @@ from pydantic import BaseModel, TypeAdapter
 from tests.conftest import EVENT_TIMEOUT, tolerate_unclosed_push_stream
 
 BASE_URL: Final = "http://client-agent"
-
 type Scope = MutableMapping[str, object]
 type Message = MutableMapping[str, object]
 type Receive = Callable[[], Awaitable[Message]]
@@ -26,19 +25,19 @@ type Send = Callable[[Message], Awaitable[None]]
 type ASGIApp = Callable[[Scope, Receive, Send], Awaitable[None]]
 
 
-class _ResponseStart(BaseModel):
+class ResponseStart(BaseModel):
     status: int
     headers: list[tuple[bytes, bytes]]
 
 
-class _ResponseBody(BaseModel):
+class ResponseBody(BaseModel):
     body: bytes
     more_body: bool = False
 
 
-_PAYLOAD: Final = TypeAdapter(dict[str, str])
-_START: Final = TypeAdapter(_ResponseStart)
-_BODY: Final = TypeAdapter(_ResponseBody)
+PAYLOAD: Final = TypeAdapter(dict[str, str])
+START: Final = TypeAdapter(ResponseStart)
+BODY: Final = TypeAdapter(ResponseBody)
 
 
 @dataclass(slots=True)
@@ -55,7 +54,7 @@ class EventStream:
         """Wait for the next event and return its fields."""
         async with asyncio.timeout(EVENT_TIMEOUT):
             while "\n\n" not in self._buffer:
-                chunk = _BODY.validate_python(await self._sent.get())
+                chunk = BODY.validate_python(await self._sent.get())
                 self._buffer += chunk.body.decode()
         block, _, self._buffer = self._buffer.partition("\n\n")
         fields = (line.partition(": ") for line in block.split("\n"))
@@ -66,15 +65,15 @@ class EventStream:
         more = True
         async with asyncio.timeout(EVENT_TIMEOUT):
             while more:
-                chunk = _BODY.validate_python(await self._sent.get())
+                chunk = BODY.validate_python(await self._sent.get())
                 self._buffer += chunk.body.decode()
                 more = chunk.more_body
             await self._response
-        unread, self._buffer = self._buffer, ""
+        unread, self._buffer = (self._buffer, "")
         return unread
 
 
-def _get_scope(path: str) -> Scope:
+def get_scope(path: str) -> Scope:
     return {
         "type": "http",
         "asgi": {"version": "3.0", "spec_version": "2.3"},
@@ -91,7 +90,7 @@ def _get_scope(path: str) -> Scope:
     }
 
 
-async def _call(app: ASGIApp, scope: Scope, receive: Receive, send: Send) -> None:
+async def call(app: ASGIApp, scope: Scope, receive: Receive, send: Send) -> None:
     await app(scope, receive, send)
 
 
@@ -106,7 +105,7 @@ class Served:
         """Send `payload` as the JSON body of POST /tasks."""
         return await self.http.post(
             "/tasks",
-            content=_PAYLOAD.dump_json(payload),
+            content=PAYLOAD.dump_json(payload),
             headers={"content-type": "application/json"},
         )
 
@@ -124,11 +123,11 @@ class Served:
             return {"type": "http.disconnect"}
 
         response = asyncio.create_task(
-            _call(self.app, _get_scope("/events"), receive, sent.put)
+            call(self.app, get_scope("/events"), receive, sent.put)
         )
         try:
             async with asyncio.timeout(EVENT_TIMEOUT):
-                start = _START.validate_python(await sent.get())
+                start = START.validate_python(await sent.get())
             yield EventStream(start.status, dict(start.headers), sent, response)
         finally:
             disconnected.set()
@@ -137,12 +136,12 @@ class Served:
 
 
 @asynccontextmanager
-async def _lifespan(app: ASGIApp, state: dict[str, object]) -> AsyncGenerator[None]:
+async def lifespan(app: ASGIApp, state: dict[str, object]) -> AsyncGenerator[None]:
     """Drive the ASGI lifespan protocol; a failed startup raises its error."""
     inbox: asyncio.Queue[Message] = asyncio.Queue()
     outbox: asyncio.Queue[Message] = asyncio.Queue()
     scope: Scope = {"type": "lifespan", "asgi": {"version": "3.0"}, "state": state}
-    running = asyncio.create_task(_call(app, scope, inbox.get, outbox.put))
+    running = asyncio.create_task(call(app, scope, inbox.get, outbox.put))
     await inbox.put({"type": "lifespan.startup"})
     async with asyncio.timeout(EVENT_TIMEOUT):
         started = await outbox.get()
@@ -158,7 +157,10 @@ async def _lifespan(app: ASGIApp, state: dict[str, object]) -> AsyncGenerator[No
 
 @asynccontextmanager
 async def serving(app: FastAPI) -> AsyncGenerator[Served]:
-    """Run the app's lifespan and yield access to the running app."""
+    """Run the app's lifespan and yield access to the running app.
+
+    The lifespan's completion listener holds a push stream in every app.
+    """
     state: dict[str, object] = {}
     served: ASGIApp = app
 
@@ -166,9 +168,8 @@ async def serving(app: FastAPI) -> AsyncGenerator[Served]:
         request_scope: Scope = {**scope, "state": dict(state)}
         await served(request_scope, receive, send)
 
-    # The lifespan's completion listener holds a push stream in every app.
     with tolerate_unclosed_push_stream():
-        async with _lifespan(served, state):
+        async with lifespan(served, state):
             transport = httpx2.ASGITransport(app=with_state)
             async with httpx2.AsyncClient(
                 transport=transport, base_url=BASE_URL

@@ -11,15 +11,15 @@ from mcp_harness.mcp_server import create_server
 from tests.conftest import EVENT_TIMEOUT
 from tests.e2e.stack import free_port
 
-_STARTUP_POLLS: Final = 500
-_STARTUP_POLL_SECONDS: Final = 0.01
+STARTUP_POLLS: Final = 500
+STARTUP_POLL_SECONDS: Final = 0.01
 
 
-async def _wait_until_started(server: uvicorn.Server) -> None:
-    for _ in range(_STARTUP_POLLS):
+async def wait_until_started(server: uvicorn.Server) -> None:
+    for _ in range(STARTUP_POLLS):
         if server.started:
             return
-        await asyncio.sleep(_STARTUP_POLL_SECONDS)
+        await asyncio.sleep(STARTUP_POLL_SECONDS)
     msg = "the MCP server never started"
     raise AssertionError(msg)
 
@@ -58,7 +58,7 @@ class RestartableMcpServer:
         server = uvicorn.Server(config)
         serving = asyncio.create_task(server.serve())
         self._running = (server, serving)
-        await _wait_until_started(server)
+        await wait_until_started(server)
 
     async def stop(self) -> None:
         """Cut every connection and stop listening, if running."""

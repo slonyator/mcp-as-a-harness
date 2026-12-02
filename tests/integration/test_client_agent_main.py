@@ -11,7 +11,6 @@ from mcp_harness.client_agent.server import Server
 from mcp_harness.client_agent.streams import OpenStreams
 
 type Call = tuple[object, ...]
-
 MODEL = "openai:gpt-test"
 VARIABLES = (
     "MCP_HARNESS_MCP_URL",
@@ -21,8 +20,11 @@ VARIABLES = (
 )
 
 
-class _ServerConfig(BaseModel):
-    """The server settings that the entry point chooses."""
+class ServerConfig(BaseModel):
+    """The server settings that the entry point chooses.
+
+    uvicorn types parts of its config with `Any`; the model reads them typed.
+    """
 
     app: InstanceOf[FastAPI]
     host: str
@@ -30,11 +32,10 @@ class _ServerConfig(BaseModel):
     timeout_graceful_shutdown: int
 
 
-# uvicorn types parts of its config with `Any`; read it through the model.
-_SERVER_CONFIG: Final = TypeAdapter(_ServerConfig)
+SERVER_CONFIG: Final = TypeAdapter(ServerConfig)
 
 
-def _record_app(monkeypatch: pytest.MonkeyPatch, calls: list[Call]) -> None:
+def record_app(monkeypatch: pytest.MonkeyPatch, calls: list[Call]) -> None:
     """Replace the app factory and the server, recording how they are used."""
     app = FastAPI()
     app_streams: list[OpenStreams] = []
@@ -56,9 +57,8 @@ def _record_app(monkeypatch: pytest.MonkeyPatch, calls: list[Call]) -> None:
         calls.append(("instrument fastapi",))
 
     def run(server: Server) -> None:
-        config = _SERVER_CONFIG.validate_python(server.config, from_attributes=True)
+        config = SERVER_CONFIG.validate_python(server.config, from_attributes=True)
         assert config.app is app
-        # Shutting down the server must end the streams of the app it serves.
         assert [server.streams] == app_streams
         timeout = config.timeout_graceful_shutdown
         calls.append(("run", config.host, config.port, timeout))
@@ -73,9 +73,9 @@ def _record_app(monkeypatch: pytest.MonkeyPatch, calls: list[Call]) -> None:
     monkeypatch.setattr("logfire.force_flush", force_flush)
 
 
-def _record(monkeypatch: pytest.MonkeyPatch) -> list[Call]:
+def record(monkeypatch: pytest.MonkeyPatch) -> list[Call]:
     calls: list[Call] = []
-    _record_app(monkeypatch, calls)
+    record_app(monkeypatch, calls)
 
     def configure(service_name: str) -> None:
         calls.append(("configure", service_name))
@@ -98,7 +98,7 @@ def test_main_serves_the_instrumented_app_with_defaults(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("MCP_HARNESS_MODEL", MODEL)
-    calls = _record(monkeypatch)
+    calls = record(monkeypatch)
     entry.main()
     url = "http://127.0.0.1:8000/mcp"
     assert calls == [
@@ -113,7 +113,7 @@ def test_main_serves_the_instrumented_app_with_defaults(
 
 def test_main_reads_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("MCP_HARNESS_MODEL", MODEL)
-    calls = _record(monkeypatch)
+    calls = record(monkeypatch)
     url = "http://mcp-server:8000/mcp"
     monkeypatch.setenv("MCP_HARNESS_MCP_URL", url)
     monkeypatch.setenv("MCP_HARNESS_CONNECT_ATTEMPTS", "3")
@@ -132,7 +132,7 @@ def test_main_exits_when_model_missing(
         monkeypatch.delenv("MCP_HARNESS_MODEL", raising=False)
     else:
         monkeypatch.setenv("MCP_HARNESS_MODEL", value)
-    calls = _record(monkeypatch)
+    calls = record(monkeypatch)
     with pytest.raises(SystemExit) as exited:
         entry.main()
     assert isinstance(exited.value.code, str)
@@ -142,7 +142,7 @@ def test_main_exits_when_model_missing(
 
 def test_main_module_entry_point(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("MCP_HARNESS_MODEL", MODEL)
-    calls = _record(monkeypatch)
+    calls = record(monkeypatch)
     spec = importlib.util.spec_from_file_location("__main__", entry.__file__)
     assert spec is not None
     assert spec.loader is not None
@@ -154,7 +154,7 @@ def test_main_flushes_when_the_server_fails_to_start(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("MCP_HARNESS_MODEL", MODEL)
-    calls = _record(monkeypatch)
+    calls = record(monkeypatch)
 
     def fail_to_start(_server: Server) -> None:
         raise SystemExit(3)

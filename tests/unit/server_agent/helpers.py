@@ -10,11 +10,7 @@ from fastmcp.client.transports import FastMCPTransport
 from fastmcp.skills import SkillsClientExtension
 from fastmcp_events import EventOccurrence, EventsClientExtension
 from pydantic_ai import Agent
-from pydantic_ai.messages import (
-    ModelMessage,
-    ModelResponse,
-    ToolCallPart,
-)
+from pydantic_ai.messages import ModelMessage, ModelResponse, ToolCallPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from mcp_harness.contract import (
@@ -55,7 +51,7 @@ class RecordingModel:
     def __call__(self, messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
         """Record the request and call the output tool with the result."""
         self.instructions.append(info.instructions)
-        prompts = _user_prompts(messages)
+        prompts = user_prompts(messages)
         self.prompts.extend(prompts)
         if self.fail_on in prompts:
             msg = "model unavailable"
@@ -71,7 +67,7 @@ class RecordingModel:
         return Agent(FunctionModel(self), output_type=TaskResult)
 
 
-def _user_prompts(messages: Sequence[ModelMessage]) -> list[str]:
+def user_prompts(messages: Sequence[ModelMessage]) -> list[str]:
     return [
         part.content
         for message in messages
@@ -112,9 +108,11 @@ class FakeStream:
         self._block = block
 
     async def __aiter__(self) -> AsyncGenerator[EventOccurrence]:
-        """Activate, yield each occurrence, then end, raise or block."""
-        # Yield once first, like a real stream waiting for its "active" frame,
-        # so the consumer's readiness watcher sees an inactive stream.
+        """Activate, yield each occurrence, then end, raise or block.
+
+        Yields once first, like a real stream waiting for its active frame, so
+        the consumer's readiness watcher sees an inactive stream.
+        """
         await asyncio.sleep(0)
         self.cursor = self.cursor or "c-active"
         for occurrence in self._occurrences:

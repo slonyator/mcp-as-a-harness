@@ -71,8 +71,7 @@ def record_delay(monkeypatch: pytest.MonkeyPatch) -> list[float | None]:
 
 
 @pytest.mark.parametrize(
-    ("raw", "expected"),
-    [(None, 30.0), ("", 30.0), ("0", 0.0), (" 2.5 ", 2.5)],
+    ("raw", "expected"), [(None, 30.0), ("", 30.0), ("0", 0.0), (" 2.5 ", 2.5)]
 )
 def test_main_passes_autonomous_delay(
     monkeypatch: pytest.MonkeyPatch, raw: str | None, expected: float

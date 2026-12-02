@@ -16,12 +16,7 @@ from logfire.testing import CaptureLogfire
 from mcp_types import CallToolRequestParams
 from opentelemetry.sdk.trace import ReadableSpan
 from pydantic import TypeAdapter
-from pydantic_ai.messages import (
-    ModelMessage,
-    ModelRequest,
-    ModelResponse,
-    TextPart,
-)
+from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, TextPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from mcp_harness.contract import (
@@ -43,17 +38,15 @@ from tests.spans import logs
 REPLY = "created"
 LOST: Final = "MCP events connection lost"
 REOPENED: Final = "MCP events connection reopened"
-# Logfire's numbers for the `info`, `warning` and `error` levels.
 INFO: Final = 9
 WARN: Final = 13
 ERROR: Final = 17
-_LOG_POLL_SECONDS: Final = 0.01
-_RESULT: Final = TaskResult(summary="Done.", keywords=["one", "two", "three"])
-_REQUEST_SPAN: Final = "GET /events"
-_POLL_SPAN: Final = "MCP send events/poll task.completed"
-# FastAPI emits a native span of the same name when the app is not instrumented.
-_INSTRUMENTATION: Final = "opentelemetry.instrumentation.fastapi"
-_RESPONSE = TypeAdapter(ModelResponse)
+LOG_POLL_SECONDS: Final = 0.01
+RESULT: Final = TaskResult(summary="Done.", keywords=["one", "two", "three"])
+REQUEST_SPAN: Final = "GET /events"
+POLL_SPAN: Final = "MCP send events/poll task.completed"
+INSTRUMENTATION: Final = "opentelemetry.instrumentation.fastapi"
+RESPONSE = TypeAdapter(ModelResponse)
 type BeforeToolCall = Callable[[str], Awaitable[None]]
 
 
@@ -64,16 +57,16 @@ async def create_and_complete[TransportT: ClientTransport](
     created = task_from_result(
         await client.call_tool(CREATE_TASK, create_task_arguments(description))
     )
-    arguments = complete_task_arguments(created.task_id, _RESULT)
+    arguments = complete_task_arguments(created.task_id, RESULT)
     return task_from_result(await client.call_tool(COMPLETE_TASK, arguments))
 
 
 async def wait_for_logs(capfire: CaptureLogfire, template: str, count: int) -> None:
     """Wait until `count` logs with `template` have been captured."""
-    for _ in range(int(EVENT_TIMEOUT / _LOG_POLL_SECONDS)):
+    for _ in range(int(EVENT_TIMEOUT / LOG_POLL_SECONDS)):
         if len(logs(capfire, template)) >= count:
             return
-        await asyncio.sleep(_LOG_POLL_SECONDS)
+        await asyncio.sleep(LOG_POLL_SECONDS)
     msg = f"fewer than {count} logs {template!r} were captured"
     raise AssertionError(msg)
 
@@ -123,7 +116,7 @@ def counted_server() -> tuple[FastMCP[None], CountGetTask]:
     server = create_server()
     fetches = CountGetTask()
     server.add_middleware(fetches)
-    return server, fetches
+    return (server, fetches)
 
 
 @contextmanager
@@ -138,11 +131,11 @@ def request_spans(capfire: CaptureLogfire) -> list[ReadableSpan]:
     return [
         span
         for span in capfire.exporter.exported_spans
-        if span.name == _REQUEST_SPAN
+        if span.name == REQUEST_SPAN
         and span.instrumentation_scope is not None
-        and span.instrumentation_scope.name == _INSTRUMENTATION
-        and span.attributes is not None
-        and span.attributes.get("logfire.span_type") == "span"
+        and (span.instrumentation_scope.name == INSTRUMENTATION)
+        and (span.attributes is not None)
+        and (span.attributes.get("logfire.span_type") == "span")
     ]
 
 
@@ -154,11 +147,11 @@ def assert_request_span_holds_its_subscription(capfire: CaptureLogfire) -> None:
     [poll] = [
         span
         for span in capfire.exporter.exported_spans
-        if span.name == _POLL_SPAN
+        if span.name == POLL_SPAN
         and span.parent is not None
-        and span.parent.span_id == context.span_id
-        and span.attributes is not None
-        and span.attributes.get("logfire.span_type") == "span"
+        and (span.parent.span_id == context.span_id)
+        and (span.attributes is not None)
+        and (span.attributes.get("logfire.span_type") == "span")
     ]
     assert poll.parent is not None
     assert poll.parent.trace_id == context.trace_id
@@ -177,8 +170,7 @@ def connection_logs(capfire: CaptureLogfire) -> list[tuple[str, object, object]]
     ]
 
 
-def _tool_call(tool_name: str, arguments: dict[str, object]) -> ModelResponse:
-    # ToolCallPart's class object is typed with Any; validate a plain dict instead.
+def tool_call(tool_name: str, arguments: dict[str, object]) -> ModelResponse:
     part: dict[str, object] = {
         "part_kind": "tool-call",
         "tool_name": tool_name,
@@ -186,10 +178,10 @@ def _tool_call(tool_name: str, arguments: dict[str, object]) -> ModelResponse:
     }
     parts: list[dict[str, object]] = [part]
     response: dict[str, object] = {"parts": parts}
-    return _RESPONSE.validate_python(response)
+    return RESPONSE.validate_python(response)
 
 
-def _prompt(request: ModelRequest) -> str | None:
+def user_prompt(request: ModelRequest) -> str | None:
     for part in request.parts:
         if part.part_kind == "user-prompt" and isinstance(part.content, str):
             return part.content
@@ -225,13 +217,13 @@ class CreateTaskModel:
         if returned:
             opening = messages[0]
             assert opening.kind == "request"
-            first = _prompt(opening)
-            return _tool_call(
+            first = user_prompt(opening)
+            return tool_call(
                 CREATE_TASK, create_task_arguments(f"{first} (call {returned + 1})")
             )
-        prompt = _prompt(last)
+        prompt = user_prompt(last)
         assert prompt is not None
         self.prompts.append(prompt)
         if self._before_tool_call is not None:
             await self._before_tool_call(prompt)
-        return _tool_call(CREATE_TASK, create_task_arguments(prompt))
+        return tool_call(CREATE_TASK, create_task_arguments(prompt))
