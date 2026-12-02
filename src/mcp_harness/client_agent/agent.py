@@ -1,15 +1,12 @@
 """PydanticAI client agent that turns user input into create_task calls."""
 
-from collections.abc import Iterable
 from dataclasses import dataclass
-from typing import Final
 
-from pydantic import BaseModel, TypeAdapter
 from pydantic_ai import Agent, RunContext
-from pydantic_ai.mcp import MCPToolset, MCPToolsetClient
-from pydantic_ai.messages import ModelMessage
+from pydantic_ai.capabilities import MCP
+from pydantic_ai.capabilities.hooks import Hooks
+from pydantic_ai.mcp import MCPToolsetClient
 from pydantic_ai.models import Model
-from pydantic_ai.tools import ToolDefinition
 
 from mcp_harness.contract import CREATE_TASK, Task
 
@@ -32,46 +29,53 @@ class NoTaskCreatedError(Exception):
     """The model finished its run without a successful create_task call."""
 
 
-class _CreatedTask(BaseModel):
-    content: Task
+@dataclass(slots=True)
+class CreatedTasks:
+    """The per-run deps: the first task the run created, if any."""
+
+    first: Task | None = None
 
 
-_CREATE_TASK_RETURN: Final = TypeAdapter(_CreatedTask)
+_hooks: Hooks[CreatedTasks] = Hooks()
 
 
-def _only_create_task(_ctx: RunContext[None], tool: ToolDefinition) -> bool:
-    return tool.name == CREATE_TASK
+@_hooks.on.after_tool_execute(tools=[CREATE_TASK])
+def _record_created_task(
+    ctx: RunContext[CreatedTasks],
+    /,
+    *,
+    result: object,
+    **_: object,
+) -> object:
+    if ctx.deps.first is None:
+        ctx.deps.first = Task.model_validate(result)
+    return result
+
+
+def _mcp(server: MCPToolsetClient) -> MCP[CreatedTasks]:
+    """The MCP capability: a URL string is `url=`, any other client is `local=`."""
+    if isinstance(server, str):
+        return MCP(url=server, allowed_tools=[CREATE_TASK], include_instructions=False)
+    return MCP(local=server, allowed_tools=[CREATE_TASK], include_instructions=False)
 
 
 def create_agent(
     server: MCPToolsetClient, model: Model[object] | str
-) -> Agent[None, str]:
-    """Build the client agent with an MCP toolset restricted to create_task."""
-    toolset: MCPToolset[None] = MCPToolset(server)
+) -> Agent[CreatedTasks, str]:
+    """Build the client agent from an MCP capability restricted to create_task."""
     return Agent(
         model,
-        deps_type=type(None),
+        deps_type=CreatedTasks,
+        capabilities=[_mcp(server), _hooks],
         instructions=INSTRUCTIONS,
-        toolsets=[toolset.filtered(_only_create_task)],
     )
 
 
-def _created_task_ids(messages: Iterable[ModelMessage]) -> Iterable[str]:
-    """Read the task IDs from the successful create_task results."""
-    for message in messages:
-        for part in message.parts:
-            if part.part_kind == "tool-return" and part.tool_name == CREATE_TASK:
-                created = _CREATE_TASK_RETURN.validate_python(
-                    part, from_attributes=True
-                )
-                yield created.content.task_id
-
-
-async def handle_input(agent: Agent[None, str], text: str) -> Submission:
+async def handle_input(agent: Agent[CreatedTasks, str], text: str) -> Submission:
     """Run the agent for one input and return the created task and the reply."""
-    result = await agent.run(text)
-    task_id = next(iter(_created_task_ids(result.new_messages())), None)
-    if task_id is None:
+    created = CreatedTasks()
+    result = await agent.run(text, deps=created)
+    if created.first is None:
         msg = "The model did not create a task"
         raise NoTaskCreatedError(msg)
-    return Submission(task_id=task_id, reply=result.output)
+    return Submission(task_id=created.first.task_id, reply=result.output)
