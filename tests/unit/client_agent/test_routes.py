@@ -11,7 +11,7 @@ from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from mcp_harness.client_agent.api import CompletionWiring, create_app
-from mcp_harness.client_agent.completion_source import TaskReadError
+from mcp_harness.client_agent.gateway import TaskReadError
 from mcp_harness.contract import (
     COMPLETE_TASK,
     CREATE_TASK,
@@ -37,7 +37,7 @@ from tests.support.client_agent import (
     instrumented,
     request_spans,
 )
-from tests.support.completion_source import InMemoryCompletionSource
+from tests.support.gateway import InMemoryCompletionSource
 
 STRINGS: Final = TypeAdapter(dict[str, str])
 RESULT: Final = TaskResult(summary="Done.", keywords=["one", "two", "three"])
@@ -174,10 +174,7 @@ class TestReadTask:
             in str(event.attributes.get("exception.stacktrace"))
             for event in span.events
         )
-        assert (
-            "mcp_harness.client_agent.completion_source.TaskReadError"
-            in exception_types(span)
-        )
+        assert "mcp_harness.client_agent.gateway.TaskReadError" in exception_types(span)
 
 
 class TestStreamCompletions:

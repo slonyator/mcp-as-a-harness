@@ -13,12 +13,12 @@ from mcp_harness.client_agent.agent import (
     Submission,
     handle_input,
 )
-from mcp_harness.client_agent.completion_source import TaskNotFoundError
 from mcp_harness.client_agent.dependencies import (
     AgentDep,
     SourceDep,
     StreamDep,
 )
+from mcp_harness.client_agent.gateway import TaskNotFoundError
 from mcp_harness.contract import TASK_COMPLETED, Task
 
 tasks_router = APIRouter(prefix="/tasks", tags=["tasks"])

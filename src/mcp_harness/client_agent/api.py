@@ -12,10 +12,6 @@ from pydantic_ai.mcp import MCPToolsetClient
 from pydantic_ai.models import Model
 
 from mcp_harness.client_agent.agent import AgentUnavailableError, create_agent
-from mcp_harness.client_agent.completion_source import (
-    CompletionSource,
-    McpCompletionSource,
-)
 from mcp_harness.client_agent.completions import Completions, CompletionsStoppedError
 from mcp_harness.client_agent.connection import (
     EventsConnection,
@@ -23,6 +19,10 @@ from mcp_harness.client_agent.connection import (
     open_events_connection,
 )
 from mcp_harness.client_agent.dependencies import AppState
+from mcp_harness.client_agent.gateway import (
+    CompletionSource,
+    McpCompletionSource,
+)
 from mcp_harness.client_agent.routes import events_router, tasks_router
 from mcp_harness.client_agent.stream_loss import expected_stream_loss
 

@@ -14,7 +14,7 @@ from mcp_harness.client_agent.dependencies import (
 )
 from mcp_harness.mcp_server import create_server
 from tests.conftest import EVENT_TIMEOUT
-from tests.support.completion_source import InMemoryCompletionSource
+from tests.support.gateway import InMemoryCompletionSource
 
 
 def app_state() -> AppState:
