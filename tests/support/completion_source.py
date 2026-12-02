@@ -7,6 +7,7 @@ from typing import Final, final
 from fastmcp.exceptions import ToolError
 
 from mcp_harness.contract import Task, TaskResult
+from tests.conftest import EVENT_TIMEOUT
 
 RESULT: Final = TaskResult(summary="Done.", keywords=["one", "two", "three"])
 
@@ -67,6 +68,7 @@ class InMemoryCompletionSource:
         self._fetch_errors: dict[str, Exception] = {}
         self._fetch_gate: asyncio.Event | None = None
         self._subscribe_gate: asyncio.Event | None = None
+        self._subscribed = asyncio.Event()
 
     def complete(self, task_id: str, description: str = "Some text.") -> Task:
         """Store the completed task, then publish its ID."""
@@ -79,6 +81,13 @@ class InMemoryCompletionSource:
         self.tasks[task_id] = task
         self.publish(task_id)
         return task
+
+    async def wait_for_subscriptions(self, count: int) -> None:
+        """Wait until `count` subscriptions exist."""
+        async with asyncio.timeout(EVENT_TIMEOUT):
+            while len(self.subscriptions) < count:
+                self._subscribed.clear()
+                _ = await self._subscribed.wait()
 
     def publish(self, task_id: str) -> None:
         """Deliver `task_id` to every live subscription."""
@@ -117,6 +126,7 @@ class InMemoryCompletionSource:
             _ = await self._subscribe_gate.wait()
         subscription = InMemorySubscription()
         self.subscriptions.append(subscription)
+        self._subscribed.set()
         return subscription
 
     async def resume(self, cursor: str | None) -> InMemorySubscription:
@@ -124,4 +134,5 @@ class InMemoryCompletionSource:
         self.resumed_from.append(cursor)
         subscription = InMemorySubscription(cursor)
         self.subscriptions.append(subscription)
+        self._subscribed.set()
         return subscription

@@ -177,6 +177,23 @@ class TestSubscribeFromNow:
 
         assert (connected, received, subscription.lost) == (False, [], True)
 
+    @pytest.mark.asyncio
+    async def test_ends_and_reports_a_lost_server_when_the_server_goes_away(
+        self,
+    ) -> None:
+        server = create_server()
+        async with open_events_connection(
+            lambda: connect(server), attempts=1
+        ) as events:
+            subscription = await McpCompletionSource(events).subscribe_from_now()
+            with tolerate_unclosed_push_stream():
+                draining = asyncio.create_task(drain(subscription))
+                await asyncio.sleep(0)
+                await events.aclose()
+                received = await draining
+
+        assert (received, subscription.lost) == ([], True)
+
 
 class TestResume:
     @pytest.mark.asyncio
