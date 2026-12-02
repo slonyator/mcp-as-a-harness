@@ -73,12 +73,12 @@ async def _enter_with_retry[T](
 
 
 @asynccontextmanager
-async def connect_with_retry[T](
+async def _connect_with_retry[T](
     connect: Callable[[], AbstractAsyncContextManager[T]],
     *,
     attempts: int,
     sleep: Sleep = asyncio.sleep,
-    retry_on: tuple[type[Exception], ...] = (RuntimeError,),
+    retry_on: tuple[type[Exception], ...],
 ) -> AsyncGenerator[T]:
     """Enter `connect()`, retrying every second up to `attempts` times.
 
@@ -170,7 +170,7 @@ class EventsConnection[TransportT: ClientTransport]:
         connect: Callable[[], AbstractAsyncContextManager[Client[TransportT]]],
         retry_on: tuple[type[Exception], ...],
     ) -> Client[TransportT]:
-        client = connect_with_retry(
+        client = _connect_with_retry(
             connect, attempts=self._attempts, sleep=self._sleep, retry_on=retry_on
         )
         return await self._stack.enter_async_context(client)

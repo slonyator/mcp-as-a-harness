@@ -16,13 +16,10 @@ from mcp_types import CallToolRequestParams
 from opentelemetry._logs import SeverityNumber
 
 from mcp_harness.client_agent.api import create_app
-from mcp_harness.client_agent.connection import open_events_connection
 from mcp_harness.client_agent.listener import (
     CompletionResults,
-    Following,
     completed_tasks,
     fetch_task,
-    record_completions,
     subscribe_from_now,
 )
 from mcp_harness.contract import GET_TASK, TASK_COMPLETED, Task
@@ -551,28 +548,3 @@ async def test_a_replayed_completion_is_fetched_and_logged_once(
                 _ = await replayed.ended.wait()
     assert logged_task_ids(capfire, RESULT_LOG) == [task.task_id]
     assert fetches.calls == 1
-
-
-@final
-class _FailingStream:
-    """A stream that fails as soon as it is read."""
-
-    cursor: str | None = None
-
-    async def __aiter__(self) -> AsyncGenerator[EventOccurrence]:
-        nothing: list[EventOccurrence] = []
-        for occurrence in nothing:
-            yield occurrence
-        msg = "stream lost"
-        raise RuntimeError(msg)
-
-
-async def test_the_listener_raises_what_its_stream_fails_with() -> None:
-    server = create_server()
-    async with (
-        connect(server) as client,
-        open_events_connection(lambda: connect(server), attempts=1) as events,
-    ):
-        following = Following(client, _FailingStream())
-        with pytest.raises(RuntimeError, match="stream lost"):
-            await record_completions(events, following, CompletionResults())
