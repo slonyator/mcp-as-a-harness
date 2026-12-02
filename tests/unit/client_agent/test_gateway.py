@@ -11,15 +11,15 @@ from fastmcp_events import EventsExtension, models
 from mcp_types import CallToolRequestParams
 from pydantic import BaseModel, JsonValue
 
-from mcp_harness.client_agent.completion_source import (
+from mcp_harness.client_agent.connection import (
+    ServerLostError,
+    open_events_connection,
+)
+from mcp_harness.client_agent.gateway import (
     McpCompletionSource,
     Subscription,
     TaskNotFoundError,
     TaskReadError,
-)
-from mcp_harness.client_agent.connection import (
-    ServerLostError,
-    open_events_connection,
 )
 from mcp_harness.contract import (
     CREATE_TASK,

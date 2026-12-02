@@ -8,7 +8,7 @@ from typing import final, override
 
 import uvicorn
 
-from mcp_harness.client_agent.completions import Completions
+from mcp_harness.client_agent.broadcast import Completions
 
 
 def _already_handled(_signum: int, _frame: FrameType | None) -> None:

@@ -19,16 +19,16 @@ from functools import partial
 import anyio
 import logfire
 
-from mcp_harness.client_agent.completion_source import (
-    CompletionSource,
-    Subscription,
-    TaskReadError,
-)
 from mcp_harness.client_agent.connection import (
     RETRY_INTERVAL_SECONDS,
     McpUnavailableError,
     ServerLostError,
     Sleep,
+)
+from mcp_harness.client_agent.gateway import (
+    CompletionSource,
+    Subscription,
+    TaskReadError,
 )
 from mcp_harness.contract import Task
 

@@ -7,8 +7,7 @@ import pytest
 from logfire.testing import CaptureLogfire
 from opentelemetry.util.types import AttributeValue
 
-from mcp_harness.client_agent.completion_source import TaskNotFoundError, TaskReadError
-from mcp_harness.client_agent.completions import (
+from mcp_harness.client_agent.broadcast import (
     Completions,
     CompletionsStoppedError,
 )
@@ -18,6 +17,7 @@ from mcp_harness.client_agent.connection import (
     ServerLostError,
     Sleep,
 )
+from mcp_harness.client_agent.gateway import TaskNotFoundError, TaskReadError
 from mcp_harness.contract import Task
 from tests.conftest import EVENT_TIMEOUT
 from tests.spans import logs
@@ -27,7 +27,7 @@ from tests.support.client_agent import (
     logged_task_ids,
     wait_for_logs,
 )
-from tests.support.completion_source import InMemoryCompletionSource
+from tests.support.gateway import InMemoryCompletionSource
 
 RESULT_LOG: Final = "task result {task_id}"
 FAILED_LOG: Final = "task result failed {task_id}"

@@ -3,7 +3,7 @@ import asyncio
 import pytest
 
 from mcp_harness.client_agent.agent import create_agent
-from mcp_harness.client_agent.completions import Completions
+from mcp_harness.client_agent.broadcast import Completions
 from mcp_harness.client_agent.dependencies import (
     AppRequest,
     AppState,
@@ -14,7 +14,7 @@ from mcp_harness.client_agent.dependencies import (
 )
 from mcp_harness.mcp_server import create_server
 from tests.conftest import EVENT_TIMEOUT
-from tests.support.completion_source import InMemoryCompletionSource
+from tests.support.gateway import InMemoryCompletionSource
 
 
 def app_state() -> AppState:

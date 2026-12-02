@@ -16,7 +16,7 @@ from tests.e2e.stack import free_port
 from tests.spans import logs
 from tests.support.asgi import serving
 from tests.support.client_agent import ERROR, CreateTaskModel, wait_for_logs
-from tests.support.completion_source import InMemoryCompletionSource
+from tests.support.gateway import InMemoryCompletionSource
 
 
 def recording_server(events: list[str]) -> FastMCP[None]:

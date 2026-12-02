@@ -4,8 +4,8 @@ import asyncio
 from collections.abc import AsyncGenerator
 from typing import Final, final
 
-from mcp_harness.client_agent.completion_source import TaskNotFoundError
 from mcp_harness.client_agent.connection import McpUnavailableError
+from mcp_harness.client_agent.gateway import TaskNotFoundError
 from mcp_harness.contract import Task, TaskResult
 from tests.conftest import EVENT_TIMEOUT
 
