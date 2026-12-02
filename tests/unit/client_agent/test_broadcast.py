@@ -7,7 +7,7 @@ import pytest
 from logfire.testing import CaptureLogfire
 from opentelemetry.util.types import AttributeValue
 
-from mcp_harness.client_agent.completions import (
+from mcp_harness.client_agent.broadcast import (
     Completions,
     CompletionsStoppedError,
 )

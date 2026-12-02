@@ -3,7 +3,7 @@ import asyncio
 import pytest
 
 from mcp_harness.client_agent.agent import create_agent
-from mcp_harness.client_agent.completions import Completions
+from mcp_harness.client_agent.broadcast import Completions
 from mcp_harness.client_agent.dependencies import (
     AppRequest,
     AppState,

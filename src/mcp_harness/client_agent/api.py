@@ -12,7 +12,7 @@ from pydantic_ai.mcp import MCPToolsetClient
 from pydantic_ai.models import Model
 
 from mcp_harness.client_agent.agent import AgentUnavailableError, create_agent
-from mcp_harness.client_agent.completions import Completions, CompletionsStoppedError
+from mcp_harness.client_agent.broadcast import Completions, CompletionsStoppedError
 from mcp_harness.client_agent.connection import (
     EventsConnection,
     McpUnavailableError,

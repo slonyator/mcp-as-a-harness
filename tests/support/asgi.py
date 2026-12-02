@@ -23,7 +23,7 @@ from fastapi import FastAPI
 from opentelemetry.propagate import inject
 from pydantic import BaseModel, TypeAdapter
 
-from mcp_harness.client_agent.completions import Completions
+from mcp_harness.client_agent.broadcast import Completions
 from tests.conftest import EVENT_TIMEOUT, tolerate_unclosed_push_stream
 
 BASE_URL: Final = "http://client-agent"

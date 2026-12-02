@@ -7,7 +7,7 @@ from fastapi import Depends, Request
 from pydantic_ai import Agent
 
 from mcp_harness.client_agent.agent import CreatedTasks
-from mcp_harness.client_agent.completions import Completions
+from mcp_harness.client_agent.broadcast import Completions
 from mcp_harness.client_agent.gateway import CompletionSource
 from mcp_harness.contract import Task
 
