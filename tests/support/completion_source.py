@@ -6,6 +6,7 @@ from typing import Final, final
 
 from fastmcp.exceptions import ToolError
 
+from mcp_harness.client_agent.connection import McpUnavailableError
 from mcp_harness.contract import Task, TaskResult
 from tests.conftest import EVENT_TIMEOUT
 
@@ -24,9 +25,7 @@ class Ended:
 class InMemorySubscription:
     """A subscription that buffers every task ID published after it was made."""
 
-    def __init__(self, cursor: str | None = None) -> None:
-        self.cursor = cursor
-        self.lost = False
+    def __init__(self) -> None:
         self.closed = False
         self.ended = False
         self.queue: asyncio.Queue[str | Ended] = asyncio.Queue()
@@ -36,10 +35,9 @@ class InMemorySubscription:
         if not self.ended:
             self.queue.put_nowait(task_id)
 
-    def end(self, error: Exception | None = None, *, lost: bool = False) -> None:
+    def end(self, error: Exception | None = None) -> None:
         """End the subscription after what is queued, with `error` if given."""
         self.ended = True
-        self.lost = lost
         self.queue.put_nowait(Ended(error))
 
     async def __aiter__(self) -> AsyncGenerator[str]:
@@ -65,6 +63,7 @@ class InMemoryCompletionSource:
         self.get_calls: list[str] = []
         self.subscriptions: list[InMemorySubscription] = []
         self.resumed_from: list[str | None] = []
+        self.resume_failures = 0
         self._fetch_errors: dict[str, Exception] = {}
         self._fetch_gate: asyncio.Event | None = None
         self._subscribe_gate: asyncio.Event | None = None
@@ -130,9 +129,12 @@ class InMemoryCompletionSource:
         return subscription
 
     async def resume(self, cursor: str | None) -> InMemorySubscription:
-        """Subscribe again, recording the cursor it resumed from."""
+        """Subscribe again, recording the cursor; fail while failures are scripted."""
         self.resumed_from.append(cursor)
-        subscription = InMemorySubscription(cursor)
+        if self.resume_failures > 0:
+            self.resume_failures -= 1
+            raise McpUnavailableError
+        subscription = InMemorySubscription()
         self.subscriptions.append(subscription)
         self._subscribed.set()
         return subscription

@@ -12,7 +12,13 @@ from mcp_harness.client_agent.completions import (
     Completions,
     CompletionsStoppedError,
 )
-from mcp_harness.client_agent.connection import PROTOCOL_ERROR, McpUnavailableError
+from mcp_harness.client_agent.connection import (
+    PROTOCOL_ERROR,
+    RETRY_INTERVAL_SECONDS,
+    McpUnavailableError,
+    ServerLostError,
+    Sleep,
+)
 from mcp_harness.contract import Task
 from tests.conftest import EVENT_TIMEOUT
 from tests.spans import logs
@@ -39,8 +45,10 @@ FETCH_ERRORS: Final = [
 
 
 @asynccontextmanager
-async def started(source: InMemoryCompletionSource) -> AsyncGenerator[Completions]:
-    completions = Completions()
+async def started(
+    source: InMemoryCompletionSource, sleep: Sleep = asyncio.sleep
+) -> AsyncGenerator[Completions]:
+    completions = Completions(sleep=sleep)
     async with completions.running(source):
         yield completions
 
@@ -142,16 +150,36 @@ class TestRunning:
     ) -> None:
         source = InMemoryCompletionSource()
         async with started(source):
-            source.subscriptions[0].cursor = "c1"
-            source.subscriptions[0].end(lost=True)
+            source.subscriptions[0].end(ServerLostError("c1"))
             await source.wait_for_subscriptions(2)
-            source.subscriptions[1].cursor = "c2"
-            source.subscriptions[1].end(lost=True)
+            source.subscriptions[1].end(ServerLostError("c2"))
             await source.wait_for_subscriptions(3)
             _ = source.complete("b")
             await wait_for_logs(capfire, RESULT_LOG, 1)
 
         assert source.resumed_from == ["c1", "c2"]
+        assert logged_task_ids(capfire, RESULT_LOG) == ["b"]
+        assert logs(capfire, LISTENER_LOG) == []
+
+    @pytest.mark.asyncio
+    async def test_a_lost_subscription_is_resumed_again_while_the_server_is_away(
+        self, capfire: CaptureLogfire
+    ) -> None:
+        source = InMemoryCompletionSource()
+        source.resume_failures = 2
+        sleeps: list[float] = []
+
+        async def sleep(seconds: float) -> None:
+            sleeps.append(seconds)
+
+        async with started(source, sleep):
+            source.subscriptions[0].end(ServerLostError("c1"))
+            await source.wait_for_subscriptions(2)
+            _ = source.complete("b")
+            await wait_for_logs(capfire, RESULT_LOG, 1)
+
+        assert source.resumed_from == ["c1", "c1", "c1"]
+        assert sleeps == [RETRY_INTERVAL_SECONDS] * 2
         assert logged_task_ids(capfire, RESULT_LOG) == ["b"]
         assert logs(capfire, LISTENER_LOG) == []
 
@@ -252,15 +280,17 @@ class TestOpen:
         assert waiting.cancelled()
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("lost", [False, True])
+    @pytest.mark.parametrize(
+        "error", [None, ServerLostError(None)], ids=["clean", "server lost"]
+    )
     async def test_ends_when_its_subscription_ends_and_leaves_the_others(
-        self, *, lost: bool
+        self, error: Exception | None
     ) -> None:
         source = InMemoryCompletionSource()
         async with started(source) as completions:
             ending = await completions.open()
             staying = await completions.open()
-            source.subscriptions[1].end(lost=lost)
+            source.subscriptions[1].end(error)
 
             ended = await next_task(ending)
             expected = source.complete("a")

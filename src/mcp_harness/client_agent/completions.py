@@ -24,6 +24,12 @@ from mcp_harness.client_agent.completion_source import (
     CompletionSource,
     Subscription,
 )
+from mcp_harness.client_agent.connection import (
+    RETRY_INTERVAL_SECONDS,
+    McpUnavailableError,
+    ServerLostError,
+    Sleep,
+)
 from mcp_harness.contract import Task
 
 
@@ -44,8 +50,12 @@ class Completions:
     streams.
     """
 
-    def __init__(self) -> None:
-        """Start without a listener, so nothing can be opened yet."""
+    def __init__(self, *, sleep: Sleep = asyncio.sleep) -> None:
+        """Start without a listener, so nothing can be opened yet.
+
+        `sleep` paces the listener's attempts to resume while the server is away.
+        """
+        self._sleep: Sleep = sleep
         self._results: dict[str, asyncio.Future[Task | None]] = {}
         self._source: CompletionSource | None = None
         self._stopped: bool = True
@@ -102,10 +112,22 @@ class Completions:
     ) -> None:
         """Record every completion, resuming from the cursor after a lost server."""
         while True:
-            await self._record_from(source, subscription)
-            if not subscription.lost:
+            try:
+                await self._record_from(source, subscription)
+            except ServerLostError as lost:
+                subscription = await self._resume(source, lost.cursor)
+            else:
                 return
-            subscription = await source.resume(subscription.cursor)
+
+    async def _resume(
+        self, source: CompletionSource, cursor: str | None
+    ) -> Subscription:
+        """Subscribe again after `cursor`, however long the server stays away."""
+        while True:
+            try:
+                return await source.resume(cursor)
+            except McpUnavailableError:
+                await self._sleep(RETRY_INTERVAL_SECONDS)
 
     async def _record_from(
         self, source: CompletionSource, subscription: Subscription
@@ -190,5 +212,5 @@ class Completions:
                     task = await self._until_ended(partial(self._shielded, task_id))
                     if task is not None:
                         yield task
-            except _StreamEndedError:
+            except _StreamEndedError, ServerLostError:
                 return

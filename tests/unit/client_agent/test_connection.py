@@ -1,6 +1,6 @@
 import asyncio
 from collections.abc import AsyncGenerator, Callable, Collection
-from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from contextlib import AbstractAsyncContextManager, aclosing, asynccontextmanager
 from typing import Final, final
 
 import httpx2
@@ -8,6 +8,7 @@ import pytest
 from fastmcp import Client
 from fastmcp.client.transports import ClientTransport
 from fastmcp.exceptions import ToolError
+from fastmcp_events import EventOccurrence, EventSubscription, models
 from logfire.testing import CaptureLogfire
 
 from mcp_harness.client_agent.connection import (
@@ -15,13 +16,33 @@ from mcp_harness.client_agent.connection import (
     ConnectionFailedError,
     EventsConnection,
     McpUnavailableError,
+    ServerLostError,
     open_client,
     open_events_connection,
 )
-from mcp_harness.contract import COMPLETE_TASK, CREATE_TASK, GET_TASK
+from mcp_harness.contract import (
+    COMPLETE_TASK,
+    CREATE_TASK,
+    GET_TASK,
+    TASK_COMPLETED,
+    subscribe,
+    task_completed_from,
+)
 from mcp_harness.mcp_server import create_server
-from tests.conftest import EVENT_TIMEOUT, InMemoryClient, connect
-from tests.support.client_agent import INFO, LOST, REOPENED, WARN, connection_logs
+from tests.conftest import (
+    EVENT_TIMEOUT,
+    InMemoryClient,
+    connect,
+    tolerate_unclosed_push_stream,
+)
+from tests.support.client_agent import (
+    INFO,
+    LOST,
+    REOPENED,
+    WARN,
+    connection_logs,
+    create_and_complete,
+)
 from tests.support.http_server import RestartableMcpServer
 
 TOOL_NAMES: Final = {CREATE_TASK, GET_TASK, COMPLETE_TASK}
@@ -75,14 +96,14 @@ class Connector:
         self._dead: list[InMemoryClient] = []
         self._failing = failing
         self._monkeypatch = monkeypatch
-        self._server = create_server()
+        self.server = create_server()
 
     @asynccontextmanager
     async def __call__(self) -> AsyncGenerator[InMemoryClient]:
         self.calls += 1
         if self.calls in self._failing:
             raise self._error
-        async with connect(self._server) as client:
+        async with connect(self.server) as client:
             self.clients.append(client)
             yield client
             if client in self._dead:
@@ -532,3 +553,254 @@ class TestCall:
         assert connector.calls == 1 + 3
         assert sleeps == [1.0, 1.0]
         assert connection_logs(capfire) == [(LOST, WARN, None), (REOPENED, INFO, 3)]
+
+
+@final
+class EndingStream:
+    """A stream without occurrences that ends as scripted."""
+
+    def __init__(
+        self,
+        cursor: str | None,
+        *,
+        on_end: Callable[[], None] = lambda: None,
+        error: Exception | None = None,
+    ) -> None:
+        self.cursor = cursor
+        self._on_end = on_end
+        self._error = error
+        self._occurrences: list[EventOccurrence] = []
+
+    async def __aiter__(self) -> AsyncGenerator[EventOccurrence]:
+        self._on_end()
+        if self._error is not None:
+            raise self._error
+        for occurrence in self._occurrences:
+            yield occurrence
+
+
+@final
+class DyingStream:
+    """A real subscription that loses its server after its first occurrence."""
+
+    def __init__(self, connector: Connector, subscription: EventSubscription) -> None:
+        self._connector = connector
+        self._subscription = subscription
+
+    @property
+    def cursor(self) -> str | None:
+        return self._subscription.cursor
+
+    async def __aiter__(self) -> AsyncGenerator[EventOccurrence]:
+        async for occurrence in aiter(self._subscription):
+            yield occurrence
+            self._connector.kill()
+            msg = "All connection attempts failed"
+            raise httpx2.ConnectError(msg)
+
+
+async def completed_ids(
+    occurrences: AsyncGenerator[EventOccurrence],
+) -> AsyncGenerator[str]:
+    async with aclosing(occurrences):
+        async for occurrence in occurrences:
+            yield task_completed_from(occurrence).task_id
+
+
+async def first(task_ids: AsyncGenerator[str]) -> str:
+    async with aclosing(task_ids):
+        async for task_id in task_ids:
+            return task_id
+    pytest.fail("the subscription ended")
+
+
+async def through(task_ids: AsyncGenerator[str], task_id: str) -> list[str]:
+    received: list[str] = []
+    async with aclosing(task_ids):
+        async for received_id in task_ids:
+            received.append(received_id)
+            if received_id == task_id:
+                return received
+    pytest.fail("the subscription ended")
+
+
+async def open_completed(client: InMemoryClient) -> EventSubscription:
+    return subscribe(client, TASK_COMPLETED)
+
+
+async def open_from_now(client: InMemoryClient) -> EventSubscription:
+    request = models.PollEventsRequest(
+        params=models.PollEventsParams(name=TASK_COMPLETED)
+    )
+    position = await client.session.send_request(request, models.PollEventsResult)
+    return subscribe(client, TASK_COMPLETED, cursor=position.cursor)
+
+
+class TestSubscribe:
+    @pytest.mark.asyncio
+    async def test_yields_the_occurrences_of_the_subscription(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        connector = Connector(monkeypatch)
+        async with (
+            open_events_connection(connector, attempts=1) as events,
+            connect(connector.server) as worker,
+        ):
+            occurrences = completed_ids(await events.subscribe(open_from_now))
+            created = await create_and_complete(worker, "Text.")
+            with tolerate_unclosed_push_stream():
+                async with asyncio.timeout(EVENT_TIMEOUT):
+                    received = await first(occurrences)
+        assert received == created.task_id
+
+    @pytest.mark.asyncio
+    async def test_raises_a_failure_of_its_stream_while_the_client_is_connected(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        connector = Connector(monkeypatch)
+        failure = ValueError("malformed")
+
+        async def open_failing(_client: InMemoryClient) -> EndingStream:
+            return EndingStream("c1", error=failure)
+
+        async with open_events_connection(connector, attempts=1) as events:
+            occurrences = completed_ids(await events.subscribe(open_failing))
+            with pytest.raises(ValueError, match="malformed") as raised:
+                _ = await anext(occurrences)
+        assert raised.value is failure
+
+    @pytest.mark.asyncio
+    async def test_ends_when_its_stream_ends_with_a_connected_client(
+        self, monkeypatch: pytest.MonkeyPatch, capfire: CaptureLogfire
+    ) -> None:
+        connector = Connector(monkeypatch)
+
+        async def open_ending(_client: InMemoryClient) -> EndingStream:
+            return EndingStream("c1")
+
+        async with open_events_connection(connector, attempts=1) as events:
+            occurrences = completed_ids(await events.subscribe(open_ending))
+            remaining = [task_id async for task_id in occurrences]
+        assert remaining == []
+        assert connection_logs(capfire) == []
+
+    @pytest.mark.asyncio
+    async def test_raises_server_lost_when_its_stream_fails_with_a_lost_client(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        connector = Connector(monkeypatch)
+        failure = httpx2.ConnectError("All connection attempts failed")
+
+        async def open_failing(_client: InMemoryClient) -> EndingStream:
+            return EndingStream("c1", on_end=connector.kill, error=failure)
+
+        async with open_events_connection(connector, attempts=1) as events:
+            occurrences = completed_ids(await events.subscribe(open_failing))
+            with pytest.raises(ServerLostError) as raised:
+                _ = await anext(occurrences)
+        assert raised.value.cursor == "c1"
+        assert raised.value.__cause__ is failure
+
+    @pytest.mark.asyncio
+    async def test_raises_server_lost_when_its_stream_ends_with_a_lost_client(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        connector = Connector(monkeypatch)
+
+        async def open_ending(_client: InMemoryClient) -> EndingStream:
+            return EndingStream("c1", on_end=connector.kill)
+
+        async with open_events_connection(connector, attempts=1) as events:
+            occurrences = completed_ids(await events.subscribe(open_ending))
+            with pytest.raises(ServerLostError) as raised:
+                _ = await first(occurrences)
+        assert raised.value.cursor == "c1"
+        assert raised.value.__cause__ is None
+
+    @pytest.mark.asyncio
+    async def test_raises_server_lost_when_the_server_goes_away(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        connector = Connector(monkeypatch)
+        async with open_events_connection(connector, attempts=1) as events:
+            occurrences = completed_ids(await events.subscribe(open_completed))
+            with tolerate_unclosed_push_stream():
+                waiting = asyncio.create_task(anext(occurrences))
+                await asyncio.sleep(0)
+                await events.aclose()
+                async with asyncio.timeout(EVENT_TIMEOUT):
+                    with pytest.raises(ServerLostError):
+                        _ = await waiting
+
+    @pytest.mark.asyncio
+    async def test_opens_on_a_replaced_client(
+        self, monkeypatch: pytest.MonkeyPatch, capfire: CaptureLogfire
+    ) -> None:
+        connector = Connector(monkeypatch, failing={2})
+        sleeps: list[float] = []
+
+        async def sleep(seconds: float) -> None:
+            sleeps.append(seconds)
+
+        opened: list[InMemoryClient] = []
+
+        async def open_recorded(client: InMemoryClient) -> EventSubscription:
+            opened.append(client)
+            return subscribe(client, TASK_COMPLETED)
+
+        async with open_events_connection(connector, attempts=3, sleep=sleep) as events:
+            connector.kill()
+            subscribed = completed_ids(await events.subscribe(open_recorded))
+            async with aclosing(subscribed):
+                pass
+        assert opened == [connector.clients[-1]]
+        assert len(connector.clients) == 2
+        assert sleeps == [1.0]
+        assert connection_logs(capfire) == [(LOST, WARN, None), (REOPENED, INFO, 2)]
+
+    @pytest.mark.asyncio
+    async def test_gives_up_after_one_bounded_round(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        connector = Connector(monkeypatch, failing=range(2, 100))
+        sleeps: list[float] = []
+
+        async def sleep(seconds: float) -> None:
+            sleeps.append(seconds)
+
+        async with open_events_connection(connector, attempts=3, sleep=sleep) as events:
+            connector.kill()
+            with pytest.raises(McpUnavailableError):
+                _ = completed_ids(await events.subscribe(open_completed))
+        assert connector.calls == 1 + 3
+        assert sleeps == [1.0, 1.0]
+
+    @pytest.mark.asyncio
+    async def test_a_new_subscription_at_the_signalled_cursor_continues(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        connector = Connector(monkeypatch)
+
+        async def open_dying(client: InMemoryClient) -> DyingStream:
+            return DyingStream(connector, await open_from_now(client))
+
+        async with (
+            open_events_connection(connector, attempts=1) as events,
+            connect(connector.server) as worker,
+        ):
+            occurrences = completed_ids(await events.subscribe(open_dying))
+            _ = await create_and_complete(worker, "First.")
+            with tolerate_unclosed_push_stream():
+                async with asyncio.timeout(EVENT_TIMEOUT):
+                    _ = await anext(occurrences)
+                    with pytest.raises(ServerLostError) as raised:
+                        _ = await anext(occurrences)
+                second = await create_and_complete(worker, "Second.")
+
+                async def open_at_cursor(client: InMemoryClient) -> EventSubscription:
+                    return subscribe(client, TASK_COMPLETED, cursor=raised.value.cursor)
+
+                resumed = completed_ids(await events.subscribe(open_at_cursor))
+                async with asyncio.timeout(EVENT_TIMEOUT):
+                    received = await through(resumed, second.task_id)
+        assert received[-1] == second.task_id
