@@ -26,8 +26,8 @@ The run id is `<UTC yyyymmddThhmmssZ>-<short sha>`; the full sha and the branch
 ride on every record. It runs the integration tier by default; each test is one
 trace rooted at the test span, and every span and log it causes is nested under
 it. A failed flush fails the target. It needs the ignored `.logfire/`
-credentials (`docs/logfire.md`); the unit tier can be sent with
-`TELEMETRY_TESTS=tests`.
+credentials (`docs/logfire.md`). Only the integration tier is supported; a
+run of the whole suite did not finish in five minutes and is not investigated.
 
 Done when you hold the run id and a UTC window padded a minute either side.
 
