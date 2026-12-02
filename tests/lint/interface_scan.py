@@ -1,6 +1,6 @@
 """Find interface names of `src/mcp_harness` that have no `Test<Name>` class,
-test classes that match no interface name, and unit test files that mirror no
-source module.
+test classes that match no interface name, source modules with no test module,
+and unit test files that mirror no source module.
 
 Rule: every interface name has a `Test<Name>` class in the test module that
 mirrors its defining module (`src/mcp_harness/pkg/mod.py` ->
@@ -9,9 +9,10 @@ mirrors its defining module (`src/mcp_harness/pkg/mod.py` ->
 segment (`Listener.start` -> `TestStart`).
 
 Interface names are the exported functions, and the public methods of the
-exported classes, of a package that declares `__all__`; for a package without
-`__all__` and for each top-level module, every public function and every
-public method of every public class. `Protocol` classes contribute nothing. A
+exported classes, of a package that declares `__all__`; for a module of that
+package that `__all__` exports nothing from, for a package without `__all__`
+and for each top-level module, every public function and every public method
+of every public class. `Protocol` classes contribute nothing. A
 class contributes only methods written in its own body, so a pydantic model, a
 dataclass, a `TypedDict`, a `NamedTuple` or an `Enum` with only fields or
 members contributes nothing, and one with a public method contributes that
@@ -26,6 +27,9 @@ The other direction: a `Test*` class of a mirror test module whose name is not
 the expected class of an interface name of the mirrored source module is a
 stray. A source module with no interface name is not checked for strays.
 
+Every public source module has its mirror test module, whether or not it has
+an interface name.
+
 The unit tree is an exact mirror of the package: every `.py` file in it is a
 mirror test module, or a `conftest.py` or `__init__.py` in a directory that
 mirrors a source package. Any other file is an orphan: a `test_*.py` file that
@@ -35,7 +39,8 @@ source package. A test function at module level of a unit test module is
 loose.
 
 Enforced on the real repo by `test_real_repo_has_no_gaps`,
-`test_real_repo_has_no_strays`, `test_real_repo_has_no_orphans` and
+`test_real_repo_has_no_strays`, `test_real_repo_has_no_orphans`,
+`test_real_repo_has_a_test_module_for_every_source_module` and
 `test_real_repo_has_no_loose_tests` in `tests/lint/test_interface_scan.py`
 (`uv run pytest tests/lint --no-cov`).
 """
@@ -163,6 +168,17 @@ class InterfaceScan:
             if node.name.startswith("Test") and node.name not in expected
         ]
 
+    def missing_mirrors(self) -> list[Finding]:
+        findings: list[Finding] = []
+        for module_path in python_sources(self._repo_root / PACKAGE):
+            relative = module_path.relative_to(self._repo_root)
+            test_module = self.mirror(relative)
+            if test_module is not None and not (self._repo_root / test_module).exists():
+                findings.append(
+                    Finding(relative, 1, f"has no test module {test_module.as_posix()}")
+                )
+        return findings
+
     def orphans(self) -> list[Finding]:
         package = self._repo_root / PACKAGE
         unit = self._repo_root / UNIT_TESTS
@@ -237,11 +253,20 @@ class InterfaceScan:
                 if not module_path.name.startswith("_")
                 for name in self._module_public_names(module_path)
             ]
+        exporting = {module_path for module_path, _ in exported}
         return [
-            name
-            for module_path, symbol in exported
-            for name in self._module_public_names(module_path)
-            if name.qualname.split(".")[0] == symbol
+            *(
+                name
+                for module_path, symbol in exported
+                for name in self._module_public_names(module_path)
+                if name.qualname.split(".")[0] == symbol
+            ),
+            *(
+                name
+                for module_path in python_sources(package_dir)
+                if not module_path.name.startswith("_") and module_path not in exporting
+                for name in self._module_public_names(module_path)
+            ),
         ]
 
     def _exported_modules(self, init_path: Path) -> list[tuple[Path, str]] | None:
