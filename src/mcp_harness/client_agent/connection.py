@@ -16,10 +16,15 @@ from fastmcp import Client
 from fastmcp.client.transports import ClientTransport, StreamableHttpTransport
 from fastmcp.exceptions import ToolError
 from fastmcp_events import EventsClientExtension
-
-from mcp_harness.client_agent.mcp_errors import PROTOCOL_ERROR
+from mcp import MCPError
 
 RETRY_INTERVAL_SECONDS: Final = 1.0
+
+PROTOCOL_ERROR: Final[type[Exception]] = MCPError
+"""What a request raises for an error response, a timeout or a closed connection.
+
+The MCP SDK's protocol error, as a type the strict modules can name.
+"""
 
 type HttpClient = Client[StreamableHttpTransport]
 type Sleep = Callable[[float], Awaitable[None]]

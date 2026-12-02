@@ -11,13 +11,13 @@ from fastmcp.exceptions import ToolError
 from logfire.testing import CaptureLogfire
 
 from mcp_harness.client_agent.connection import (
+    PROTOCOL_ERROR,
     ConnectionFailedError,
     EventsConnection,
     McpUnavailableError,
     open_client,
     open_events_connection,
 )
-from mcp_harness.client_agent.mcp_errors import PROTOCOL_ERROR
 from mcp_harness.contract import COMPLETE_TASK, CREATE_TASK, GET_TASK
 from mcp_harness.mcp_server import create_server
 from tests.conftest import EVENT_TIMEOUT, InMemoryClient, connect
