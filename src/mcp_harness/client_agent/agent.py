@@ -53,13 +53,6 @@ async def _record_created_task(  # noqa: RUF029
     return result
 
 
-def _mcp(server: MCPToolsetClient) -> MCP[CreatedTasks]:
-    """The MCP capability: a URL string is `url=`, any other client is `local=`."""
-    if isinstance(server, str):
-        return MCP(url=server, allowed_tools=[CREATE_TASK], include_instructions=False)
-    return MCP(local=server, allowed_tools=[CREATE_TASK], include_instructions=False)
-
-
 def create_agent(
     server: MCPToolsetClient, model: Model[object] | str
 ) -> Agent[CreatedTasks, str]:
@@ -67,7 +60,15 @@ def create_agent(
     return Agent(
         model,
         deps_type=CreatedTasks,
-        capabilities=[_mcp(server), _hooks],
+        capabilities=[
+            MCP(
+                url=server if isinstance(server, str) else None,
+                local=None if isinstance(server, str) else server,
+                allowed_tools=[CREATE_TASK],
+                include_instructions=False,
+            ),
+            _hooks,
+        ],
         instructions=INSTRUCTIONS,
     )
 
