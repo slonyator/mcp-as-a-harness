@@ -17,7 +17,7 @@ from pydantic import TypeAdapter
 
 from mcp_harness.client_agent.api import CompletionWiring, create_app
 from mcp_harness.client_agent.broadcast import Completions
-from mcp_harness.client_agent.server import Server
+from mcp_harness.client_agent.serving import Server
 from mcp_harness.mcp_server import create_server
 from tests.conftest import EVENT_TIMEOUT, connect, tolerate_unclosed_push_stream
 from tests.support.client_agent import (

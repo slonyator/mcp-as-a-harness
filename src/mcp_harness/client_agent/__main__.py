@@ -10,7 +10,7 @@ from fastmcp.client.transports import StreamableHttpTransport
 
 from mcp_harness import telemetry
 from mcp_harness.client_agent import api, connection
-from mcp_harness.client_agent.server import Server
+from mcp_harness.client_agent.serving import Server
 
 DEFAULT_MCP_URL: Final = "http://127.0.0.1:8000/mcp"
 DEFAULT_CONNECT_ATTEMPTS: Final = 20
