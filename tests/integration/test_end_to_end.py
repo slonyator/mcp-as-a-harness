@@ -108,7 +108,7 @@ async def test_posted_text_is_processed_and_streamed(capfire: CaptureLogfire) ->
         async with (
             event_agent(server, model),
             serving(app) as served,
-            served.events() as stream,
+            served.events(graceful=True) as stream,
         ):
             posted = await served.post_task({"text": TEXT})
             event = await stream.next_event()
@@ -135,7 +135,7 @@ async def test_timer_task_is_processed_and_streamed_without_input(
         async with (
             event_agent(server, model),
             serving(app) as served,
-            served.events() as stream,
+            served.events(graceful=True) as stream,
         ):
             event = await stream.next_event()
     task_id = created_task_id(capfire, "timer")

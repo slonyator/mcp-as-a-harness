@@ -23,11 +23,19 @@ from fastapi import FastAPI
 from opentelemetry.propagate import inject
 from pydantic import BaseModel, TypeAdapter
 
+from mcp_harness.client_agent.streams import OpenStreams
 from tests.conftest import EVENT_TIMEOUT, tolerate_unclosed_push_stream
 
 BASE_URL: Final = "http://client-agent"
 type AsgiValue = (
-    str | bytes | int | bool | Sequence[AsgiValue] | Mapping[str, AsgiValue] | None
+    str
+    | bytes
+    | int
+    | bool
+    | Sequence[AsgiValue]
+    | Mapping[str, AsgiValue]
+    | OpenStreams
+    | None
 )
 type Scope = MutableMapping[str, AsgiValue]
 type Message = MutableMapping[str, AsgiValue]
@@ -114,6 +122,7 @@ class Served:
 
     http: httpx2.AsyncClient
     app: ASGIApp
+    state: dict[str, AsgiValue]
 
     async def post_task(self, payload: dict[str, str]) -> httpx2.Response:
         """Send `payload` as the JSON body of POST /tasks."""
@@ -124,8 +133,14 @@ class Served:
         )
 
     @asynccontextmanager
-    async def events(self) -> AsyncGenerator[EventStream]:
-        """Connect to GET /events and disconnect on exit."""
+    async def events(self, *, graceful: bool = False) -> AsyncGenerator[EventStream]:
+        """Connect to GET /events and disconnect on exit.
+
+        With `graceful`, the server ends the stream as its shutdown does, so
+        the request finishes without a client disconnect, which FastAPI
+        records as an error. It closes every open stream and any opened later,
+        so it is for the last stream of a test.
+        """
         sent: asyncio.Queue[Message] = asyncio.Queue()
         requests: list[Message] = [{"type": "http.request", "body": b""}]
         disconnected = asyncio.Event()
@@ -144,6 +159,11 @@ class Served:
                 start = START.validate_python(await sent.get())
             yield EventStream(start.status, dict(start.headers), sent, response)
         finally:
+            streams = self.state.get("streams")
+            if graceful and isinstance(streams, OpenStreams):
+                streams.close()
+                async with asyncio.timeout(EVENT_TIMEOUT):
+                    await response
             disconnected.set()
             async with asyncio.timeout(EVENT_TIMEOUT):
                 await response
@@ -195,4 +215,4 @@ async def serving(app: FastAPI) -> AsyncGenerator[Served]:
                 base_url=BASE_URL,
                 event_hooks={"request": [propagate_context]},
             ) as http:
-                yield Served(http, with_state)
+                yield Served(http, with_state, state)

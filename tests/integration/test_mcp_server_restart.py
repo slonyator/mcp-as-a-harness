@@ -19,7 +19,7 @@ from fastmcp import Client
 from fastmcp.client.transports import ClientTransport
 from logfire.testing import CaptureLogfire
 from opentelemetry.sdk.trace import ReadableSpan
-from opentelemetry.trace import SpanKind, StatusCode
+from opentelemetry.trace import StatusCode
 
 from mcp_harness.client_agent.api import create_app
 from mcp_harness.client_agent.connection import open_client
@@ -107,7 +107,7 @@ async def test_every_completion_after_an_outage_is_logged_once(
             async with open_client(mcp.url) as worker:
                 first = await create_and_complete(worker, "Right after.")
                 await wait_for_logs(capfire, "task result {task_id}", 1)
-                async with served.events() as stream:
+                async with served.events(graceful=True) as stream:
                     second = await create_and_complete(worker, "Later.")
                     event = await stream.next_event()
     assert event["id"] == second.task_id
@@ -148,7 +148,7 @@ async def test_requests_during_outage_get_503_then_recover(
             read = await get(served, "/tasks/abc")
             followed = await get(served, "/events")
             await mcp.start()
-            async with served.events() as stream:
+            async with served.events(graceful=True) as stream:
                 recovered = stream.status
     assert_unavailable(read)
     assert_unavailable(followed)
@@ -195,7 +195,7 @@ async def test_an_event_stream_ends_when_reading_a_task_finds_the_server_gone(
         async with (
             RestartableMcpServer() as mcp,
             serving(app_for(mcp)) as served,
-            served.events() as stream,
+            served.events(graceful=True) as stream,
             open_client(mcp.url) as worker,
         ):
             task = await create_and_complete(worker, "Then the server stops.")
@@ -237,14 +237,11 @@ def error_records(capfire: CaptureLogfire) -> list[str]:
     """The finished spans and logs the client agent and its MCP client record
     as errors or with an exception.
 
-    Spans of the in-process server and the caller's request are left out: the
-    test ends the second request by disconnecting, which FastAPI records.
     """
     return [
         span.name
         for span in capfire.exporter.exported_spans
         if (span.attributes or {}).get("logfire.span_type") != "pending_span"
-        and span.kind is not SpanKind.SERVER
         and is_error(span)
     ]
 
@@ -259,7 +256,7 @@ async def test_a_server_restart_leaves_no_error_level_record(
                 assert await stream.rest() == ""
             await wait_for_logs(capfire, LOST, 1)
             await mcp.start()
-            async with served.events() as stream:
+            async with served.events(graceful=True) as stream:
                 async with open_client(mcp.url) as worker:
                     task = await create_and_complete(worker, "After the restart.")
                 event = await stream.next_event()
