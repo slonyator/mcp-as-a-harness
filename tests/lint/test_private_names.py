@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.lint.interface_scan import REPO_ROOT
 from tests.lint.private_names import reaches, scan
 
 
@@ -70,3 +71,7 @@ class TestScan:
             "tests/e2e/b.py:1 reaches private name _x",
             "tests/unit/test_a.py:1 reaches private name _x",
         ]
+
+
+def test_real_repo_reaches_no_private_name() -> None:
+    assert [reach.render() for reach in scan(REPO_ROOT)] == []

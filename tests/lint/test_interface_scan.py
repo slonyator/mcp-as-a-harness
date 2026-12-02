@@ -5,7 +5,8 @@ from typing import final
 
 import pytest
 
-from tests.lint.interface_scan import InterfaceScan, Name
+from tests.lint.interface_scan import PACKAGE as PACKAGE_PATH
+from tests.lint.interface_scan import REPO_ROOT, InterfaceScan, Name
 
 PACKAGE = "src/mcp_harness"
 
@@ -483,3 +484,33 @@ class TestLooseTests:
         repo.write("tests/unit/builders.py", "def test_builder() -> None: ...\n")
 
         assert InterfaceScan(repo.root).loose_tests() == []
+
+
+def test_real_repo_has_interface_names() -> None:
+    names = InterfaceScan(REPO_ROOT).interface(REPO_ROOT / PACKAGE_PATH)
+
+    assert len(names) > 0
+
+
+def test_real_repo_has_no_gaps() -> None:
+    gaps = InterfaceScan(REPO_ROOT).gaps()
+
+    assert [gap.render() for gap in gaps] == []
+
+
+def test_real_repo_has_no_strays() -> None:
+    strays = InterfaceScan(REPO_ROOT).strays()
+
+    assert [stray.render() for stray in strays] == []
+
+
+def test_real_repo_has_no_orphans() -> None:
+    orphans = InterfaceScan(REPO_ROOT).orphans()
+
+    assert [orphan.render() for orphan in orphans] == []
+
+
+def test_real_repo_has_no_loose_tests() -> None:
+    loose = InterfaceScan(REPO_ROOT).loose_tests()
+
+    assert [finding.render() for finding in loose] == []
