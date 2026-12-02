@@ -5,17 +5,18 @@ from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import (
     AbstractAsyncContextManager,
     AsyncExitStack,
+    aclosing,
     asynccontextmanager,
     suppress,
 )
-from typing import Final, final
+from typing import Final, Protocol, final
 
 import httpx2
 import logfire
 from fastmcp import Client
 from fastmcp.client.transports import ClientTransport, StreamableHttpTransport
 from fastmcp.exceptions import ToolError
-from fastmcp_events import EventsClientExtension
+from fastmcp_events import EventOccurrence, EventsClientExtension
 from mcp import MCPError
 
 RETRY_INTERVAL_SECONDS: Final = 1.0
@@ -46,6 +47,33 @@ class ConnectionFailedError(Exception):
 
 class McpUnavailableError(Exception):
     """The MCP server stayed unreachable for every reconnect attempt."""
+
+
+class EventStream(Protocol):
+    """What `EventsConnection.subscribe` reads: occurrences and a resume cursor."""
+
+    @property
+    def cursor(self) -> str | None:
+        """Where a new stream continues: at or before the last occurrence."""
+        ...
+
+    def __aiter__(self) -> AsyncGenerator[EventOccurrence]:
+        """Iterate the occurrences as they arrive."""
+        ...
+
+
+@final
+class ServerLostError(Exception):
+    """A subscription ended because its MCP server was lost.
+
+    `cursor` is where a new subscription continues: at or before the last
+    occurrence the lost one yielded.
+    """
+
+    def __init__(self, cursor: str | None) -> None:
+        """Carry the `cursor` a new subscription resumes from."""
+        super().__init__(cursor)
+        self.cursor: str | None = cursor
 
 
 async def _settle[ResultT](task: asyncio.Task[ResultT]) -> None:
@@ -145,6 +173,51 @@ class EventsConnection[TransportT: ClientTransport]:
             if client.is_connected():
                 raise
         return await self._rerun(operation)
+
+    async def subscribe(
+        self,
+        open_subscription: Callable[[Client[TransportT]], Awaitable[EventStream]],
+    ) -> AsyncGenerator[EventOccurrence]:
+        """Open a subscription on a connected client and return its occurrences.
+
+        Opening runs through `call`, so a dead client is replaced first and the
+        open is bounded as any call. Iterating ends when the subscription ends
+        while its client is connected, and a failure of a connected client
+        propagates.
+
+        Raises:
+            McpUnavailableError: No client could connect, or the new one died too.
+            ServerLostError: Raised by the returned iteration when the client was
+                lost, whether the subscription ended or failed.
+        """
+        clients: list[Client[TransportT]] = []
+
+        async def opening(client: Client[TransportT]) -> EventStream:
+            clients.append(client)
+            return await open_subscription(client)
+
+        subscription = await self.call(opening)
+        return self._occurrences(clients[-1], subscription)
+
+    @staticmethod
+    async def _occurrences(
+        client: Client[TransportT], subscription: EventStream
+    ) -> AsyncGenerator[EventOccurrence]:
+        """Yield the occurrences; end with `ServerLostError` if the client is lost.
+
+        A lost server usually just ends the subscription. It can also fail a
+        second subscription that reconnects on the closed session.
+        """
+        try:
+            async with aclosing(aiter(subscription)) as occurrences:
+                async for occurrence in occurrences:
+                    yield occurrence
+        except Exception as error:
+            if client.is_connected():
+                raise
+            raise ServerLostError(subscription.cursor) from error
+        if not client.is_connected():
+            raise ServerLostError(subscription.cursor)
 
     async def aclose(self) -> None:
         """Stop reconnecting and close the client, even one whose server is gone."""
