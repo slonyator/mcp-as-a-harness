@@ -23,7 +23,7 @@ from mcp_harness.contract import (
     TaskResult,
     create_task_arguments,
 )
-from mcp_harness.server_agent.processing import TaskAgent
+from mcp_harness.server_agent.consumer import TaskAgent
 from tests.conftest import EVENT_TIMEOUT, InMemoryClient, listen
 
 

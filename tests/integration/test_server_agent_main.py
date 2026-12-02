@@ -9,7 +9,7 @@ from fastmcp.client.transports import FastMCPTransport
 
 from mcp_harness.mcp_server import create_server
 from mcp_harness.server_agent import __main__ as entry
-from mcp_harness.server_agent.processing import TaskAgent, build_agent
+from mcp_harness.server_agent.consumer import TaskAgent, build_agent
 from mcp_harness.server_agent.startup import ConnectionFailedError
 from tests.conftest import InMemoryClient
 

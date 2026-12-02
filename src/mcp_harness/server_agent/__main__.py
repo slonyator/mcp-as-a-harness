@@ -12,8 +12,7 @@ from fastmcp_events import EventsClientExtension
 from pydantic_ai.exceptions import UserError
 
 from mcp_harness import telemetry
-from mcp_harness.server_agent.consumer import consume
-from mcp_harness.server_agent.processing import TaskAgent, build_agent
+from mcp_harness.server_agent.consumer import TaskAgent, build_agent, consume
 from mcp_harness.server_agent.settings import SettingsError, load_settings
 from mcp_harness.server_agent.startup import ConnectionFailedError, run_connected
 
