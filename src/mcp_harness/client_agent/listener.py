@@ -121,10 +121,10 @@ class CompletionResults:
     async def unless_stopped[T](self, awaitable: Awaitable[T]) -> T:
         """Return the awaited value, unless the listener stops first.
 
+        The scope covers one wait, so the same task enters and leaves it.
+
         Raises:
             ListenerStoppedError: The listener stopped; the wait is cancelled.
-
-        The scope covers one wait, so the same task enters and leaves it.
         """
         with anyio.CancelScope() as scope:
             if self._stopped:
@@ -147,11 +147,11 @@ class CompletionResults:
     async def get(self, task_id: str) -> Task | None:
         """Wait until the listener has fetched `task_id` and return the task.
 
-        Raises:
-            ListenerStoppedError: The listener stopped while this waited.
-
         The result is shielded: a stream that disconnects here must not cancel
         the others' result.
+
+        Raises:
+            ListenerStoppedError: The listener stopped while this waited.
         """
         return await self.unless_stopped(asyncio.shield(self._result(task_id)))
 
