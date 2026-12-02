@@ -39,7 +39,7 @@ from tests.client_agent.support import (
     wait_for_logs,
 )
 from tests.conftest import EVENT_TIMEOUT, tolerate_unclosed_push_stream
-from tests.server_agent.helpers import logs
+from tests.spans import logs
 
 pytestmark = [
     pytest.mark.asyncio,

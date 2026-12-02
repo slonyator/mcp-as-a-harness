@@ -10,7 +10,7 @@ from mcp_harness.mcp_server.timer import AUTONOMOUS_DELAY_ENV
 type Call = tuple[str, str, str | None, int | None, str | None]
 
 
-def _record(monkeypatch: pytest.MonkeyPatch) -> list[Call]:
+def record(monkeypatch: pytest.MonkeyPatch) -> list[Call]:
     recorded: list[Call] = []
 
     def configure(service_name: str) -> None:
@@ -29,7 +29,7 @@ def test_main_configures_telemetry_before_serving(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.delenv("MCP_HARNESS_HOST", raising=False)
-    calls = _record(monkeypatch)
+    calls = record(monkeypatch)
     entry.main()
     assert calls == [
         ("configure", "mcp-server", None, None, None),
@@ -39,14 +39,14 @@ def test_main_configures_telemetry_before_serving(
 
 def test_main_reads_host(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("MCP_HARNESS_HOST", "10.0.0.5")
-    calls = _record(monkeypatch)
+    calls = record(monkeypatch)
     entry.main()
     assert calls[-1] == ("run", "http", "10.0.0.5", 8000, "/mcp")
 
 
 def test_module_runs_main_as_script(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("MCP_HARNESS_HOST", raising=False)
-    calls = _record(monkeypatch)
+    calls = record(monkeypatch)
     source = importlib.util.find_spec("mcp_harness.mcp_server.__main__")
     assert source is not None
     assert source.origin is not None
@@ -57,7 +57,7 @@ def test_module_runs_main_as_script(monkeypatch: pytest.MonkeyPatch) -> None:
     assert [call[0] for call in calls] == ["configure", "run"]
 
 
-def _record_delay(monkeypatch: pytest.MonkeyPatch) -> list[float | None]:
+def record_delay(monkeypatch: pytest.MonkeyPatch) -> list[float | None]:
     delays: list[float | None] = []
 
     def create_server(
@@ -77,8 +77,8 @@ def _record_delay(monkeypatch: pytest.MonkeyPatch) -> list[float | None]:
 def test_main_passes_autonomous_delay(
     monkeypatch: pytest.MonkeyPatch, raw: str | None, expected: float
 ) -> None:
-    calls = _record(monkeypatch)
-    delays = _record_delay(monkeypatch)
+    calls = record(monkeypatch)
+    delays = record_delay(monkeypatch)
     if raw is not None:
         monkeypatch.setenv(AUTONOMOUS_DELAY_ENV, raw)
     entry.main()
@@ -90,7 +90,7 @@ def test_main_passes_autonomous_delay(
 def test_main_rejects_invalid_delay_before_serving(
     monkeypatch: pytest.MonkeyPatch, raw: str
 ) -> None:
-    calls = _record(monkeypatch)
+    calls = record(monkeypatch)
     monkeypatch.setenv(AUTONOMOUS_DELAY_ENV, raw)
     with pytest.raises(SystemExit) as raised:
         entry.main()

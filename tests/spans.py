@@ -25,3 +25,14 @@ def exception_types(span: ReadableSpan) -> list[object]:
         for event in span.events
         if event.name == "exception" and event.attributes is not None
     ]
+
+
+def logs(capfire: CaptureLogfire, template: str) -> list[ReadableSpan]:
+    """Finished spans and logs with the given template, without pending spans."""
+    return [
+        span
+        for span in capfire.exporter.exported_spans
+        if span.attributes is not None
+        and span.attributes.get("logfire.msg_template") == template
+        and span.attributes.get("logfire.span_type") != "pending_span"
+    ]

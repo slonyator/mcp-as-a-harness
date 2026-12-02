@@ -34,7 +34,7 @@ from mcp_harness.contract import (
     task_from_result,
 )
 from tests.conftest import EVENT_TIMEOUT
-from tests.server_agent.helpers import logs
+from tests.spans import logs
 
 REPLY = "created"
 LOST: Final = "MCP events connection lost"

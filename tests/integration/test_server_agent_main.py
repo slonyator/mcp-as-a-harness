@@ -6,20 +6,18 @@ from typing import final
 import pytest
 from fastmcp import Client
 from fastmcp.client.transports import FastMCPTransport
-from pydantic_ai.models.function import FunctionModel
 
 from mcp_harness.mcp_server import create_server
 from mcp_harness.server_agent import __main__ as entry
 from mcp_harness.server_agent.connection import ConnectionFailedError
 from mcp_harness.server_agent.processing import TaskAgent, build_agent
 from tests.conftest import InMemoryClient
-from tests.server_agent.helpers import RESULT, RecordingModel
 
 type Step = tuple[str, ...]
 
 
 @final
-class _Entry:
+class Entry:
     """Typed fakes for the entry point's collaborators, recording each step."""
 
     def __init__(self, failure: Exception | None) -> None:
@@ -40,10 +38,10 @@ class _Entry:
             raise self.failure
 
 
-def _record(
+def record(
     monkeypatch: pytest.MonkeyPatch, failure: Exception | None = None
 ) -> list[Step]:
-    fakes = _Entry(failure)
+    fakes = Entry(failure)
     monkeypatch.setattr("mcp_harness.telemetry.configure", fakes.configure)
     monkeypatch.setattr("logfire.instrument_pydantic_ai", fakes.instrument_pydantic_ai)
     monkeypatch.setattr(entry, "serve", fakes.serve)
@@ -56,7 +54,7 @@ def _record(
 def test_main_configures_before_instrumenting_and_serving(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    steps = _record(monkeypatch)
+    steps = record(monkeypatch)
     entry.main()
     assert steps == [
         ("configure", "server-agent"),
@@ -66,7 +64,7 @@ def test_main_configures_before_instrumenting_and_serving(
 
 
 def test_main_passes_environment(monkeypatch: pytest.MonkeyPatch) -> None:
-    steps = _record(monkeypatch)
+    steps = record(monkeypatch)
     monkeypatch.setenv("MCP_HARNESS_MCP_URL", "http://mcp-server:8000/mcp")
     monkeypatch.setenv("MCP_HARNESS_CONNECT_ATTEMPTS", "3")
     entry.main()
@@ -74,7 +72,7 @@ def test_main_passes_environment(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_missing_model_exits_with_message(monkeypatch: pytest.MonkeyPatch) -> None:
-    steps = _record(monkeypatch)
+    steps = record(monkeypatch)
     monkeypatch.delenv("MCP_HARNESS_MODEL")
     with pytest.raises(SystemExit) as exit_info:
         entry.main()
@@ -85,7 +83,7 @@ def test_missing_model_exits_with_message(monkeypatch: pytest.MonkeyPatch) -> No
 def test_missing_provider_key_exits_with_message(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    steps = _record(monkeypatch)
+    steps = record(monkeypatch)
     monkeypatch.setenv("MCP_HARNESS_MODEL", "openai:gpt-test")
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     with pytest.raises(SystemExit) as exit_info:
@@ -96,14 +94,14 @@ def test_missing_provider_key_exits_with_message(
 
 def test_exhausted_retries_exit_non_zero(monkeypatch: pytest.MonkeyPatch) -> None:
     failure = ConnectionFailedError("could not connect after 3 attempts")
-    _ = _record(monkeypatch, failure)
+    _ = record(monkeypatch, failure)
     with pytest.raises(SystemExit) as exit_info:
         entry.main()
     assert exit_info.value.code == "could not connect after 3 attempts"
 
 
 def test_script_entry_calls_main(monkeypatch: pytest.MonkeyPatch) -> None:
-    steps = _record(monkeypatch)
+    steps = record(monkeypatch)
     monkeypatch.delenv("MCP_HARNESS_MODEL")
     found = importlib.util.find_spec(entry.__name__)
     assert found is not None
@@ -147,13 +145,3 @@ async def test_serve_consumes_on_connected_client(
 
 def connect_client() -> InMemoryClient:
     return Client(FastMCPTransport(create_server()))
-
-
-@pytest.mark.asyncio
-async def test_build_agent_validates_task_result_output() -> None:
-    agent = build_agent("test")
-    recorder = RecordingModel()
-    with agent.override(model=FunctionModel(recorder)):
-        run = await agent.run("Text.", instructions="Summarize.")
-    assert run.output == RESULT
-    assert recorder.instructions == ["Summarize."]

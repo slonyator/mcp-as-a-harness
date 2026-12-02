@@ -9,8 +9,6 @@ from fastmcp import Client, FastMCP
 from fastmcp.client.transports import FastMCPTransport
 from fastmcp.skills import SkillsClientExtension
 from fastmcp_events import EventOccurrence, EventsClientExtension
-from logfire.testing import CaptureLogfire
-from opentelemetry.sdk.trace import ReadableSpan
 from pydantic_ai import Agent
 from pydantic_ai.messages import (
     ModelMessage,
@@ -91,17 +89,6 @@ async def created_occurrences(
     for description in descriptions:
         _ = await client.call_tool(CREATE_TASK, create_task_arguments(description))
     return await asyncio.wait_for(received, EVENT_TIMEOUT)
-
-
-def logs(capfire: CaptureLogfire, template: str) -> list[ReadableSpan]:
-    """Finished spans and logs with the given template, without pending spans."""
-    return [
-        span
-        for span in capfire.exporter.exported_spans
-        if span.attributes is not None
-        and span.attributes.get("logfire.msg_template") == template
-        and span.attributes.get("logfire.span_type") != "pending_span"
-    ]
 
 
 @final
