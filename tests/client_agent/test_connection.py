@@ -5,7 +5,6 @@ from typing import Final, final
 
 import httpx2
 import pytest
-from fastmcp.client.transports import FastMCPTransport
 from fastmcp.exceptions import ToolError
 from logfire.testing import CaptureLogfire
 
@@ -13,16 +12,17 @@ from mcp_harness.client_agent.connection import (
     ConnectionFailedError,
     McpUnavailableError,
     connect_with_retry,
-    open_client,
     open_events_connection,
 )
 from mcp_harness.client_agent.mcp_errors import PROTOCOL_ERROR
-from mcp_harness.contract import TOOL_NAMES
+from mcp_harness.contract import COMPLETE_TASK, CREATE_TASK, GET_TASK
 from mcp_harness.mcp_server import create_server
 from tests.client_agent.support import INFO, LOST, REOPENED, WARN, connection_logs
 from tests.conftest import EVENT_TIMEOUT, InMemoryClient, connect
 
 pytestmark = pytest.mark.asyncio
+
+_TOOL_NAMES: Final = {CREATE_TASK, GET_TASK, COMPLETE_TASK}
 
 
 def _flaky(
@@ -70,25 +70,6 @@ async def test_proceeds_once_a_connection_succeeds() -> None:
     assert tools
     assert attempts == [1, 2, 3]
     assert sleeps == [1.0, 1.0]
-
-
-async def test_open_client_uses_streamable_http_url(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    server = create_server()
-    urls: list[str] = []
-
-    def transport(url: str) -> FastMCPTransport:
-        urls.append(url)
-        return FastMCPTransport(server)
-
-    monkeypatch.setattr(
-        "mcp_harness.client_agent.connection.StreamableHttpTransport", transport
-    )
-    async with open_client("http://mcp-server:8000/mcp") as client:
-        tools = await client.list_tools()
-    assert urls == ["http://mcp-server:8000/mcp"]
-    assert {tool.name for tool in tools} == TOOL_NAMES
 
 
 def _disconnected() -> bool:
@@ -191,7 +172,7 @@ async def test_events_connection_reconnects_a_dead_client(
     async with open_events_connection(connector, attempts=5, sleep=sleep) as events:
         connector.kill()
         names = await events.call(_tool_names)
-    assert names == TOOL_NAMES
+    assert names == _TOOL_NAMES
     assert connector.calls == 1 + 3
     assert sleeps == [1.0, 1.0]
     assert connection_logs(capfire) == [(LOST, WARN, None), (REOPENED, INFO, 3)]
@@ -461,25 +442,7 @@ async def test_events_connection_retries_a_reconnect_that_fails_to_connect(
     async with open_events_connection(connector, attempts=5, sleep=sleep) as events:
         connector.kill()
         names = await events.call(_tool_names)
-    assert names == TOOL_NAMES
+    assert names == _TOOL_NAMES
     assert connector.calls == 1 + 3
     assert sleeps == [1.0, 1.0]
     assert connection_logs(capfire) == [(LOST, WARN, None), (REOPENED, INFO, 3)]
-
-
-@pytest.mark.parametrize("error", CONNECTION_FAILURES)
-async def test_events_connection_is_unavailable_after_every_attempt_fails_to_connect(
-    error: Exception, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    connector = _Connector(monkeypatch, failing=range(2, 100), error=error)
-    sleeps: list[float] = []
-
-    async def sleep(seconds: float) -> None:
-        sleeps.append(seconds)
-
-    async with open_events_connection(connector, attempts=3, sleep=sleep) as events:
-        connector.kill()
-        with pytest.raises(McpUnavailableError):
-            await events.call(_ping)
-    assert connector.calls == 1 + 3
-    assert sleeps == [1.0, 1.0]

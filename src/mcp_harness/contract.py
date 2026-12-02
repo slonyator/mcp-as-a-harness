@@ -21,7 +21,6 @@ TASK_COMPLETED: Final = "task.completed"
 CREATE_TASK: Final = "create_task"
 GET_TASK: Final = "get_task"
 COMPLETE_TASK: Final = "complete_task"
-TOOL_NAMES: Final = frozenset({CREATE_TASK, GET_TASK, COMPLETE_TASK})
 
 SKILL_NAME: Final = "task-processing"
 SKILL_URI: Final = "skill://task-processing/SKILL.md"
