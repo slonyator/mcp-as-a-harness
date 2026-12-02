@@ -61,7 +61,7 @@ def stop_listener(source: InMemoryCompletionSource) -> None:
 def listener_failures(capfire: CaptureLogfire) -> list[tuple[object, list[str]]]:
     return [
         (
-            log.attributes["logfire.level_num"] if log.attributes else None,
+            log.attributes["logfire.level_num"] if log.attributes is not None else None,
             [event.name for event in log.events],
         )
         for log in logs(capfire, LISTENER_LOG)
