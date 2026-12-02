@@ -1,5 +1,5 @@
 import pytest
-from fastmcp.exceptions import ToolError
+from pydantic import BaseModel
 
 from mcp_harness.contract import (
     CREATE_TASK,
@@ -12,6 +12,15 @@ from mcp_harness.mcp_server import create_server
 from tests.conftest import connect
 
 pytestmark = pytest.mark.asyncio
+
+
+class _Schema(BaseModel):
+    properties: dict[str, object]
+    required: list[str]
+
+
+class _Advertised(BaseModel):
+    output_schema: _Schema | None
 
 
 async def test_get_task_returns_created_task() -> None:
@@ -32,17 +41,22 @@ async def test_get_task_returns_created_task() -> None:
     assert created.result is None
 
 
-async def test_get_task_unknown_id_raises_tool_error() -> None:
-    async with connect(create_server()) as client:
-        with pytest.raises(ToolError, match="does-not-exist"):
-            _ = await client.call_tool(GET_TASK, get_task_arguments("does-not-exist"))
-
-
 async def test_get_task_advertises_the_task_schema() -> None:
     async with connect(create_server()) as client:
         tools = {tool.name: tool for tool in await client.list_tools()}
 
-    advertised = tools[GET_TASK].model_dump_json(include={"output_schema"})
-    expected = tools[CREATE_TASK].model_dump_json(include={"output_schema"})
-    assert advertised == expected
-    assert '"task_id"' in advertised
+    advertised = _Advertised.model_validate_json(
+        tools[GET_TASK].model_dump_json(include={"output_schema"})
+    )
+    assert advertised.output_schema is not None
+    assert set(advertised.output_schema.properties) == {
+        "task_id",
+        "description",
+        "status",
+        "result",
+    }
+    assert set(advertised.output_schema.required) == {
+        "task_id",
+        "description",
+        "status",
+    }

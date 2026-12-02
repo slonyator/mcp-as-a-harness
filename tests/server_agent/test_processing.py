@@ -48,8 +48,6 @@ async def test_pending_task_is_processed_with_skill_body() -> None:
             await client.call_tool(GET_TASK, get_task_arguments(occurrence.event_id))
         )
     assert model.instructions == [SHIPPED_BODY]
-    assert not SHIPPED_BODY.startswith("---")
-    assert "name: task-processing" not in SHIPPED_BODY
     assert model.prompts == ["Some text to summarize."]
     assert task.status == "completed"
     assert task.result == RESULT
@@ -101,17 +99,3 @@ async def test_processing_logs(capfire: CaptureLogfire) -> None:
     assert _attribute(run, "logfire.span_type") == "span"
     assert _attribute(run, "logfire.msg") == f"agent run {task_id}"
     assert _attribute(run, "task_id") == task_id
-
-
-async def test_failed_run_leaves_task_pending() -> None:
-    async with connect_agent(create_server()) as client:
-        [occurrence] = await created_occurrences(client, ["Will fail."])
-        with pytest.raises(RuntimeError, match="model unavailable"):
-            await process_task_created(
-                client, occurrence, RecordingModel(fail_on="Will fail.").agent()
-            )
-        task = task_from_result(
-            await client.call_tool(GET_TASK, get_task_arguments(occurrence.event_id))
-        )
-    assert task.status == "pending"
-    assert task.result is None

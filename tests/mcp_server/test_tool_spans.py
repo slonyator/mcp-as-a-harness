@@ -59,10 +59,12 @@ async def test_completing_an_unknown_task_records_an_exception(
 ) -> None:
     result = TaskResult(summary="One sentence.", keywords=["x", "y", "z"])
     async with connect(create_server()) as client:
-        with pytest.raises(ToolError):
+        with pytest.raises(ToolError) as raised:
             _ = await client.call_tool(
                 COMPLETE_TASK, complete_task_arguments("nope", result)
             )
+
+    assert str(raised.value) == "Unknown task_id: nope"
 
     span = server_span(capfire, f"tools/call {COMPLETE_TASK}")
     assert exception_types(span) == ["fastmcp.exceptions.ToolError"]

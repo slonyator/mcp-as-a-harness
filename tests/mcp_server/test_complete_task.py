@@ -65,14 +65,6 @@ async def test_complete_task_emits_once_first_result_wins() -> None:
     assert task_completed_from(occurrences[0]) == TaskCompleted(task_id=first_id)
 
 
-async def test_complete_task_unknown_id_raises_tool_error() -> None:
-    async with connect(create_server()) as client:
-        with pytest.raises(ToolError, match="does-not-exist"):
-            _ = await client.call_tool(
-                COMPLETE_TASK, complete_task_arguments("does-not-exist", RESULT_ONE)
-            )
-
-
 @pytest.mark.parametrize(
     "keywords",
     [["a", "b"], ["a", "b", "c", "d"]],
