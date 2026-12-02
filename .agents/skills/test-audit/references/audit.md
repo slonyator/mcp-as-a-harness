@@ -12,7 +12,7 @@ strongest to weakest:
   whole stack and real model; skipped by `make check`. Never the only owner of
   a contract that `make check` must guard.
 - **Real HTTP** (`tests/client_agent/http_server.py` `RestartableMcpServer`,
-  `test_serving.py`): loopback Streamable HTTP or uvicorn. Owns restart,
+  `test_server.py`): loopback Streamable HTTP or uvicorn. Owns restart,
   outage, reconnect, signal and shutdown contracts. About 1–2.5 s per test.
 - **In-process app** (`tests/client_agent/asgi.py` `serving`): FastAPI app with
   its lifespan, HTTP routes and SSE streams. Owns client-agent API contracts.
