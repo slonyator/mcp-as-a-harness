@@ -446,4 +446,3 @@ async def test_events_connection_retries_a_reconnect_that_fails_to_connect(
     assert connector.calls == 1 + 3
     assert sleeps == [1.0, 1.0]
     assert connection_logs(capfire) == [(LOST, WARN, None), (REOPENED, INFO, 3)]
-

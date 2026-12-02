@@ -548,4 +548,3 @@ async def test_a_replayed_completion_is_fetched_and_logged_once(
                 _ = await replayed.ended.wait()
     assert logged_task_ids(capfire, RESULT_LOG) == [task.task_id]
     assert fetches.calls == 1
-
