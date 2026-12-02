@@ -25,9 +25,11 @@ from mcp_harness.contract import (
     create_task_arguments,
     task_from_result,
 )
-from tests.client_agent.asgi import Served, serving
-from tests.client_agent.http_server import RestartableMcpServer
-from tests.client_agent.support import (
+from tests.conftest import EVENT_TIMEOUT, tolerate_unclosed_push_stream
+from tests.spans import logs
+from tests.unit.client_agent.asgi import Served, serving
+from tests.unit.client_agent.http_server import RestartableMcpServer
+from tests.unit.client_agent.support import (
     ERROR,
     INFO,
     LOST,
@@ -38,8 +40,6 @@ from tests.client_agent.support import (
     logged_task_ids,
     wait_for_logs,
 )
-from tests.conftest import EVENT_TIMEOUT, tolerate_unclosed_push_stream
-from tests.spans import logs
 
 pytestmark = [
     pytest.mark.asyncio,

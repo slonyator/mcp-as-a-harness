@@ -1,0 +1,143 @@
+from collections.abc import AsyncGenerator
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from typing import Annotated, Final
+
+import pytest
+from fastmcp import FastMCP
+from pydantic import BaseModel, Field, TypeAdapter
+
+from mcp_harness.client_agent.api import create_app
+from mcp_harness.client_agent.connection import ConnectionFailedError
+from mcp_harness.mcp_server import create_server
+from tests.conftest import InMemoryClient, connect
+from tests.unit.client_agent.asgi import serving
+from tests.unit.client_agent.support import CreateTaskModel
+
+
+def recording_server(events: list[str]) -> FastMCP[None]:
+    """An MCP server that records each session opened on it while it is idle."""
+
+    @asynccontextmanager
+    async def lifespan(_server: FastMCP[None]) -> AsyncGenerator[None]:
+        events.append("agent session opened")
+        yield
+        events.append("agent session closed")
+
+    server: FastMCP[None] = FastMCP("agent-target", lifespan=lifespan)
+    server.mount(create_server())
+    return server
+
+
+class Response(BaseModel):
+    content: dict[str, object]
+
+
+class Operation(BaseModel):
+    operation_id: Annotated[str, Field(alias="operationId")]
+    tags: list[str]
+    responses: dict[str, Response]
+
+
+class Components(BaseModel):
+    schemas: dict[str, object]
+
+
+class Document(BaseModel):
+    paths: dict[str, dict[str, Operation]]
+    components: Components
+
+
+DOCUMENT: Final = TypeAdapter(Document)
+JSON: Final = {"application/json"}
+EVENT_STREAM: Final = {"text/event-stream"}
+type Summary = tuple[str, list[str], dict[str, set[str]]]
+
+
+def summary(operation: Operation) -> Summary:
+    """The operationId, tags and content types by status code."""
+    content = {
+        code: set(response.content) for code, response in operation.responses.items()
+    }
+    return (operation.operation_id, operation.tags, content)
+
+
+class TestCreateApp:
+    @pytest.mark.asyncio
+    async def test_startup_connects_events_client_then_holds_one_agent_session(
+        self,
+    ) -> None:
+        events: list[str] = []
+
+        def events_connect() -> AbstractAsyncContextManager[InMemoryClient]:
+            events.append("events client connect")
+            return connect(create_server())
+
+        server = recording_server(events)
+        app = create_app(events_connect, server, "test", attempts=1)
+        async with serving(app) as served:
+            assert events == ["events client connect", "agent session opened"]
+            for text in ("first", "second"):
+                response = await served.post_task({"text": text})
+                assert response.status_code == 201
+        assert events == [
+            "events client connect",
+            "agent session opened",
+            "agent session closed",
+        ]
+
+    @pytest.mark.asyncio
+    async def test_startup_fails_after_the_allowed_attempts(self) -> None:
+        events: list[str] = []
+
+        def unreachable() -> AbstractAsyncContextManager[InMemoryClient]:
+            events.append("events client connect")
+            msg = "Client failed to connect: All connection attempts failed"
+            raise RuntimeError(msg)
+
+        app = create_app(unreachable, recording_server(events), "test", attempts=2)
+        with pytest.raises(ConnectionFailedError, match="after 2 attempts"):
+            async with serving(app):
+                pytest.fail("started unexpectedly")
+        assert events == ["events client connect", "events client connect"]
+
+    @pytest.mark.asyncio
+    async def test_openapi_lists_the_task_and_event_operations(self) -> None:
+        server = create_server()
+        scripted = CreateTaskModel()
+        app = create_app(lambda: connect(server), server, scripted.model, attempts=1)
+        async with serving(app) as served:
+            response = await served.http.get("/openapi.json")
+        assert response.status_code == 200
+        document = DOCUMENT.validate_json(response.content)
+        assert set(document.paths) == {"/tasks", "/tasks/{task_id}", "/events"}
+        operations = {
+            (path, method): summary(operation)
+            for path, methods in document.paths.items()
+            for method, operation in methods.items()
+        }
+        assert operations == {
+            ("/tasks", "post"): (
+                "create_task_tasks_post",
+                ["tasks"],
+                {"201": JSON, "422": JSON},
+            ),
+            ("/tasks/{task_id}", "get"): (
+                "read_task_tasks__task_id__get",
+                ["tasks"],
+                {"200": JSON, "422": JSON},
+            ),
+            ("/events", "get"): (
+                "stream_completions_events_get",
+                ["events"],
+                {"200": EVENT_STREAM},
+            ),
+        }
+        assert set(document.components.schemas) == {
+            "HTTPValidationError",
+            "NewTask",
+            "Submission",
+            "Task",
+            "TaskResult",
+            "TaskStatus",
+            "ValidationError",
+        }

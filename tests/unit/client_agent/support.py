@@ -7,7 +7,7 @@ from typing import Final, final, override
 
 import logfire
 from fastapi import FastAPI
-from fastmcp import Client
+from fastmcp import Client, FastMCP
 from fastmcp.client.transports import ClientTransport
 from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
 from fastmcp.tools import ToolResult
@@ -33,6 +33,7 @@ from mcp_harness.contract import (
     create_task_arguments,
     task_from_result,
 )
+from mcp_harness.mcp_server import create_server
 from tests.conftest import EVENT_TIMEOUT
 from tests.spans import logs
 
@@ -99,6 +100,14 @@ class CountGetTask(Middleware):
         if context.message.name == GET_TASK:
             self.calls += 1
         return await call_next(context)
+
+
+def counted_server() -> tuple[FastMCP[None], CountGetTask]:
+    """A server and the middleware counting its get_task calls."""
+    server = create_server()
+    fetches = CountGetTask()
+    server.add_middleware(fetches)
+    return server, fetches
 
 
 @contextmanager
