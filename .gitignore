@@ -26,3 +26,6 @@ tasks/
 
 # Local secrets
 .env
+
+# Verification evidence
+.workspace/

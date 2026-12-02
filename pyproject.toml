@@ -122,6 +122,12 @@ init_typed = true
 module = ["mcp_harness.client_agent.routes"]
 disallow_any_expr = false
 
+# pytest's hook decorator returns Callable[[_F], _F], whose TypeVar is bound to
+# Callable[..., Any]. Other modules stay strict.
+[[tool.mypy.overrides]]
+module = ["tests.trace_roots"]
+disallow_any_expr = false
+
 [tool.basedpyright]
 include = ["src", "tests"]
 pythonVersion = "3.14"
