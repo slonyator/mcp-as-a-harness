@@ -11,7 +11,6 @@ from logfire.testing import CaptureLogfire
 from mcp_harness.client_agent.connection import (
     ConnectionFailedError,
     McpUnavailableError,
-    connect_with_retry,
     open_events_connection,
 )
 from mcp_harness.client_agent.mcp_errors import PROTOCOL_ERROR
@@ -42,7 +41,7 @@ def _flaky(
     return connector
 
 
-async def test_gives_up_after_configured_attempts() -> None:
+async def test_first_connect_gives_up_after_configured_attempts() -> None:
     attempts: list[int] = []
     sleeps: list[float] = []
 
@@ -50,23 +49,25 @@ async def test_gives_up_after_configured_attempts() -> None:
         sleeps.append(seconds)
 
     with pytest.raises(ConnectionFailedError, match="after 3 attempts"):
-        async with connect_with_retry(_flaky(99, attempts), attempts=3, sleep=sleep):
+        async with open_events_connection(
+            _flaky(99, attempts), attempts=3, sleep=sleep
+        ):
             pytest.fail("connected unexpectedly")
     assert attempts == [1, 2, 3]
     assert sleeps == [1.0, 1.0]
 
 
-async def test_proceeds_once_a_connection_succeeds() -> None:
+async def test_first_connect_proceeds_once_a_connection_succeeds() -> None:
     attempts: list[int] = []
     sleeps: list[float] = []
 
     async def sleep(seconds: float) -> None:
         sleeps.append(seconds)
 
-    async with connect_with_retry(
+    async with open_events_connection(
         _flaky(2, attempts), attempts=20, sleep=sleep
-    ) as client:
-        tools = await client.list_tools()
+    ) as events:
+        tools = await events.call(_tool_names)
     assert tools
     assert attempts == [1, 2, 3]
     assert sleeps == [1.0, 1.0]
