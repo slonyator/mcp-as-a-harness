@@ -1,6 +1,5 @@
 """PydanticAI client agent that turns user input into create_task calls."""
 
-import asyncio
 from dataclasses import dataclass
 
 from pydantic_ai import Agent, RunContext
@@ -52,7 +51,6 @@ async def _record_created_task(
 
     Async so PydanticAI runs it on the event loop, not a worker thread.
     """
-    await asyncio.sleep(0)
     if ctx.deps.first is None:
         ctx.deps.first = Task.model_validate(result)
     return result
