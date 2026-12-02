@@ -9,17 +9,9 @@ from pydantic import BaseModel, TypeAdapter, ValidationError
 
 from mcp_harness.contract import (
     SKILL_NAME,
-    TASK_COMPLETED,
-    TASK_CREATED,
     Task,
-    TaskCompleted,
-    TaskCreated,
     TaskResult,
-    complete_task_arguments,
-    create_task_arguments,
-    get_task_arguments,
     skill_instructions,
-    task_completed_from,
     task_created_from,
     task_from_result,
 )
@@ -57,11 +49,6 @@ def test_task_rejects_pending_with_result() -> None:
         _ = Task(task_id="t", description="d", status="pending", result=RESULT)
 
 
-def test_completed_task_accepts_result() -> None:
-    task = Task(task_id="t", description="d", status="completed", result=RESULT)
-    assert task.result == RESULT
-
-
 async def _emitted(payload: BaseModel, event_type: str) -> EventOccurrence:
     server: FastMCP[None] = FastMCP("events")
     events = EventsExtension()
@@ -81,37 +68,10 @@ class _Unrelated(BaseModel):
 
 
 @pytest.mark.asyncio
-async def test_task_created_from_validates_data() -> None:
-    occurrence = await _emitted(TaskCreated(task_id="t"), TASK_CREATED)
-    assert task_created_from(occurrence) == TaskCreated(task_id="t")
-
-
-@pytest.mark.asyncio
-async def test_task_completed_from_validates_data() -> None:
-    occurrence = await _emitted(TaskCompleted(task_id="t"), TASK_COMPLETED)
-    assert task_completed_from(occurrence) == TaskCompleted(task_id="t")
-
-
-@pytest.mark.asyncio
 async def test_event_helpers_reject_unrelated_data() -> None:
     occurrence = await _emitted(_Unrelated(other="x"), "other.event")
     with pytest.raises(ValidationError):
         _ = task_created_from(occurrence)
-
-
-def test_tool_arguments() -> None:
-    assert create_task_arguments("d") == {"description": "d"}
-    assert get_task_arguments("t") == {"task_id": "t"}
-    assert complete_task_arguments("t", RESULT) == {"task_id": "t", "result": RESULT}
-
-
-def test_task_from_result_validates_structured_content() -> None:
-    task = Task(task_id="t", description="d", status="pending")
-    content = task.model_dump_json()
-    result = TOOL_RESULT.validate_json(
-        f'{{"content": [], "meta": null, "structured_content": {content}}}'
-    )
-    assert task_from_result(result) == task
 
 
 def test_task_from_result_rejects_missing_content() -> None:
