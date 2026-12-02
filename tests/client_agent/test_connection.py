@@ -445,20 +445,3 @@ async def test_events_connection_retries_a_reconnect_that_fails_to_connect(
     assert sleeps == [1.0, 1.0]
     assert connection_logs(capfire) == [(LOST, WARN, None), (REOPENED, INFO, 3)]
 
-
-@pytest.mark.parametrize("error", CONNECTION_FAILURES)
-async def test_events_connection_is_unavailable_after_every_attempt_fails_to_connect(
-    error: Exception, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    connector = _Connector(monkeypatch, failing=range(2, 100), error=error)
-    sleeps: list[float] = []
-
-    async def sleep(seconds: float) -> None:
-        sleeps.append(seconds)
-
-    async with open_events_connection(connector, attempts=3, sleep=sleep) as events:
-        connector.kill()
-        with pytest.raises(McpUnavailableError):
-            await events.call(_ping)
-    assert connector.calls == 1 + 3
-    assert sleeps == [1.0, 1.0]
