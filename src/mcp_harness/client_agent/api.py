@@ -23,8 +23,8 @@ from mcp_harness.client_agent.gateway import (
     CompletionSource,
     McpCompletionSource,
 )
+from mcp_harness.client_agent.outage import expected_stream_loss
 from mcp_harness.client_agent.routes import events_router, tasks_router
-from mcp_harness.client_agent.stream_loss import expected_stream_loss
 
 
 @dataclass(frozen=True, slots=True)
