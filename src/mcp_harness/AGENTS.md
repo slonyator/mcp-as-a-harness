@@ -1,0 +1,39 @@
+# src/mcp_harness/
+
+Map of the source code. Each package has its own `AGENTS.md` with what it is for
+and its rules. Read it before you edit the package.
+
+| Path | What it does | Guide |
+|---|---|---|
+| `contract.py` | The shared MCP contract: task schemas, event payloads, tool and skill names, and the helpers both sides use to build and validate them | this file |
+| `telemetry.py` | Logfire configuration shared by every service entry point | this file |
+| `client_agent/` | HTTP service: turns posted text into tasks, serves them back and streams completions | `src/mcp_harness/client_agent/AGENTS.md` |
+| `mcp_server/` | The MCP server: task tools, events, the skill and the autonomous timer | `src/mcp_harness/mcp_server/AGENTS.md` |
+| `server_agent/` | The event agent: processes each created task with the skill | `src/mcp_harness/server_agent/AGENTS.md` |
+
+## Dependency rule
+
+`tach.toml` is the source of truth, and `make check` runs it.
+
+- **`contract` and `telemetry` import nothing from this package.**
+- **A service imports only `contract` and `telemetry`.** `client_agent`,
+  `mcp_server` and `server_agent` never import each other; they meet over MCP.
+- **Each service installs only its own dependencies.** Its extra in
+  `pyproject.toml` and its Dockerfile under `docker/` list what it needs, so a
+  module never imports a library another service's extra provides.
+- **Each service runs as `python -m mcp_harness.<service>`** and is one Compose
+  service in `compose.yaml`.
+
+## Shared modules
+
+- **The contract is the only place that names a tool, event or skill.** Both
+  sides build arguments and validate results through it, so a wire change is
+  one change.
+- **Task and event payload schemas live in the contract**, strictly typed.
+- **Every entry point configures telemetry first**, through `telemetry.py`, and
+  sends to Logfire only when a token is present.
+- **Environment variables are read at the entry point or in the package's own
+  settings module**, and a bad value stops the process with a message that
+  names the variable.
+
+Tests mirror this tree under `tests/unit/` (`tests/unit/AGENTS.md`).
