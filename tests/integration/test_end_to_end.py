@@ -26,6 +26,7 @@ pytestmark = pytest.mark.asyncio
 TEXT: Final = "MCP lets agents share tools, events and skills through one server."
 STRINGS: Final = TypeAdapter(dict[str, str])
 
+TIMER_DELAY_SECONDS: Final = 1.0
 _CREATED = "task created {task_id} source={source}"
 _RECEIVED = "event received {event_type} {task_id}"
 _SKILL = "skill loaded {skill_uri} for {task_id}"
@@ -125,17 +126,11 @@ async def test_posted_text_is_processed_and_streamed(capfire: CaptureLogfire) ->
 
 
 async def test_timer_task_is_processed_and_streamed_without_input(
-    capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
+    capfire: CaptureLogfire,
 ) -> None:
-    gate = asyncio.Event()
-
-    async def gated_sleep(_delay: float) -> None:
-        _ = await gate.wait()
-
-    monkeypatch.setattr("mcp_harness.mcp_server.timer.sleep", gated_sleep)
     model = RecordingModel()
     scripted = CreateTaskModel()
-    server = create_server(autonomous_delay_seconds=30)
+    server = create_server(autonomous_delay_seconds=TIMER_DELAY_SECONDS)
     app = _client_app(server, scripted)
     with tolerate_unclosed_push_stream():
         async with (
@@ -143,7 +138,6 @@ async def test_timer_task_is_processed_and_streamed_without_input(
             serving(app) as served,
             served.events() as stream,
         ):
-            gate.set()
             event = await stream.next_event()
     task_id = _created_task_id(capfire, "timer")
     assert scripted.prompts == []
