@@ -1,15 +1,17 @@
 import asyncio
 
+import httpx2
 import pytest
 from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from mcp_harness.client_agent.agent import (
+    AgentUnavailableError,
     NoTaskCreatedError,
     create_agent,
     handle_input,
 )
-from mcp_harness.client_agent.connection import open_client
+from mcp_harness.client_agent.connection import PROTOCOL_ERROR, open_client
 from mcp_harness.contract import (
     CREATE_TASK,
     GET_TASK,
@@ -18,12 +20,24 @@ from mcp_harness.contract import (
 )
 from mcp_harness.mcp_server import create_server
 from tests.conftest import EVENT_TIMEOUT, connect
+from tests.e2e.stack import free_port
 from tests.support.client_agent import REPLY, CreateTaskModel
 from tests.support.http_server import RestartableMcpServer
 
 
 def only_talks(_messages: list[ModelMessage], _info: AgentInfo) -> ModelResponse:
     return ModelResponse(parts=[TextPart("I created task 1234.")])
+
+
+def unreachable_url() -> str:
+    return f"http://127.0.0.1:{free_port()}/mcp"
+
+
+def fails_with(error: Exception) -> FunctionModel:
+    def raise_error(_messages: list[ModelMessage], _info: AgentInfo) -> ModelResponse:
+        raise error
+
+    return FunctionModel(raise_error)
 
 
 class TestHandleInput:
@@ -89,6 +103,53 @@ class TestHandleInput:
                 )
             )
         assert task.description == "Some text."
+
+    @pytest.mark.asyncio
+    async def test_raises_agent_unavailable_with_the_connect_error_as_cause(
+        self,
+    ) -> None:
+        agent = create_agent(unreachable_url(), CreateTaskModel().model)
+        with pytest.raises(AgentUnavailableError) as raised:
+            _ = await handle_input(agent, "Some text.")
+        assert raised.value.__cause__ is not None
+
+    @pytest.mark.asyncio
+    async def test_maps_a_bare_connect_error(self) -> None:
+        error = httpx2.ConnectError("refused")
+        agent = create_agent(create_server(), fails_with(error))
+        with pytest.raises(AgentUnavailableError) as raised:
+            _ = await handle_input(agent, "Some text.")
+        assert raised.value.__cause__ is error
+
+    @pytest.mark.asyncio
+    async def test_maps_a_runtime_error_caused_by_a_connect_error(self) -> None:
+        error = RuntimeError("Client failed to connect")
+        error.__cause__ = httpx2.ConnectError("refused")
+        agent = create_agent(create_server(), fails_with(error))
+        with pytest.raises(AgentUnavailableError) as raised:
+            _ = await handle_input(agent, "Some text.")
+        assert raised.value.__cause__ is error
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "error",
+        [
+            pytest.param(RuntimeError("broken"), id="runtime"),
+            pytest.param(ValueError("bad"), id="value"),
+            pytest.param(PROTOCOL_ERROR(-32000, "gone"), id="protocol"),
+            pytest.param(
+                httpx2.ReadTimeout("slow"),
+                id="not-a-connect-error",
+            ),
+        ],
+    )
+    async def test_does_not_map_a_failure_that_is_not_a_connect_error(
+        self, error: Exception
+    ) -> None:
+        agent = create_agent(create_server(), fails_with(error))
+        with pytest.raises(type(error)) as raised:
+            _ = await handle_input(agent, "Some text.")
+        assert raised.value is error
 
 
 class TestCreateAgent:

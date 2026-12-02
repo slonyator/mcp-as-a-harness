@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 
+import httpx2
 from pydantic_ai import Agent, RunContext
 from pydantic_ai.capabilities import MCP
 from pydantic_ai.capabilities.hooks import Hooks
@@ -27,6 +28,10 @@ class Submission:
 
 class NoTaskCreatedError(Exception):
     """The model finished its run without a successful create_task call."""
+
+
+class AgentUnavailableError(Exception):
+    """The MCP server could not be reached for an agent run."""
 
 
 @dataclass(slots=True)
@@ -79,7 +84,14 @@ def create_agent(
 async def handle_input(agent: Agent[CreatedTasks, str], text: str) -> Submission:
     """Run the agent for one input and return the created task and the reply."""
     created = CreatedTasks()
-    result = await agent.run(text, deps=created)
+    try:
+        result = await agent.run(text, deps=created)
+    except Exception as error:
+        if isinstance(error, httpx2.ConnectError) or isinstance(
+            error.__cause__, httpx2.ConnectError
+        ):
+            raise AgentUnavailableError from error
+        raise
     if created.first is None:
         msg = "The model did not create a task"
         raise NoTaskCreatedError(msg)

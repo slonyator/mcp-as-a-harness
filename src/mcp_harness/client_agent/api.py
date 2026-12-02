@@ -11,7 +11,7 @@ from fastmcp.client.transports import ClientTransport
 from pydantic_ai.mcp import MCPToolsetClient
 from pydantic_ai.models import Model
 
-from mcp_harness.client_agent.agent import create_agent
+from mcp_harness.client_agent.agent import AgentUnavailableError, create_agent
 from mcp_harness.client_agent.completion_source import (
     CompletionSource,
     McpCompletionSource,
@@ -87,6 +87,7 @@ def create_app[TransportT: ClientTransport](
 
     app = FastAPI(title="MCP Harness client agent", lifespan=lifespan)
     app.add_exception_handler(McpUnavailableError, _mcp_unavailable)
+    app.add_exception_handler(AgentUnavailableError, _mcp_unavailable)
     app.add_exception_handler(CompletionsStoppedError, _completions_stopped)
     app.include_router(tasks_router)
     app.include_router(events_router)
