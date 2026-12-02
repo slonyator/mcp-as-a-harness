@@ -14,6 +14,7 @@ from contextlib import (
     asynccontextmanager,
     suppress,
 )
+from functools import partial
 
 import anyio
 import logfire
@@ -149,6 +150,9 @@ class Completions:
             self._results[task_id] = asyncio.Future[Task | None]()
         return self._results[task_id]
 
+    async def _shielded(self, task_id: str) -> Task | None:
+        return await asyncio.shield(self._result(task_id))
+
     def _end_waits(self) -> None:
         for scope in self._waiting:
             scope.cancel()
@@ -183,8 +187,7 @@ class Completions:
                     task_id = await self._until_ended(lambda: anext(task_ids, None))
                     if task_id is None:
                         return
-                    result = self._result(task_id)
-                    task = await self._until_ended(lambda: asyncio.shield(result))
+                    task = await self._until_ended(partial(self._shielded, task_id))
                     if task is not None:
                         yield task
             except _StreamEndedError:

@@ -6,6 +6,7 @@ from typing import Final
 import pytest
 from fastmcp.exceptions import ToolError
 from logfire.testing import CaptureLogfire
+from opentelemetry.util.types import AttributeValue
 
 from mcp_harness.client_agent.completions import (
     Completions,
@@ -58,7 +59,9 @@ def stop_listener(source: InMemoryCompletionSource) -> None:
     source.subscriptions[0].end(RuntimeError("broken"))
 
 
-def listener_failures(capfire: CaptureLogfire) -> list[tuple[object, list[str]]]:
+def listener_failures(
+    capfire: CaptureLogfire,
+) -> list[tuple[AttributeValue | None, list[str]]]:
     return [
         (
             log.attributes["logfire.level_num"] if log.attributes is not None else None,

@@ -11,12 +11,13 @@ import httpx2
 import pytest
 import uvicorn
 from fastapi import FastAPI
+from fastmcp.client.transports import FastMCPTransport
 from logfire.testing import CaptureLogfire
 from pydantic import TypeAdapter
 
-from mcp_harness.client_agent.api import create_app
+from mcp_harness.client_agent.api import CompletionWiring, create_app
+from mcp_harness.client_agent.completions import Completions
 from mcp_harness.client_agent.server import Server
-from mcp_harness.client_agent.streams import OpenStreams
 from mcp_harness.mcp_server import create_server
 from tests.conftest import EVENT_TIMEOUT, connect, tolerate_unclosed_push_stream
 from tests.support.client_agent import (
@@ -64,14 +65,18 @@ class TestShutdown:
         self, capfire: CaptureLogfire, caplog: pytest.LogCaptureFixture
     ) -> None:
         mcp_server = create_server()
-        streams = OpenStreams()
+        completions = Completions()
         app = create_app(
-            lambda: connect(mcp_server), mcp_server, "test", attempts=1, streams=streams
+            lambda: connect(mcp_server),
+            mcp_server,
+            "test",
+            attempts=1,
+            wiring=CompletionWiring[FastMCPTransport](completions),
         )
         config = uvicorn.Config(
             app, log_config=None, timeout_graceful_shutdown=GRACEFUL_TIMEOUT
         )
-        server = Server(config, streams)
+        server = Server(config, completions)
         with tolerate_unclosed_push_stream(), instrumented(app):
             async with (
                 running(server) as (url, serving),
@@ -105,7 +110,7 @@ class TestRun:
         config = uvicorn.Config(app, port=0, log_config=None)
         previous = signal.signal(signal.SIGTERM, would_kill)
         try:
-            Server(config, OpenStreams()).run()
+            Server(config, Completions()).run()
             assert signal.getsignal(signal.SIGTERM) is would_kill
         except KeyboardInterrupt:
             pytest.fail("the interrupt escaped Server.run")
