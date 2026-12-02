@@ -6,11 +6,11 @@ from typing import Final
 
 import logfire
 import uvicorn
+from fastmcp.client.transports import StreamableHttpTransport
 
 from mcp_harness import telemetry
 from mcp_harness.client_agent import api, connection
 from mcp_harness.client_agent.server import Server
-from mcp_harness.client_agent.streams import OpenStreams
 
 DEFAULT_MCP_URL: Final = "http://127.0.0.1:8000/mcp"
 DEFAULT_CONNECT_ATTEMPTS: Final = 20
@@ -38,14 +38,14 @@ def main() -> None:
     host = os.environ.get("MCP_HARNESS_CLIENT_HOST", DEFAULT_HOST)
     port = int(os.environ.get("MCP_HARNESS_CLIENT_PORT", str(DEFAULT_PORT)))
     connect = functools.partial(connection.open_client, url)
-    streams = OpenStreams()
-    app = api.create_app(connect, url, model, attempts=attempts, streams=streams)
+    wiring = api.CompletionWiring[StreamableHttpTransport]()
+    app = api.create_app(connect, url, model, attempts=attempts, wiring=wiring)
     _ = logfire.instrument_fastapi(app)
     config = uvicorn.Config(
         app, host=host, port=port, timeout_graceful_shutdown=SHUTDOWN_TIMEOUT_SECONDS
     )
     try:
-        Server(config, streams).run()
+        Server(config, wiring.completions).run()
     finally:
         _ = logfire.force_flush()
 

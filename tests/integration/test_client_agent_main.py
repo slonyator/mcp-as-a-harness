@@ -4,11 +4,12 @@ from typing import Final
 
 import pytest
 from fastapi import FastAPI
+from fastmcp.client.transports import StreamableHttpTransport
 from pydantic import BaseModel, InstanceOf, TypeAdapter
 
 from mcp_harness.client_agent import __main__ as entry
+from mcp_harness.client_agent.api import CompletionWiring
 from mcp_harness.client_agent.server import Server
-from mcp_harness.client_agent.streams import OpenStreams
 
 type Call = tuple[str | int | None, ...]
 MODEL = "openai:gpt-test"
@@ -38,7 +39,7 @@ SERVER_CONFIG: Final = TypeAdapter(ServerConfig)
 def record_app(monkeypatch: pytest.MonkeyPatch, calls: list[Call]) -> None:
     """Replace the app factory and the server, recording how they are used."""
     app = FastAPI()
-    app_streams: list[OpenStreams] = []
+    app_wirings: list[CompletionWiring[StreamableHttpTransport]] = []
 
     def create_app(
         connect: Callable[[], str],
@@ -46,9 +47,9 @@ def record_app(monkeypatch: pytest.MonkeyPatch, calls: list[Call]) -> None:
         model: str,
         *,
         attempts: int,
-        streams: OpenStreams,
+        wiring: CompletionWiring[StreamableHttpTransport],
     ) -> FastAPI:
-        app_streams.append(streams)
+        app_wirings.append(wiring)
         calls.append(("create", connect(), server, model, attempts))
         return app
 
@@ -59,7 +60,7 @@ def record_app(monkeypatch: pytest.MonkeyPatch, calls: list[Call]) -> None:
     def run(server: Server) -> None:
         config = SERVER_CONFIG.validate_python(server.config, from_attributes=True)
         assert config.app is app
-        assert [server.streams] == app_streams
+        assert [server.completions] == [wiring.completions for wiring in app_wirings]
         timeout = config.timeout_graceful_shutdown
         calls.append(("run", config.host, config.port, timeout))
 

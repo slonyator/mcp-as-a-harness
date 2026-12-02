@@ -8,7 +8,7 @@ from typing import final, override
 
 import uvicorn
 
-from mcp_harness.client_agent.streams import OpenStreams
+from mcp_harness.client_agent.completions import Completions
 
 
 def _already_handled(_signum: int, _frame: FrameType | None) -> None:
@@ -24,15 +24,15 @@ class Server(uvicorn.Server):
     when the graceful timeout expires.
     """
 
-    def __init__(self, config: uvicorn.Config, streams: OpenStreams) -> None:
-        """Serve `config`; `streams` are the app's open event streams."""
+    def __init__(self, config: uvicorn.Config, completions: Completions) -> None:
+        """Serve `config`; `completions` holds the app's open event streams."""
         super().__init__(config)
-        self.streams = streams
+        self.completions = completions
 
     @override
     async def shutdown(self, sockets: list[socket.socket] | None = None) -> None:
         """End the event streams, then shut down as uvicorn does."""
-        self.streams.close()
+        self.completions.close()
         await super().shutdown(sockets)
 
     @override

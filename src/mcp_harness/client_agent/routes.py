@@ -16,8 +16,8 @@ from mcp_harness.client_agent.agent import (
 )
 from mcp_harness.client_agent.dependencies import (
     AgentDep,
-    CompletionsDep,
-    TasksDep,
+    SourceDep,
+    StreamDep,
 )
 from mcp_harness.contract import TASK_COMPLETED, Task
 
@@ -41,13 +41,13 @@ async def create_task(new_task: NewTask, agent: AgentDep) -> Submission:
 
 
 @tasks_router.get("/{task_id}", response_model=Task)
-async def read_task(task_id: str, tasks: TasksDep) -> Task | JSONResponse:
+async def read_task(task_id: str, source: SourceDep) -> Task | JSONResponse:
     """Return the task as stored on the MCP server.
 
     An expected miss is returned: Logfire records whatever a route raises.
     """
     try:
-        return await tasks.get(task_id)
+        return await source.get_task(task_id)
     except ToolError as error:
         body: dict[str, str] = {"detail": str(error)}
         return JSONResponse(body, status.HTTP_404_NOT_FOUND)
@@ -55,7 +55,7 @@ async def read_task(task_id: str, tasks: TasksDep) -> Task | JSONResponse:
 
 @events_router.get("", response_class=EventSourceResponse)
 async def stream_completions(
-    completions: CompletionsDep,
+    completions: StreamDep,
 ) -> AsyncIterable[ServerSentEvent]:
     """Stream every task completed while the caller is connected."""
     async for task in completions:

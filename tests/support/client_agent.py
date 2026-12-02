@@ -3,17 +3,13 @@
 import asyncio
 from collections.abc import Awaitable, Callable, Generator, Mapping
 from contextlib import contextmanager
-from typing import Final, final, override
+from typing import Final, final
 
 import logfire
 from fastapi import FastAPI
-from fastmcp import Client, FastMCP
+from fastmcp import Client
 from fastmcp.client.transports import ClientTransport
-from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
-from fastmcp.tools import ToolResult
-from fastmcp_events import EventOccurrence, EventsExtension
 from logfire.testing import CaptureLogfire
-from mcp_types import CallToolRequestParams
 from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.util.types import AttributeValue
 from pydantic import JsonValue, TypeAdapter
@@ -23,17 +19,13 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 from mcp_harness.contract import (
     COMPLETE_TASK,
     CREATE_TASK,
-    GET_TASK,
-    TASK_COMPLETED,
     Task,
-    TaskCompleted,
     TaskResult,
     complete_task_arguments,
     create_task_arguments,
     task_from_result,
 )
-from mcp_harness.mcp_server import create_server
-from tests.conftest import EVENT_TIMEOUT, connect, listen
+from tests.conftest import EVENT_TIMEOUT
 from tests.spans import logs
 
 REPLY = "created"
@@ -79,45 +71,6 @@ def logged_task_ids(capfire: CaptureLogfire, template: str) -> list[str]:
         for log in logs(capfire, template)
         if log.attributes is not None
     ]
-
-
-async def completed_occurrences(task_ids: list[str]) -> list[EventOccurrence]:
-    """The task.completed occurrences a server emits for `task_ids`, in order."""
-    server: FastMCP[None] = FastMCP("completions")
-    events = EventsExtension()
-    server.add_extension(events)
-    _ = events.event(TASK_COMPLETED)(TaskCompleted)
-    async with connect(server) as client:
-        received = await listen(client, TASK_COMPLETED, count=len(task_ids))
-        for task_id in task_ids:
-            await events.emit(TaskCompleted(task_id=task_id), event_id=task_id)
-        return await asyncio.wait_for(received, EVENT_TIMEOUT)
-
-
-@final
-class CountGetTask(Middleware):
-    """Server middleware that counts the get_task calls."""
-
-    def __init__(self) -> None:
-        self.calls = 0
-
-    @override
-    async def on_call_tool(
-        self,
-        context: MiddlewareContext[CallToolRequestParams],
-        call_next: CallNext[CallToolRequestParams, ToolResult],
-    ) -> ToolResult:
-        if context.message.name == GET_TASK:
-            self.calls += 1
-        return await call_next(context)
-
-
-def counted_server() -> tuple[FastMCP[None], CountGetTask]:
-    """A server and the middleware counting its get_task calls."""
-    server = create_server()
-    fetches = CountGetTask()
-    server.add_middleware(fetches)
-    return (server, fetches)
 
 
 @contextmanager

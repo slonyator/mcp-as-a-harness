@@ -1,50 +1,27 @@
-from collections.abc import AsyncGenerator
-from typing import final
+import asyncio
 
 import pytest
-from starlette.exceptions import HTTPException
 
 from mcp_harness.client_agent.agent import create_agent
+from mcp_harness.client_agent.completions import Completions
 from mcp_harness.client_agent.dependencies import (
     AppRequest,
     AppState,
     get_agent,
     get_completions,
-    get_streams,
-    get_tasks,
+    get_source,
+    open_stream,
 )
-from mcp_harness.client_agent.listener import ListenerStoppedError
-from mcp_harness.client_agent.streams import OpenStreams
-from mcp_harness.contract import Task
 from mcp_harness.mcp_server import create_server
-
-DONE = Task(task_id="t", description="d", status="pending")
-
-
-@final
-class FakeTasks:
-    def __init__(self, completed: list[Task], *, stopped: bool = False) -> None:
-        self.completed = completed
-        self.stopped = stopped
-
-    async def get(self, task_id: str) -> Task:
-        return Task(task_id=task_id, description="d", status="pending")
-
-    async def completions(self) -> AsyncGenerator[Task]:
-        if self.stopped:
-            raise ListenerStoppedError
-        return self.stream()
-
-    async def stream(self) -> AsyncGenerator[Task]:
-        for task in self.completed:
-            yield task
+from tests.conftest import EVENT_TIMEOUT
+from tests.support.completion_source import InMemoryCompletionSource
 
 
-def app_state(tasks: FakeTasks | None = None) -> AppState:
+def app_state() -> AppState:
     return {
         "agent": create_agent(create_server(), "test"),
-        "tasks": tasks or FakeTasks([]),
-        "streams": OpenStreams(),
+        "source": InMemoryCompletionSource(),
+        "completions": Completions(),
     }
 
 
@@ -60,47 +37,30 @@ class TestGetAgent:
         assert get_agent(request_of(state)) is state["agent"]
 
 
-class TestGetTasks:
-    def test_returns_the_task_access_the_lifespan_connected(self) -> None:
+class TestGetSource:
+    def test_returns_the_source_the_lifespan_built(self) -> None:
         state = app_state()
 
-        assert get_tasks(request_of(state)) is state["tasks"]
-
-
-class TestGetStreams:
-    def test_returns_the_registry_that_ends_streams_on_shutdown(self) -> None:
-        state = app_state()
-
-        assert get_streams(request_of(state)) is state["streams"]
+        assert get_source(request_of(state)) is state["source"]
 
 
 class TestGetCompletions:
+    def test_returns_the_completions_the_lifespan_runs(self) -> None:
+        state = app_state()
+
+        assert get_completions(request_of(state)) is state["completions"]
+
+
+class TestOpenStream:
     @pytest.mark.asyncio
     async def test_returns_the_completions_followed_from_now(self) -> None:
-        tasks = FakeTasks([DONE])
+        source = InMemoryCompletionSource()
+        completions = Completions()
+        async with completions.running(source):
+            stream = await open_stream(completions)
+            completed = source.complete("t")
 
-        completions = await get_completions(tasks, OpenStreams())
+            async with asyncio.timeout(EVENT_TIMEOUT):
+                received = await anext(stream, None)
 
-        assert [task async for task in completions] == [DONE]
-
-    @pytest.mark.asyncio
-    async def test_ends_the_completions_when_the_streams_are_closed(self) -> None:
-        streams = OpenStreams()
-        streams.close()
-
-        completions = await get_completions(FakeTasks([DONE]), streams)
-
-        assert [task async for task in completions] == []
-
-    @pytest.mark.asyncio
-    async def test_refuses_with_503_when_the_listener_stopped(self) -> None:
-        refusal: list[HTTPException] = []
-
-        try:
-            _ = await get_completions(FakeTasks([], stopped=True), OpenStreams())
-        except HTTPException as error:
-            refusal.append(error)
-
-        assert [(error.status_code, error.detail) for error in refusal] == [
-            (503, "Completion listener stopped")
-        ]
+        assert received == completed

@@ -3,13 +3,12 @@
 from collections.abc import AsyncGenerator
 from typing import Annotated, TypedDict
 
-from fastapi import Depends, HTTPException, Request, status
+from fastapi import Depends, Request
 from pydantic_ai import Agent
 
 from mcp_harness.client_agent.agent import CreatedTasks
-from mcp_harness.client_agent.listener import ListenerStoppedError
-from mcp_harness.client_agent.streams import OpenStreams
-from mcp_harness.client_agent.tasks import Tasks
+from mcp_harness.client_agent.completion_source import CompletionSource
+from mcp_harness.client_agent.completions import Completions
 from mcp_harness.contract import Task
 
 type ClientAgent = Agent[CreatedTasks, str]
@@ -19,8 +18,8 @@ class AppState(TypedDict):
     """What the lifespan makes available to every request."""
 
     agent: ClientAgent
-    tasks: Tasks
-    streams: OpenStreams
+    source: CompletionSource
+    completions: Completions
 
 
 class AppRequest(Request[AppState]):
@@ -36,29 +35,23 @@ def get_agent(request: AppRequest) -> ClientAgent:
     return request.state["agent"]
 
 
-def get_tasks(request: AppRequest) -> Tasks:
-    """Return task access over the client that the lifespan connected."""
-    return request.state["tasks"]
+def get_source(request: AppRequest) -> CompletionSource:
+    """Return the source of completion answers over the connected client."""
+    return request.state["source"]
 
 
-def get_streams(request: AppRequest) -> OpenStreams:
-    """Return the registry that ends event streams on shutdown."""
-    return request.state["streams"]
+def get_completions(request: AppRequest) -> Completions:
+    """Return the completions the lifespan runs."""
+    return request.state["completions"]
 
 
-async def get_completions(
-    tasks: Annotated[Tasks, Depends(get_tasks)],
-    streams: Annotated[OpenStreams, Depends(get_streams)],
+async def open_stream(
+    completions: Annotated[Completions, Depends(get_completions)],
 ) -> AsyncGenerator[Task]:
     """Start following completions before the response to the caller starts."""
-    try:
-        completions = await tasks.completions()
-    except ListenerStoppedError as error:
-        detail = "Completion listener stopped"
-        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, detail) from error
-    return streams.until_closed(completions)
+    return await completions.open()
 
 
 type AgentDep = Annotated[ClientAgent, Depends(get_agent)]
-type TasksDep = Annotated[Tasks, Depends(get_tasks)]
-type CompletionsDep = Annotated[AsyncGenerator[Task], Depends(get_completions)]
+type SourceDep = Annotated[CompletionSource, Depends(get_source)]
+type StreamDep = Annotated[AsyncGenerator[Task], Depends(open_stream)]
