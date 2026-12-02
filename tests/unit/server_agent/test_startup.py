@@ -10,7 +10,7 @@ from fastmcp.client.transports import FastMCPTransport
 from logfire.testing import CaptureLogfire
 
 from mcp_harness.mcp_server import create_server
-from mcp_harness.server_agent.connection import (
+from mcp_harness.server_agent.startup import (
     ConnectionFailedError,
     run_connected,
 )
