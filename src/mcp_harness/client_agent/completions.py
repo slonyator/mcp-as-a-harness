@@ -179,12 +179,12 @@ class Completions:
         """
         async with aclosing(aiter(subscription)) as task_ids:
             try:
-                while (
-                    task_id := await self._until_ended(lambda: anext(task_ids, None))
-                ) is not None:
-                    task = await self._until_ended(
-                        lambda: asyncio.shield(self._result(task_id))
-                    )
+                while True:
+                    task_id = await self._until_ended(lambda: anext(task_ids, None))
+                    if task_id is None:
+                        return
+                    result = self._result(task_id)
+                    task = await self._until_ended(lambda: asyncio.shield(result))
                     if task is not None:
                         yield task
             except _StreamEndedError:
