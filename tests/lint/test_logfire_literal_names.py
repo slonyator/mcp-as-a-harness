@@ -26,7 +26,7 @@ from tests.lint.conftest import (
     python_sources,
 )
 
-SCANNED_TREES = ("src",)
+SCANNED_TREES = ("src", "tests")
 """The trees scanned for logfire calls; widen by adding a tree name."""
 
 
