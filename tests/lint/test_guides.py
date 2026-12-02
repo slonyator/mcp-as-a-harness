@@ -4,7 +4,8 @@ import re
 from pathlib import Path
 from typing import Final
 
-REPO_ROOT: Final = Path(__file__).resolve().parents[2]
+from tests.lint.conftest import REPO_ROOT, FakeRepo, guide_files
+
 PACKAGE_ROOT: Final = Path("src") / "mcp_harness"
 TIERS: Final = ("unit", "lint", "integration", "e2e")
 REQUIRED_TIERS: Final = ("lint", "integration", "e2e")
@@ -37,15 +38,6 @@ def missing_guides(root: Path, tiers: tuple[str, ...]) -> list[str]:
         f"{directory.relative_to(root)}: no AGENTS.md"
         for directory in required_guide_dirs(root, tiers)
         if not (directory / "AGENTS.md").is_file()
-    ]
-
-
-def guide_files(root: Path) -> list[Path]:
-    """List the AGENTS.md files of the repository, not those of tools or tasks."""
-    return [
-        guide
-        for guide in sorted(root.rglob("AGENTS.md"))
-        if not {".venv", "tasks"} & set(guide.relative_to(root).parts)
     ]
 
 
@@ -84,12 +76,10 @@ def deferred_mentions() -> frozenset[str]:
     return frozenset(f"tests/{tier}/AGENTS.md" for tier in pending)
 
 
-def write_tree(root: Path, files: dict[str, str]) -> None:
-    """Create `files` under `root`."""
+def populate(repo: FakeRepo, files: dict[str, str]) -> None:
+    """Write `files` into the fake repo."""
     for name, content in files.items():
-        path = root / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        _ = path.write_text(content, encoding="utf-8")
+        repo.write(name, content)
 
 
 def test_every_package_and_tier_has_a_guide() -> None:
@@ -109,9 +99,9 @@ def test_required_tiers_are_known_tiers() -> None:
 
 
 class TestMissingGuides:
-    def test_complete_tree_has_no_findings(self, tmp_path: Path) -> None:
-        write_tree(
-            tmp_path,
+    def test_complete_tree_has_no_findings(self, repo: FakeRepo) -> None:
+        populate(
+            repo,
             {
                 "AGENTS.md": "",
                 "src/mcp_harness/__init__.py": "",
@@ -123,13 +113,13 @@ class TestMissingGuides:
             },
         )
 
-        found = missing_guides(tmp_path, ("e2e",))
+        found = missing_guides(repo.root, ("e2e",))
 
         assert found == []
 
-    def test_flags_package_tests_and_tier_without_guide(self, tmp_path: Path) -> None:
-        write_tree(
-            tmp_path,
+    def test_flags_package_tests_and_tier_without_guide(self, repo: FakeRepo) -> None:
+        populate(
+            repo,
             {
                 "AGENTS.md": "",
                 "src/mcp_harness/__init__.py": "",
@@ -138,7 +128,7 @@ class TestMissingGuides:
             },
         )
 
-        found = missing_guides(tmp_path, ("e2e",))
+        found = missing_guides(repo.root, ("e2e",))
 
         assert found == [
             "src/mcp_harness/pkg: no AGENTS.md",
@@ -146,9 +136,9 @@ class TestMissingGuides:
             "tests/e2e: no AGENTS.md",
         ]
 
-    def test_ignores_directories_that_are_not_packages(self, tmp_path: Path) -> None:
-        write_tree(
-            tmp_path,
+    def test_ignores_directories_that_are_not_packages(self, repo: FakeRepo) -> None:
+        populate(
+            repo,
             {
                 "AGENTS.md": "",
                 "src/mcp_harness/__init__.py": "",
@@ -159,22 +149,22 @@ class TestMissingGuides:
             },
         )
 
-        found = missing_guides(tmp_path, ())
+        found = missing_guides(repo.root, ())
 
         assert found == []
 
 
 class TestBadClaudeFiles:
-    def test_accepts_exact_content(self, tmp_path: Path) -> None:
-        write_tree(tmp_path, {"AGENTS.md": "", "CLAUDE.md": "@AGENTS.md\n"})
+    def test_accepts_exact_content(self, repo: FakeRepo) -> None:
+        populate(repo, {"AGENTS.md": "", "CLAUDE.md": "@AGENTS.md\n"})
 
-        found = bad_claude_files(tmp_path)
+        found = bad_claude_files(repo.root)
 
         assert found == []
 
-    def test_flags_missing_and_wrong_content(self, tmp_path: Path) -> None:
-        write_tree(
-            tmp_path,
+    def test_flags_missing_and_wrong_content(self, repo: FakeRepo) -> None:
+        populate(
+            repo,
             {
                 "AGENTS.md": "",
                 "CLAUDE.md": "@AGENTS.md\nextra\n",
@@ -182,53 +172,55 @@ class TestBadClaudeFiles:
             },
         )
 
-        found = bad_claude_files(tmp_path)
+        found = bad_claude_files(repo.root)
 
         assert found == [
             "CLAUDE.md: content must be exactly '@AGENTS.md'",
             "tests/CLAUDE.md: missing",
         ]
 
-    def test_skips_task_and_venv_trees(self, tmp_path: Path) -> None:
-        write_tree(
-            tmp_path,
-            {"tasks/reference/AGENTS.md": "", ".venv/lib/AGENTS.md": ""},
+    def test_skips_task_and_venv_trees(self, repo: FakeRepo) -> None:
+        populate(
+            repo,
+            {
+                "AGENTS.md": "",
+                "CLAUDE.md": "@AGENTS.md\n",
+                "tasks/reference/AGENTS.md": "",
+                ".venv/lib/AGENTS.md": "",
+            },
         )
 
-        found = bad_claude_files(tmp_path)
+        found = bad_claude_files(repo.root)
 
         assert found == []
 
 
 class TestDanglingGuideMentions:
-    def test_accepts_existing_mentions(self, tmp_path: Path) -> None:
-        write_tree(
-            tmp_path,
-            {"AGENTS.md": "See `tests/AGENTS.md`.", "tests/AGENTS.md": ""},
-        )
+    def test_accepts_existing_mentions(self, repo: FakeRepo) -> None:
+        populate(repo, {"AGENTS.md": "See `tests/AGENTS.md`.", "tests/AGENTS.md": ""})
 
-        found = dangling_guide_mentions(tmp_path, frozenset())
+        found = dangling_guide_mentions(repo.root, frozenset())
 
         assert found == []
 
-    def test_flags_missing_mention(self, tmp_path: Path) -> None:
-        write_tree(tmp_path, {"AGENTS.md": "See `tests/gone/AGENTS.md`."})
+    def test_flags_missing_mention(self, repo: FakeRepo) -> None:
+        populate(repo, {"AGENTS.md": "See `tests/gone/AGENTS.md`."})
 
-        found = dangling_guide_mentions(tmp_path, frozenset())
+        found = dangling_guide_mentions(repo.root, frozenset())
 
         assert found == ["AGENTS.md mentions missing tests/gone/AGENTS.md"]
 
-    def test_deferred_mention_is_allowed(self, tmp_path: Path) -> None:
-        write_tree(tmp_path, {"AGENTS.md": "See `tests/unit/AGENTS.md`."})
+    def test_deferred_mention_is_allowed(self, repo: FakeRepo) -> None:
+        populate(repo, {"AGENTS.md": "See `tests/unit/AGENTS.md`."})
 
-        found = dangling_guide_mentions(tmp_path, frozenset({"tests/unit/AGENTS.md"}))
+        found = dangling_guide_mentions(repo.root, frozenset({"tests/unit/AGENTS.md"}))
 
         assert found == []
 
-    def test_ignores_unquoted_paths(self, tmp_path: Path) -> None:
-        write_tree(tmp_path, {"AGENTS.md": "See tests/gone/AGENTS.md."})
+    def test_ignores_unquoted_paths(self, repo: FakeRepo) -> None:
+        populate(repo, {"AGENTS.md": "See tests/gone/AGENTS.md."})
 
-        found = dangling_guide_mentions(tmp_path, frozenset())
+        found = dangling_guide_mentions(repo.root, frozenset())
 
         assert found == []
 
