@@ -1,4 +1,5 @@
 import pytest
+from pydantic import BaseModel
 
 from mcp_harness.contract import (
     CREATE_TASK,
@@ -11,6 +12,15 @@ from mcp_harness.mcp_server import create_server
 from tests.conftest import connect
 
 pytestmark = pytest.mark.asyncio
+
+
+class _Schema(BaseModel):
+    properties: dict[str, object]
+    required: list[str]
+
+
+class _Advertised(BaseModel):
+    output_schema: _Schema | None
 
 
 async def test_get_task_returns_created_task() -> None:
@@ -35,7 +45,18 @@ async def test_get_task_advertises_the_task_schema() -> None:
     async with connect(create_server()) as client:
         tools = {tool.name: tool for tool in await client.list_tools()}
 
-    schema = tools[GET_TASK].output_schema
-    assert schema is not None
-    assert set(schema["properties"]) == {"task_id", "description", "status", "result"}
-    assert set(schema["required"]) == {"task_id", "description", "status"}
+    advertised = _Advertised.model_validate_json(
+        tools[GET_TASK].model_dump_json(include={"output_schema"})
+    )
+    assert advertised.output_schema is not None
+    assert set(advertised.output_schema.properties) == {
+        "task_id",
+        "description",
+        "status",
+        "result",
+    }
+    assert set(advertised.output_schema.required) == {
+        "task_id",
+        "description",
+        "status",
+    }
