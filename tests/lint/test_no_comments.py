@@ -22,7 +22,7 @@ from tests.lint.conftest import (
     python_sources,
 )
 
-SCANNED_TREES = ("src",)
+SCANNED_TREES = ("src", "tests")
 """The trees scanned for comments; widen by adding a tree name."""
 
 
