@@ -1,12 +1,12 @@
 """Tests for the interface scan behind the one-test-class-per-interface-name gate."""
 
 from pathlib import Path
-from typing import final
 
 import pytest
 
+from tests.lint.conftest import REPO_ROOT, FakeRepo
 from tests.lint.interface_scan import PACKAGE as PACKAGE_PATH
-from tests.lint.interface_scan import REPO_ROOT, InterfaceScan, Name
+from tests.lint.interface_scan import InterfaceScan, Name
 
 PACKAGE = "src/mcp_harness"
 
@@ -48,26 +48,9 @@ ANNOTATED_INIT = (
 )
 
 
-@final
-class FakeRepo:
-    """A throwaway repo tree the scan reads instead of the real one."""
-
-    def __init__(self, root: Path) -> None:
-        self.root: Path = root
-
-    def write(self, rel: str, source: str) -> None:
-        path = self.root / rel
-        path.parent.mkdir(parents=True, exist_ok=True)
-        _ = path.write_text(source, encoding="utf-8")
-
-    def store(self) -> None:
-        self.write(f"{PACKAGE}/store/__init__.py", STORE_INIT)
-        self.write(f"{PACKAGE}/store/records.py", STORE_RECORDS)
-
-
-@pytest.fixture(name="repo")
-def fake_repo(tmp_path: Path) -> FakeRepo:
-    return FakeRepo(tmp_path)
+def write_store(repo: FakeRepo) -> None:
+    repo.write(f"{PACKAGE}/store/__init__.py", STORE_INIT)
+    repo.write(f"{PACKAGE}/store/records.py", STORE_RECORDS)
 
 
 class TestInterface:
@@ -77,7 +60,7 @@ class TestInterface:
         return {(name.module_path, name.qualname) for name in names}
 
     def test_all_narrows_package_to_exported_names(self, repo: FakeRepo) -> None:
-        repo.store()
+        write_store(repo)
 
         qualnames = {qualname for _, qualname in self.qualnames(repo)}
 
@@ -140,7 +123,7 @@ class TestInterface:
     def test_exported_class_contributes_each_public_method(
         self, repo: FakeRepo
     ) -> None:
-        repo.store()
+        write_store(repo)
 
         names = InterfaceScan(repo.root).interface(repo.root / PACKAGE)
 
@@ -339,7 +322,7 @@ class TestMirror:
 
 class TestGaps:
     def test_reports_the_missing_test_class(self, repo: FakeRepo) -> None:
-        repo.store()
+        write_store(repo)
         repo.write(
             "tests/unit/store/test_records.py",
             "class TestGet:\n    pass\n\n\nclass TestLoad:\n    pass\n",
@@ -355,14 +338,14 @@ class TestGaps:
         ]
 
     def test_missing_test_module_reports_every_name(self, repo: FakeRepo) -> None:
-        repo.store()
+        write_store(repo)
 
         assert len(InterfaceScan(repo.root).gaps()) == 3
 
     def test_mirror_package_unions_the_classes_of_its_modules(
         self, repo: FakeRepo
     ) -> None:
-        repo.store()
+        write_store(repo)
         repo.write(
             "tests/unit/store/test_records/test_reads.py",
             "class TestGet:\n    pass\n\n\nclass TestLoad:\n    pass\n",
@@ -407,7 +390,7 @@ class TestStrays:
         ]
 
     def test_mirror_package_classes_count_together(self, repo: FakeRepo) -> None:
-        repo.store()
+        write_store(repo)
         repo.write(
             "tests/unit/store/test_records/test_reads.py",
             "class TestGet:\n    pass\n\n\nclass TestLoad:\n    pass\n",

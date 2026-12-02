@@ -22,7 +22,7 @@ import ast
 from pathlib import Path
 from typing import NamedTuple
 
-from tests.lint.interface_scan import python_sources
+from tests.lint.conftest import python_sources
 
 PACKAGE = "mcp_harness"
 OWNERS = frozenset({"self", "cls"})

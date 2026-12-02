@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.lint.interface_scan import REPO_ROOT
+from tests.lint.conftest import REPO_ROOT
 from tests.lint.private_names import reaches, scan
 
 

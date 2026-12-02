@@ -40,25 +40,10 @@ import ast
 from pathlib import Path
 from typing import NamedTuple, TypeIs, final
 
+from tests.lint.conftest import python_sources
+
 PACKAGE = Path("src", "mcp_harness")
 UNIT_TESTS = Path("tests", "unit")
-REPO_ROOT = Path(__file__).resolve().parents[2]
-
-
-def python_sources(directory: Path) -> list[Path]:
-    """The `.py` files under `directory`, sorted, without tool output.
-
-    A file below a directory whose name starts with `.` (`.mypy_cache`), ends
-    with `.egg-info`, or is `__pycache__` is not a source file.
-    """
-    return sorted(
-        path
-        for path in directory.rglob("*.py")
-        if not any(
-            part.startswith(".") or part.endswith(".egg-info") or part == "__pycache__"
-            for part in path.relative_to(directory).parent.parts
-        )
-    )
 
 
 class Name(NamedTuple):
