@@ -4,8 +4,7 @@ import asyncio
 from collections.abc import AsyncGenerator
 from typing import Final, final
 
-from fastmcp.exceptions import ToolError
-
+from mcp_harness.client_agent.completion_source import TaskNotFoundError
 from mcp_harness.client_agent.connection import McpUnavailableError
 from mcp_harness.contract import Task, TaskResult
 from tests.conftest import EVENT_TIMEOUT
@@ -116,7 +115,7 @@ class InMemoryCompletionSource:
             raise self._fetch_errors[task_id]
         if task_id not in self.tasks:
             msg = f"Unknown task_id: {task_id}"
-            raise ToolError(msg)
+            raise TaskNotFoundError(msg)
         return self.tasks[task_id]
 
     async def subscribe_from_now(self) -> InMemorySubscription:

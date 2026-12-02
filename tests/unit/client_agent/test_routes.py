@@ -11,6 +11,7 @@ from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from mcp_harness.client_agent.api import CompletionWiring, create_app
+from mcp_harness.client_agent.completion_source import TaskReadError
 from mcp_harness.contract import (
     COMPLETE_TASK,
     CREATE_TASK,
@@ -163,10 +164,20 @@ class TestReadTask:
         app = create_app(lambda: connect(server), server, "test", attempts=1)
         with logfire.instrument_fastapi(app):
             async with serving(app) as served:
-                with pytest.raises(ValidationError):
+                with pytest.raises(TaskReadError) as raised:
                     _ = await served.http.get("/tasks/any")
         span = server_span(capfire, "GET /tasks/{task_id}")
-        assert "pydantic_core._pydantic_core.ValidationError" in exception_types(span)
+        assert isinstance(raised.value.__cause__, ValidationError)
+        assert any(
+            event.attributes is not None
+            and "pydantic_core._pydantic_core.ValidationError"
+            in str(event.attributes.get("exception.stacktrace"))
+            for event in span.events
+        )
+        assert (
+            "mcp_harness.client_agent.completion_source.TaskReadError"
+            in exception_types(span)
+        )
 
 
 class TestStreamCompletions:

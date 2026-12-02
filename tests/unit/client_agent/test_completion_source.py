@@ -12,9 +12,10 @@ from mcp_types import CallToolRequestParams
 from pydantic import BaseModel, JsonValue
 
 from mcp_harness.client_agent.completion_source import (
-    FETCH_FAILURES,
     McpCompletionSource,
     Subscription,
+    TaskNotFoundError,
+    TaskReadError,
 )
 from mcp_harness.client_agent.connection import (
     ServerLostError,
@@ -108,8 +109,11 @@ class TestGetTask:
         async with open_events_connection(
             lambda: connect(server), attempts=1
         ) as events:
-            with pytest.raises(ToolError, match="Unknown task_id: nope"):
+            with pytest.raises(
+                TaskNotFoundError, match="Unknown task_id: nope"
+            ) as raised:
                 _ = await McpCompletionSource(events).get_task("nope")
+        assert isinstance(raised.value.__cause__, ToolError)
 
     @pytest.mark.asyncio
     async def test_raises_a_fetch_failure_for_a_result_that_breaks_the_schema(
@@ -120,8 +124,9 @@ class TestGetTask:
         async with open_events_connection(
             lambda: connect(server), attempts=1
         ) as events:
-            with pytest.raises(FETCH_FAILURES):
+            with pytest.raises(TaskReadError) as raised:
                 _ = await McpCompletionSource(events).get_task("any")
+        assert isinstance(raised.value.__cause__, RuntimeError)
 
 
 class TestSubscribeFromNow:

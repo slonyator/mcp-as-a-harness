@@ -20,9 +20,9 @@ import anyio
 import logfire
 
 from mcp_harness.client_agent.completion_source import (
-    FETCH_FAILURES,
     CompletionSource,
     Subscription,
+    TaskReadError,
 )
 from mcp_harness.client_agent.connection import (
     RETRY_INTERVAL_SECONDS,
@@ -146,7 +146,7 @@ class Completions:
         """
         try:
             task = await source.get_task(task_id)
-        except FETCH_FAILURES:
+        except TaskReadError, McpUnavailableError:
             logfire.exception("task result failed {task_id}", task_id=task_id)
             self._result(task_id).set_result(None)
         else:
