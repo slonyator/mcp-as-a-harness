@@ -1308,6 +1308,8 @@ client-agent = [
     { name = "fastapi" },
     { name = "httpx2" },
     { name = "logfire", extra = ["fastapi"] },
+    { name = "opentelemetry-api" },
+    { name = "opentelemetry-sdk" },
     { name = "pydantic-ai-slim", extra = ["anthropic", "mcp", "openai"] },
     { name = "uvicorn" },
 ]
@@ -1345,6 +1347,8 @@ requires-dist = [
     { name = "logfire", specifier = "==6.0.1" },
     { name = "logfire", extras = ["fastapi"], marker = "extra == 'client-agent'", specifier = "==6.0.1" },
     { name = "mcp", specifier = "==2.3.0" },
+    { name = "opentelemetry-api", marker = "extra == 'client-agent'", specifier = "==1.45.2" },
+    { name = "opentelemetry-sdk", marker = "extra == 'client-agent'", specifier = "==1.45.2" },
     { name = "pydantic", specifier = "==2.14.4" },
     { name = "pydantic-ai-slim", extras = ["mcp", "openai", "anthropic"], marker = "extra == 'client-agent'", specifier = "==2.77.0" },
     { name = "pydantic-ai-slim", extras = ["mcp", "openai", "anthropic"], marker = "extra == 'server-agent'", specifier = "==2.77.0" },
