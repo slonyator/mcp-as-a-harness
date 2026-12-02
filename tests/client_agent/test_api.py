@@ -42,6 +42,7 @@ async def test_post_tasks_creates_a_pending_task_and_returns_its_id() -> None:
     assert scripted.prompts == ["Summarize this text."]
     assert task.description == "Summarize this text."
     assert task.status == "pending"
+    assert scripted.tool_names == [[CREATE_TASK], [CREATE_TASK]]
 
 
 @pytest.mark.parametrize("payload", [{"text": ""}, {"text": " \n\t "}, {}])
@@ -58,7 +59,6 @@ async def test_post_tasks_rejects_blank_text_without_running_the_model(
     assert rejected.status_code == 422
     assert accepted.status_code == 201
     assert scripted.prompts == ["Some text."]
-    assert scripted.tool_names == [[CREATE_TASK], [CREATE_TASK]]
 
 
 def _only_talks(_messages: list[ModelMessage], _info: AgentInfo) -> ModelResponse:
