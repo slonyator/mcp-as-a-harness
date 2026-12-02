@@ -35,7 +35,7 @@ async def test_get_task_advertises_the_task_schema() -> None:
     async with connect(create_server()) as client:
         tools = {tool.name: tool for tool in await client.list_tools()}
 
-    advertised = tools[GET_TASK].model_dump_json(include={"output_schema"})
-    expected = tools[CREATE_TASK].model_dump_json(include={"output_schema"})
-    assert advertised == expected
-    assert '"task_id"' in advertised
+    schema = tools[GET_TASK].output_schema
+    assert schema is not None
+    assert set(schema["properties"]) == {"task_id", "description", "status", "result"}
+    assert set(schema["required"]) == {"task_id", "description", "status"}
