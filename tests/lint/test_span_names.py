@@ -17,22 +17,14 @@ import ast
 from collections.abc import Iterable
 from pathlib import Path
 
-from tests.lint.conftest import REPO_ROOT, FakeRepo, python_files, python_sources
-
-OPENER_OWNER = "logfire"
-OPENER_NAMES = frozenset(
-    {
-        "span",
-        "trace",
-        "debug",
-        "info",
-        "notice",
-        "warning",
-        "error",
-        "fatal",
-        "exception",
-    }
+from tests.lint.conftest import (
+    REPO_ROOT,
+    FakeRepo,
+    is_logfire_opener,
+    python_files,
+    python_sources,
 )
+
 LINT_TESTS = REPO_ROOT / "tests" / "lint"
 
 
@@ -46,21 +38,11 @@ class SpanNames:
             for source in sources
             for call in ast.walk(ast.parse(source))
             if isinstance(call, ast.Call)
-            and SpanNames.is_opener(call)
+            and is_logfire_opener(call)
             and call.args
             and isinstance(call.args[0], ast.Constant)
             and isinstance(call.args[0].value, str)
         }
-
-    @staticmethod
-    def is_opener(call: ast.Call) -> bool:
-        func = call.func
-        return (
-            isinstance(func, ast.Attribute)
-            and isinstance(func.value, ast.Name)
-            and func.value.id == OPENER_OWNER
-            and func.attr in OPENER_NAMES
-        )
 
     @staticmethod
     def literals(sources: Iterable[str]) -> set[str]:

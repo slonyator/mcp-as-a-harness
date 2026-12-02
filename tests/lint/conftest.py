@@ -58,6 +58,32 @@ class ViolationChecker(ast.NodeVisitor):
         return checker.violations
 
 
+LOGFIRE_OPENERS = frozenset(
+    {
+        "span",
+        "trace",
+        "debug",
+        "info",
+        "notice",
+        "warning",
+        "error",
+        "fatal",
+        "exception",
+    }
+)
+
+
+def is_logfire_opener(call: ast.Call) -> bool:
+    """Whether `call` is `logfire.<opener>(...)`, which opens a span or log record."""
+    func = call.func
+    return (
+        isinstance(func, ast.Attribute)
+        and isinstance(func.value, ast.Name)
+        and func.value.id == "logfire"
+        and func.attr in LOGFIRE_OPENERS
+    )
+
+
 def fail_on_violations(
     path: Path,
     violations: list[Violation],
