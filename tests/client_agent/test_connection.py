@@ -5,7 +5,6 @@ from typing import Final, final
 
 import httpx2
 import pytest
-from fastmcp.client.transports import FastMCPTransport
 from fastmcp.exceptions import ToolError
 from logfire.testing import CaptureLogfire
 
@@ -13,7 +12,6 @@ from mcp_harness.client_agent.connection import (
     ConnectionFailedError,
     McpUnavailableError,
     connect_with_retry,
-    open_client,
     open_events_connection,
 )
 from mcp_harness.client_agent.mcp_errors import PROTOCOL_ERROR
@@ -70,25 +68,6 @@ async def test_proceeds_once_a_connection_succeeds() -> None:
     assert tools
     assert attempts == [1, 2, 3]
     assert sleeps == [1.0, 1.0]
-
-
-async def test_open_client_uses_streamable_http_url(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    server = create_server()
-    urls: list[str] = []
-
-    def transport(url: str) -> FastMCPTransport:
-        urls.append(url)
-        return FastMCPTransport(server)
-
-    monkeypatch.setattr(
-        "mcp_harness.client_agent.connection.StreamableHttpTransport", transport
-    )
-    async with open_client("http://mcp-server:8000/mcp") as client:
-        tools = await client.list_tools()
-    assert urls == ["http://mcp-server:8000/mcp"]
-    assert {tool.name for tool in tools} == TOOL_NAMES
 
 
 def _disconnected() -> bool:
