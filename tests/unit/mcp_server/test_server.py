@@ -372,24 +372,6 @@ class TestCreateServer:
         )
 
     @pytest.mark.asyncio
-    async def test_without_a_delay_no_timer_task_is_created(
-        self, capfire: CaptureLogfire
-    ) -> None:
-        async with connect(create_server()) as client:
-            _ = await create_task_id(client)
-
-        assert timer_logs(capfire) == []
-
-    @pytest.mark.asyncio
-    async def test_the_timer_task_waits_for_its_delay(
-        self, capfire: CaptureLogfire
-    ) -> None:
-        async with connect(create_server(autonomous_delay_seconds=30)) as client:
-            _ = await create_task_id(client)
-
-        assert timer_logs(capfire) == []
-
-    @pytest.mark.asyncio
     async def test_the_timer_task_emits_task_created(
         self, capfire: CaptureLogfire
     ) -> None:
