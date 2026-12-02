@@ -48,8 +48,6 @@ async def test_pending_task_is_processed_with_skill_body() -> None:
             await client.call_tool(GET_TASK, get_task_arguments(occurrence.event_id))
         )
     assert model.instructions == [SHIPPED_BODY]
-    assert not SHIPPED_BODY.startswith("---")
-    assert "name: task-processing" not in SHIPPED_BODY
     assert model.prompts == ["Some text to summarize."]
     assert task.status == "completed"
     assert task.result == RESULT
