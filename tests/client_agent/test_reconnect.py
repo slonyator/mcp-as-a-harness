@@ -98,24 +98,6 @@ async def test_get_task_works_after_mcp_server_restart(
     assert connection_logs(capfire) == [(LOST, WARN, None), (REOPENED, INFO, 1)]
 
 
-async def test_events_streams_completions_after_mcp_server_restart(
-    capfire: CaptureLogfire,
-) -> None:
-    with tolerate_unclosed_push_stream():
-        async with RestartableMcpServer() as mcp, serving(_app(mcp)) as served:
-            await _stop_under_an_open_stream(mcp, served, capfire)
-            await mcp.start()
-            async with served.events() as stream:
-                async with open_client(mcp.url) as worker:
-                    task = await create_and_complete(worker, "After the restart.")
-                event = await stream.next_event()
-    assert stream.status == 200
-    assert (event["event"], event["id"]) == ("task.completed", task.task_id)
-    assert Task.model_validate_json(event["data"]) == task
-    assert logged_task_ids(capfire, "task result {task_id}") == [task.task_id]
-    assert logs(capfire, "completion listener failed") == []
-
-
 async def test_every_completion_after_an_outage_is_logged_once(
     capfire: CaptureLogfire,
 ) -> None:
@@ -283,9 +265,12 @@ async def test_a_server_restart_leaves_no_error_level_record(
                 async with open_client(mcp.url) as worker:
                     task = await create_and_complete(worker, "After the restart.")
                 event = await stream.next_event()
-    assert event["id"] == task.task_id
+    assert stream.status == 200
+    assert (event["event"], event["id"]) == ("task.completed", task.task_id)
+    assert Task.model_validate_json(event["data"]) == task
     assert connection_logs(capfire) == [(LOST, WARN, None), (REOPENED, INFO, 1)]
     assert logged_task_ids(capfire, "task result {task_id}") == [task.task_id]
+    assert logs(capfire, "completion listener failed") == []
     assert _error_records(capfire) == []
     # The streams that the restart cut are there, as warnings.
     lost = [
