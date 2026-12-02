@@ -7,8 +7,7 @@ from typing import Final
 from tests.lint.conftest import REPO_ROOT, FakeRepo, guide_files
 
 PACKAGE_ROOT: Final = Path("src") / "mcp_harness"
-TIERS: Final = ("unit", "lint", "integration", "e2e")
-REQUIRED_TIERS: Final = ("lint", "integration", "e2e")
+REQUIRED_TIERS: Final = ("unit", "lint", "integration", "e2e")
 CLAUDE_CONTENT: Final = "@AGENTS.md\n"
 _GUIDE_PATH: Final = re.compile(r"`([^`\s]+/AGENTS\.md)`")
 
@@ -60,20 +59,14 @@ def mentions_in(guide: Path) -> list[str]:
     return [match[1] for match in _GUIDE_PATH.finditer(text)]
 
 
-def dangling_guide_mentions(root: Path, deferred: frozenset[str]) -> list[str]:
+def dangling_guide_mentions(root: Path) -> list[str]:
     """Name each backticked `*/AGENTS.md` path a guide mentions that is absent."""
     return [
         f"{guide.relative_to(root)} mentions missing {mention}"
         for guide in guide_files(root)
         for mention in mentions_in(guide)
-        if mention not in deferred and not (root / mention).is_file()
+        if not (root / mention).is_file()
     ]
-
-
-def deferred_mentions() -> frozenset[str]:
-    """Guides of tiers that land from other branches, until they are required."""
-    pending = (tier for tier in TIERS if tier not in REQUIRED_TIERS)
-    return frozenset(f"tests/{tier}/AGENTS.md" for tier in pending)
 
 
 def populate(repo: FakeRepo, files: dict[str, str]) -> None:
@@ -91,11 +84,7 @@ def test_every_guide_has_a_claude_file() -> None:
 
 
 def test_every_mentioned_guide_exists() -> None:
-    assert dangling_guide_mentions(REPO_ROOT, deferred_mentions()) == []
-
-
-def test_required_tiers_are_known_tiers() -> None:
-    assert set(REQUIRED_TIERS) <= set(TIERS)
+    assert dangling_guide_mentions(REPO_ROOT) == []
 
 
 class TestMissingGuides:
@@ -199,31 +188,20 @@ class TestDanglingGuideMentions:
     def test_accepts_existing_mentions(self, repo: FakeRepo) -> None:
         populate(repo, {"AGENTS.md": "See `tests/AGENTS.md`.", "tests/AGENTS.md": ""})
 
-        found = dangling_guide_mentions(repo.root, frozenset())
+        found = dangling_guide_mentions(repo.root)
 
         assert found == []
 
     def test_flags_missing_mention(self, repo: FakeRepo) -> None:
         populate(repo, {"AGENTS.md": "See `tests/gone/AGENTS.md`."})
 
-        found = dangling_guide_mentions(repo.root, frozenset())
+        found = dangling_guide_mentions(repo.root)
 
         assert found == ["AGENTS.md mentions missing tests/gone/AGENTS.md"]
-
-    def test_deferred_mention_is_allowed(self, repo: FakeRepo) -> None:
-        populate(repo, {"AGENTS.md": "See `tests/unit/AGENTS.md`."})
-
-        found = dangling_guide_mentions(repo.root, frozenset({"tests/unit/AGENTS.md"}))
-
-        assert found == []
 
     def test_ignores_unquoted_paths(self, repo: FakeRepo) -> None:
         populate(repo, {"AGENTS.md": "See tests/gone/AGENTS.md."})
 
-        found = dangling_guide_mentions(repo.root, frozenset())
+        found = dangling_guide_mentions(repo.root)
 
         assert found == []
-
-
-def test_only_the_unit_tier_is_deferred() -> None:
-    assert deferred_mentions() == frozenset({"tests/unit/AGENTS.md"})
