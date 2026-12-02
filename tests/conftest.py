@@ -10,11 +10,7 @@ from typing import final
 import pytest
 from fastmcp import Client, FastMCP
 from fastmcp.client.transports import FastMCPTransport
-from fastmcp_events import (
-    EventOccurrence,
-    EventsClientExtension,
-    EventSubscription,
-)
+from fastmcp_events import EventOccurrence, EventsClientExtension, EventSubscription
 from logfire.testing import CaptureLogfire
 from pydantic_ai import models
 
@@ -22,7 +18,7 @@ from mcp_harness.contract import subscribe
 
 
 @final
-class _Tolerance:
+class Tolerance:
     """Reference-counted owner of the process-global warnings filter."""
 
     def __init__(self) -> None:
@@ -31,16 +27,15 @@ class _Tolerance:
 
 
 type InMemoryClient = Client[FastMCPTransport]
-
 EVENT_TIMEOUT = 5.0
-_ACTIVATION_POLLS = 500
-_ACTIVATION_POLL_SECONDS = 0.01
-_UNCLOSED_STREAM = r"Unclosed <MemoryObjectReceiveStream at "
-_tolerance = _Tolerance()
+ACTIVATION_POLLS = 500
+ACTIVATION_POLL_SECONDS = 0.01
+UNCLOSED_STREAM = "Unclosed <MemoryObjectReceiveStream at "
+tolerance = Tolerance()
 
 
 @pytest.fixture(autouse=True)
-def _isolate(capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch) -> None:
+def isolate(capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch) -> None:
     """Block real model requests and capture Logfire in memory for every test."""
     monkeypatch.setattr(models, "ALLOW_MODEL_REQUESTS", False)
     _ = capfire
@@ -57,10 +52,10 @@ async def connect(server: FastMCP[None]) -> AsyncGenerator[InMemoryClient]:
 
 async def wait_until_active(subscription: EventSubscription) -> None:
     """Wait until the server has opened the stream and sent its start cursor."""
-    for _ in range(_ACTIVATION_POLLS):
+    for _ in range(ACTIVATION_POLLS):
         if subscription.cursor is not None:
             return
-        await asyncio.sleep(_ACTIVATION_POLL_SECONDS)
+        await asyncio.sleep(ACTIVATION_POLL_SECONDS)
     msg = f"subscription to {subscription.name} never became active"
     raise AssertionError(msg)
 
@@ -73,20 +68,21 @@ def tolerate_unclosed_push_stream() -> Generator[None]:
     so overlapping or out-of-order scopes in different tasks stay protected.
     The last one out also collects garbage, so a stream kept alive by a
     reference cycle warns while the filter is still in place.
+
+    fastmcp-events 4.2.6 never closes a push stream's receive side.
     """
-    if _tolerance.users == 0:
-        _tolerance.scope = warnings.catch_warnings()
-        _tolerance.scope.__enter__()
-        # fastmcp-events 4.2.6 never closes a push stream's receive side.
-        warnings.filterwarnings("ignore", _UNCLOSED_STREAM, ResourceWarning)
-    _tolerance.users += 1
+    if tolerance.users == 0:
+        tolerance.scope = warnings.catch_warnings()
+        tolerance.scope.__enter__()
+        warnings.filterwarnings("ignore", UNCLOSED_STREAM, ResourceWarning)
+    tolerance.users += 1
     try:
         yield
     finally:
-        _tolerance.users -= 1
-        if _tolerance.users == 0:
+        tolerance.users -= 1
+        if tolerance.users == 0:
             _ = gc.collect()
-            _tolerance.scope.__exit__(None, None, None)
+            tolerance.scope.__exit__(None, None, None)
 
 
 async def collect(subscription: EventSubscription, count: int) -> list[EventOccurrence]:

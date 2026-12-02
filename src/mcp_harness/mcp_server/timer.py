@@ -2,7 +2,6 @@
 
 import asyncio
 import math
-from asyncio import sleep
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager, suppress
 from typing import Final, final
@@ -46,7 +45,7 @@ class AutonomousTimer:
         self._task: asyncio.Task[None] | None = None
 
     async def _run(self, delay_seconds: float) -> None:
-        await sleep(delay_seconds)
+        await asyncio.sleep(delay_seconds)
         await self._fire()
 
     @asynccontextmanager
