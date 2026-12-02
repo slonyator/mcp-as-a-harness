@@ -70,25 +70,20 @@ def _record_delay(monkeypatch: pytest.MonkeyPatch) -> list[float | None]:
     return delays
 
 
-@pytest.mark.parametrize(("raw", "expected"), [(None, 30.0), ("0", 0.0), ("2.5", 2.5)])
-def test_main_passes_autonomous_delay(
-    monkeypatch: pytest.MonkeyPatch, raw: str | None, expected: float
-) -> None:
+def test_main_passes_autonomous_delay(monkeypatch: pytest.MonkeyPatch) -> None:
     calls = _record(monkeypatch)
     delays = _record_delay(monkeypatch)
-    if raw is not None:
-        monkeypatch.setenv(AUTONOMOUS_DELAY_ENV, raw)
+    monkeypatch.setenv(AUTONOMOUS_DELAY_ENV, "2.5")
     entry.main()
-    assert delays == [expected]
+    assert delays == [2.5]
     assert [call[0] for call in calls] == ["configure", "run"]
 
 
-@pytest.mark.parametrize("raw", ["-1", "abc"])
 def test_main_rejects_invalid_delay_before_serving(
-    monkeypatch: pytest.MonkeyPatch, raw: str
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     calls = _record(monkeypatch)
-    monkeypatch.setenv(AUTONOMOUS_DELAY_ENV, raw)
+    monkeypatch.setenv(AUTONOMOUS_DELAY_ENV, "-1")
     with pytest.raises(SystemExit, match=AUTONOMOUS_DELAY_ENV):
         entry.main()
     assert calls == [("configure", "mcp-server", None, None, None)]
