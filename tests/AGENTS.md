@@ -9,7 +9,7 @@ directory.
 |---|---|---|---|
 | `unit/` | `make check` | Behavior of one `src/mcp_harness/` interface in process, no network, at full branch coverage | `tests/unit/AGENTS.md` |
 | `lint/` | `make check` | Repo-wide structural gates over the source tree and the guides | `tests/lint/AGENTS.md` |
-| `integration/` | `make check` | The client app, the MCP server and the event agent together in one process, with a fake model | `tests/integration/AGENTS.md` |
+| `integration/` | `make check` | The client app, the MCP server and the event agent together in one process, with a fake model, plus each service's entry point and the restart of a running server | `tests/integration/AGENTS.md` |
 | `e2e/` | `make e2e` | The real Compose stack with a real model | `tests/e2e/AGENTS.md` |
 
 A new tier directory gets its own `AGENTS.md` and a row here.

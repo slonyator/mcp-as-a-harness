@@ -57,6 +57,12 @@ run `make check` before you push.
 - **Every span or log name `src/` opens is a string literal and is asserted in
   `tests/`** (`tests/lint/test_span_names.py`,
   `tests/lint/test_logfire_literal_names.py`).
+- **Unit tests mirror `src/mcp_harness/`, one class per public interface
+  name** (`tests/lint/interface_scan.py`).
+- **No test touches a private name of `mcp_harness`**
+  (`tests/lint/private_names.py`).
+- **Entry points and multi-package wiring are tested in `tests/integration/`**,
+  never in `tests/unit/`.
 
 ## Working agreements
 
