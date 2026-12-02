@@ -34,12 +34,6 @@ class Allowed(NamedTuple):
 
 
 _ALLOWLIST: dict[str, tuple[Allowed, ...]] = {
-    "src/mcp_harness/contract.py": (
-        Allowed(
-            "dict[str, object]",
-            "dict is invariant: a narrower value type breaks callers typed with it",
-        ),
-    ),
     "src/mcp_harness/client_agent/agent.py": (
         Allowed(
             "Model[object]",

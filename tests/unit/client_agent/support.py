@@ -1,7 +1,7 @@
 """Client-agent test support: a scripted model, a worker and telemetry checks."""
 
 import asyncio
-from collections.abc import Awaitable, Callable, Generator
+from collections.abc import Awaitable, Callable, Generator, Mapping
 from contextlib import contextmanager
 from typing import Final, final, override
 
@@ -15,7 +15,8 @@ from fastmcp_events import EventOccurrence, EventsExtension
 from logfire.testing import CaptureLogfire
 from mcp_types import CallToolRequestParams
 from opentelemetry.sdk.trace import ReadableSpan
-from pydantic import TypeAdapter
+from opentelemetry.util.types import AttributeValue
+from pydantic import JsonValue, TypeAdapter
 from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, TextPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
@@ -71,10 +72,10 @@ async def wait_for_logs(capfire: CaptureLogfire, template: str, count: int) -> N
     raise AssertionError(msg)
 
 
-def logged_task_ids(capfire: CaptureLogfire, template: str) -> list[object]:
+def logged_task_ids(capfire: CaptureLogfire, template: str) -> list[str]:
     """The `task_id` of every captured log with `template`, in order."""
     return [
-        log.attributes["task_id"]
+        str(log.attributes["task_id"])
         for log in logs(capfire, template)
         if log.attributes is not None
     ]
@@ -157,7 +158,9 @@ def assert_request_span_holds_its_subscription(capfire: CaptureLogfire) -> None:
     assert poll.parent.trace_id == context.trace_id
 
 
-def connection_logs(capfire: CaptureLogfire) -> list[tuple[str, object, object]]:
+def connection_logs(
+    capfire: CaptureLogfire,
+) -> list[tuple[str, AttributeValue, AttributeValue | None]]:
     """The events connection's logs: message, level number and `attempt`."""
     return [
         (
@@ -170,14 +173,14 @@ def connection_logs(capfire: CaptureLogfire) -> list[tuple[str, object, object]]
     ]
 
 
-def tool_call(tool_name: str, arguments: dict[str, object]) -> ModelResponse:
-    part: dict[str, object] = {
+def tool_call(tool_name: str, arguments: Mapping[str, JsonValue]) -> ModelResponse:
+    part: dict[str, JsonValue] = {
         "part_kind": "tool-call",
         "tool_name": tool_name,
-        "args": arguments,
+        "args": dict(arguments),
     }
-    parts: list[dict[str, object]] = [part]
-    response: dict[str, object] = {"parts": parts}
+    parts: list[JsonValue] = [part]
+    response: dict[str, JsonValue] = {"parts": parts}
     return RESPONSE.validate_python(response)
 
 

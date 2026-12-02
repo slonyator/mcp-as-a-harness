@@ -10,6 +10,7 @@ from fastmcp_events import EventOccurrence, EventSubscription
 from pydantic import (
     BaseModel,
     Field,
+    JsonValue,
     StringConstraints,
     TypeAdapter,
     model_validator,
@@ -96,19 +97,22 @@ def subscribe[TransportT: ClientTransport](
     )
 
 
-def create_task_arguments(description: str) -> dict[str, object]:
+_JSON: Final = TypeAdapter(JsonValue)
+
+
+def create_task_arguments(description: str) -> dict[str, JsonValue]:
     """Build create_task arguments."""
     return {"description": description}
 
 
-def get_task_arguments(task_id: str) -> dict[str, object]:
+def get_task_arguments(task_id: str) -> dict[str, JsonValue]:
     """Build get_task arguments."""
     return {"task_id": task_id}
 
 
-def complete_task_arguments(task_id: str, result: TaskResult) -> dict[str, object]:
+def complete_task_arguments(task_id: str, result: TaskResult) -> dict[str, JsonValue]:
     """Build complete_task arguments with the result as a JSON object."""
-    return {"task_id": task_id, "result": result}
+    return {"task_id": task_id, "result": _JSON.validate_json(result.model_dump_json())}
 
 
 def task_created_from(occurrence: EventOccurrence) -> TaskCreated:
