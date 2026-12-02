@@ -4,12 +4,10 @@ import re
 from pathlib import Path
 from typing import Final
 
-import pytest
-
 REPO_ROOT: Final = Path(__file__).resolve().parents[2]
 PACKAGE_ROOT: Final = Path("src") / "mcp_harness"
 TIERS: Final = ("unit", "lint", "integration", "e2e")
-REQUIRED_TIERS: Final = ("integration", "e2e")
+REQUIRED_TIERS: Final = ("lint", "integration", "e2e")
 CLAUDE_CONTENT: Final = "@AGENTS.md\n"
 _GUIDE_PATH: Final = re.compile(r"`([^`\s]+/AGENTS\.md)`")
 
@@ -235,6 +233,5 @@ class TestDanglingGuideMentions:
         assert found == []
 
 
-@pytest.mark.parametrize("tier", ["unit", "lint"])
-def test_deferred_tiers_are_the_ones_not_required(tier: str) -> None:
-    assert f"tests/{tier}/AGENTS.md" in deferred_mentions()
+def test_only_the_unit_tier_is_deferred() -> None:
+    assert deferred_mentions() == frozenset({"tests/unit/AGENTS.md"})
