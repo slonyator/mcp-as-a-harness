@@ -61,6 +61,15 @@ async def _record_created_task(
     return result
 
 
+async def _no_headers(_ctx: RunContext[CreatedTasks]) -> None:
+    """Send no extra headers.
+
+    A function-valued `headers` makes every run open and close its own MCP
+    connection, so one that died in an outage never outlives the request that
+    found it.
+    """
+
+
 def create_agent(
     server: MCPToolsetClient, model: Model[object] | str
 ) -> Agent[CreatedTasks, str]:
@@ -74,6 +83,7 @@ def create_agent(
                 local=None if isinstance(server, str) else server,
                 allowed_tools=[CREATE_TASK],
                 include_instructions=False,
+                headers=_no_headers,
             ),
             _hooks,
         ],

@@ -11,7 +11,7 @@ when it fails to reopen a subscription on a session that has just closed.
 
 import asyncio
 import functools
-from typing import final, override
+from typing import Final, final, override
 
 import httpx2
 import pytest
@@ -22,7 +22,9 @@ from logfire.testing import CaptureLogfire
 from mcp_types import CallToolRequestParams
 from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.trace import StatusCode
+from pydantic import TypeAdapter
 
+from mcp_harness.client_agent.agent import Submission
 from mcp_harness.client_agent.api import create_app
 from mcp_harness.client_agent.connection import open_client
 from mcp_harness.contract import (
@@ -56,6 +58,9 @@ pytestmark = [
         "ignore:Unclosed <MemoryObjectSendStream:ResourceWarning"
     ),
 ]
+
+
+SUBMISSION: Final = TypeAdapter(Submission)
 
 
 def app_for(mcp: RestartableMcpServer) -> FastAPI:
@@ -297,3 +302,51 @@ async def test_a_server_restart_leaves_no_error_level_record(
         and ((span.attributes or {}).get("rpc.response.status_code") == "-32000")
     ]
     assert lost == [WARN, WARN]
+
+
+async def test_a_post_during_an_outage_gets_503(capfire: CaptureLogfire) -> None:
+    with tolerate_unclosed_push_stream():
+        async with RestartableMcpServer() as mcp, serving(app_for(mcp)) as served:
+            await mcp.stop()
+            async with asyncio.timeout(EVENT_TIMEOUT):
+                response = await served.post_task({"text": "During the outage."})
+    assert_unavailable(response)
+    assert not [
+        span
+        for span in capfire.exporter.exported_spans
+        if span.name.startswith("POST /tasks")
+        and any(event.name == "exception" for event in span.events)
+    ]
+
+
+async def test_a_post_after_an_outage_creates_a_task() -> None:
+    with tolerate_unclosed_push_stream():
+        async with RestartableMcpServer() as mcp, serving(app_for(mcp)) as served:
+            await mcp.stop()
+            async with asyncio.timeout(EVENT_TIMEOUT):
+                during = await served.post_task({"text": "During the outage."})
+            await mcp.start()
+            created = [
+                await served.post_task({"text": "After the outage."}),
+                await served.post_task({"text": "Once more."}),
+            ]
+            found = [
+                await served.http.get(
+                    f"/tasks/{SUBMISSION.validate_json(response.content).task_id}"
+                )
+                for response in created
+            ]
+    assert_unavailable(during)
+    assert [response.status_code for response in created] == [201, 201]
+    assert [response.status_code for response in found] == [200, 200]
+
+
+async def test_a_post_after_an_idle_restart_creates_a_task(
+    capfire: CaptureLogfire,
+) -> None:
+    async with RestartableMcpServer() as mcp, serving(app_for(mcp)) as served:
+        await mcp.stop()
+        await mcp.start()
+        response = await served.post_task({"text": "After the restart."})
+    assert response.status_code == 201
+    assert connection_logs(capfire) == []
