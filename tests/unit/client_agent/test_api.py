@@ -10,8 +10,8 @@ from mcp_harness.client_agent.api import create_app
 from mcp_harness.client_agent.connection import ConnectionFailedError
 from mcp_harness.mcp_server import create_server
 from tests.conftest import InMemoryClient, connect
-from tests.unit.client_agent.asgi import serving
-from tests.unit.client_agent.support import CreateTaskModel
+from tests.support.asgi import serving
+from tests.support.client_agent import CreateTaskModel
 
 
 def recording_server(events: list[str]) -> FastMCP[None]:

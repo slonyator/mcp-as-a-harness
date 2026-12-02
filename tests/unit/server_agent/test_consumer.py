@@ -35,7 +35,7 @@ from tests.conftest import (
     tolerate_unclosed_push_stream,
 )
 from tests.spans import logs
-from tests.unit.server_agent.helpers import (
+from tests.support.server_agent import (
     RESULT,
     FakeOpener,
     FakeStream,

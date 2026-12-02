@@ -19,7 +19,7 @@ from mcp_harness.client_agent.server import Server
 from mcp_harness.client_agent.streams import OpenStreams
 from mcp_harness.mcp_server import create_server
 from tests.conftest import EVENT_TIMEOUT, connect, tolerate_unclosed_push_stream
-from tests.unit.client_agent.support import (
+from tests.support.client_agent import (
     assert_request_span_holds_its_subscription,
     create_and_complete,
     instrumented,

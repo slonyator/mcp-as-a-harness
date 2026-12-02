@@ -18,9 +18,9 @@ from mcp_harness.mcp_server.timer import AUTONOMOUS_DESCRIPTION
 from mcp_harness.server_agent.consumer import consume
 from tests.conftest import EVENT_TIMEOUT, connect, tolerate_unclosed_push_stream
 from tests.spans import logs
-from tests.unit.client_agent.asgi import serving
-from tests.unit.client_agent.support import REPLY, CreateTaskModel
-from tests.unit.server_agent.helpers import RESULT, RecordingModel, connect_agent
+from tests.support.asgi import serving
+from tests.support.client_agent import REPLY, CreateTaskModel
+from tests.support.server_agent import RESULT, RecordingModel, connect_agent
 
 pytestmark = pytest.mark.asyncio
 TEXT: Final = "MCP lets agents share tools, events and skills through one server."

@@ -42,8 +42,8 @@ from mcp_harness.contract import (
 from mcp_harness.mcp_server import create_server
 from tests.conftest import EVENT_TIMEOUT, connect, tolerate_unclosed_push_stream
 from tests.spans import exception_types, logs, server_span
-from tests.unit.client_agent.asgi import serving
-from tests.unit.client_agent.support import (
+from tests.support.asgi import serving
+from tests.support.client_agent import (
     REPLY,
     CreateTaskModel,
     assert_request_span_holds_its_subscription,

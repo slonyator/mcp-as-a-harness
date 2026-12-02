@@ -39,8 +39,8 @@ from tests.conftest import (
     tolerate_unclosed_push_stream,
 )
 from tests.spans import logs
-from tests.unit.client_agent.asgi import serving
-from tests.unit.client_agent.support import (
+from tests.support.asgi import serving
+from tests.support.client_agent import (
     completed_occurrences,
     counted_server,
     create_and_complete,

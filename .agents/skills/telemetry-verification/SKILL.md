@@ -173,7 +173,7 @@ Nothing keeps running. Records stay in Logfire; the run id selects them.
 - FastAPI records a client disconnect during a stream as an error span
   (`error.type = ConnectionError`) on a 200 response. A test that ends its
   stream by disconnecting shows it; end the last stream the way the server's
-  shutdown does (`tests/unit/client_agent/asgi.py`).
+  shutdown does (`tests/support/asgi.py`).
 - A request over a real loopback socket carries no trace context into the
   server it reaches; its spans appear outside the test trace.
 - Every record is also in memory: a trace shows what the in-memory capture

@@ -19,7 +19,7 @@ from mcp_harness.mcp_server import create_server
 from mcp_harness.mcp_server.server import SKILLS_DIR
 from mcp_harness.server_agent.processing import build_agent, process_task_created
 from tests.spans import logs
-from tests.unit.server_agent.helpers import (
+from tests.support.server_agent import (
     RESULT,
     RecordingModel,
     connect_agent,

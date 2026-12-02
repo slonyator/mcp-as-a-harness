@@ -18,8 +18,8 @@ from mcp_harness.contract import (
 )
 from mcp_harness.mcp_server import create_server
 from tests.conftest import EVENT_TIMEOUT, connect
-from tests.unit.client_agent.http_server import RestartableMcpServer
-from tests.unit.client_agent.support import REPLY, CreateTaskModel
+from tests.support.client_agent import REPLY, CreateTaskModel
+from tests.support.http_server import RestartableMcpServer
 
 
 def only_talks(_messages: list[ModelMessage], _info: AgentInfo) -> ModelResponse:

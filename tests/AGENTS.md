@@ -21,6 +21,8 @@ A new tier directory gets its own `AGENTS.md` and a row here.
   in memory, so no test calls a model or sends telemetry unless it is `e2e/`.
 - `tests/spans.py` holds the readers for captured spans and logs. Tests assert
   on telemetry through it.
+- `tests/support/` holds the helper modules and fakes that tests import. It is
+  not a tier and holds no tests; no tier imports a helper from another tier.
 
 ## Telemetry
 

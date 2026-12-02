@@ -21,8 +21,8 @@ from mcp_harness.client_agent.mcp_errors import PROTOCOL_ERROR
 from mcp_harness.contract import COMPLETE_TASK, CREATE_TASK, GET_TASK
 from mcp_harness.mcp_server import create_server
 from tests.conftest import EVENT_TIMEOUT, InMemoryClient, connect
-from tests.unit.client_agent.http_server import RestartableMcpServer
-from tests.unit.client_agent.support import INFO, LOST, REOPENED, WARN, connection_logs
+from tests.support.client_agent import INFO, LOST, REOPENED, WARN, connection_logs
+from tests.support.http_server import RestartableMcpServer
 
 TOOL_NAMES: Final = {CREATE_TASK, GET_TASK, COMPLETE_TASK}
 

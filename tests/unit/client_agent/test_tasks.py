@@ -10,7 +10,7 @@ from mcp_harness.client_agent.tasks import McpTasks
 from mcp_harness.contract import CREATE_TASK, create_task_arguments, task_from_result
 from mcp_harness.mcp_server import create_server
 from tests.conftest import EVENT_TIMEOUT, connect, tolerate_unclosed_push_stream
-from tests.unit.client_agent.support import create_and_complete
+from tests.support.client_agent import create_and_complete
 
 
 class TestGet:
