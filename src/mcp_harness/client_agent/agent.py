@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 
+import httpx2
 from pydantic_ai import Agent, RunContext
 from pydantic_ai.capabilities import MCP
 from pydantic_ai.capabilities.hooks import Hooks
@@ -27,6 +28,10 @@ class Submission:
 
 class NoTaskCreatedError(Exception):
     """The model finished its run without a successful create_task call."""
+
+
+class AgentUnavailableError(Exception):
+    """The MCP server could not be reached for an agent run."""
 
 
 @dataclass(slots=True)
@@ -56,6 +61,15 @@ async def _record_created_task(
     return result
 
 
+async def _no_headers(_ctx: RunContext[CreatedTasks]) -> None:
+    """Send no extra headers.
+
+    A function-valued `headers` makes every run open and close its own MCP
+    connection, so one that died in an outage never outlives the request that
+    found it.
+    """
+
+
 def create_agent(
     server: MCPToolsetClient, model: Model[object] | str
 ) -> Agent[CreatedTasks, str]:
@@ -69,6 +83,7 @@ def create_agent(
                 local=None if isinstance(server, str) else server,
                 allowed_tools=[CREATE_TASK],
                 include_instructions=False,
+                headers=_no_headers,
             ),
             _hooks,
         ],
@@ -79,7 +94,14 @@ def create_agent(
 async def handle_input(agent: Agent[CreatedTasks, str], text: str) -> Submission:
     """Run the agent for one input and return the created task and the reply."""
     created = CreatedTasks()
-    result = await agent.run(text, deps=created)
+    try:
+        result = await agent.run(text, deps=created)
+    except Exception as error:
+        if isinstance(error, httpx2.ConnectError) or isinstance(
+            error.__cause__, httpx2.ConnectError
+        ):
+            raise AgentUnavailableError from error
+        raise
     if created.first is None:
         msg = "The model did not create a task"
         raise NoTaskCreatedError(msg)

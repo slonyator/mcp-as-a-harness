@@ -191,8 +191,6 @@ provider key (R1/R2 not verified: no provider key).
 - A listener that fails for another reason (`completion listener failed` in the
   log) is not restarted: open `/events` streams end and new ones get `503` until
   `client-agent` is restarted.
-- A `POST /tasks` sent while the MCP server is down can leave the agent's own MCP
-  connection broken until `client-agent` restarts.
 - A protocol error exits the event agent and Compose restarts it
   (`restart: on-failure`).
 - The timer fires once per server process.

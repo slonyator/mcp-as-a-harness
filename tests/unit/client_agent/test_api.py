@@ -12,6 +12,7 @@ from mcp_harness.client_agent.api import CompletionWiring, create_app
 from mcp_harness.client_agent.connection import PROTOCOL_ERROR, ConnectionFailedError
 from mcp_harness.mcp_server import create_server
 from tests.conftest import InMemoryClient, connect
+from tests.e2e.stack import free_port
 from tests.spans import logs
 from tests.support.asgi import serving
 from tests.support.client_agent import ERROR, CreateTaskModel, wait_for_logs
@@ -67,27 +68,19 @@ def summary(operation: Operation) -> Summary:
 
 class TestCreateApp:
     @pytest.mark.asyncio
-    async def test_startup_connects_events_client_then_holds_one_agent_session(
-        self,
-    ) -> None:
+    async def test_startup_connects_the_events_client_before_serving(self) -> None:
         events: list[str] = []
 
         def events_connect() -> AbstractAsyncContextManager[InMemoryClient]:
             events.append("events client connect")
             return connect(create_server())
 
-        server = recording_server(events)
-        app = create_app(events_connect, server, "test", attempts=1)
+        app = create_app(events_connect, create_server(), "test", attempts=1)
         async with serving(app) as served:
-            assert events == ["events client connect", "agent session opened"]
+            assert events == ["events client connect"]
             for text in ("first", "second"):
                 response = await served.post_task({"text": text})
                 assert response.status_code == 201
-        assert events == [
-            "events client connect",
-            "agent session opened",
-            "agent session closed",
-        ]
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -132,6 +125,20 @@ class TestCreateApp:
             b'{"detail":"Completion listener stopped"}',
         )
         assert created.status_code == 201
+
+    @pytest.mark.asyncio
+    async def test_post_tasks_is_503_when_the_agent_cannot_connect(self) -> None:
+        server = create_server()
+        scripted = CreateTaskModel()
+        unreachable = f"http://127.0.0.1:{free_port()}/mcp"
+        app = create_app(
+            lambda: connect(server), unreachable, scripted.model, attempts=1
+        )
+        async with serving(app) as served:
+            response = await served.post_task({"text": "text"})
+        assert response.status_code == 503
+        assert response.headers["content-type"] == "application/json"
+        assert response.content == b'{"detail":"MCP server unavailable"}'
 
     @pytest.mark.asyncio
     async def test_startup_fails_after_the_allowed_attempts(self) -> None:
