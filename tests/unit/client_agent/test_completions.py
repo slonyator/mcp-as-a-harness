@@ -4,16 +4,15 @@ from contextlib import asynccontextmanager
 from typing import Final
 
 import pytest
-from fastmcp.exceptions import ToolError
 from logfire.testing import CaptureLogfire
 from opentelemetry.util.types import AttributeValue
 
+from mcp_harness.client_agent.completion_source import TaskNotFoundError, TaskReadError
 from mcp_harness.client_agent.completions import (
     Completions,
     CompletionsStoppedError,
 )
 from mcp_harness.client_agent.connection import (
-    PROTOCOL_ERROR,
     RETRY_INTERVAL_SECONDS,
     McpUnavailableError,
     ServerLostError,
@@ -36,10 +35,8 @@ LISTENER_LOG: Final = "completion listener failed"
 SETTLE_STEPS: Final = 20
 
 FETCH_ERRORS: Final = [
-    pytest.param(ToolError("unreadable"), id="tool"),
-    pytest.param(PROTOCOL_ERROR(-32000, "unreadable"), id="protocol"),
-    pytest.param(ValueError("unreadable"), id="value"),
-    pytest.param(RuntimeError("unreadable"), id="runtime"),
+    pytest.param(TaskNotFoundError("unreadable"), id="missing"),
+    pytest.param(TaskReadError("unreadable"), id="read"),
     pytest.param(McpUnavailableError(), id="unavailable"),
 ]
 

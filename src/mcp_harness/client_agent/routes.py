@@ -6,7 +6,6 @@ from typing import Annotated
 from fastapi import APIRouter, HTTPException, status
 from fastapi.responses import JSONResponse
 from fastapi.sse import EventSourceResponse, ServerSentEvent
-from fastmcp.exceptions import ToolError
 from pydantic import BaseModel, StringConstraints
 
 from mcp_harness.client_agent.agent import (
@@ -14,6 +13,7 @@ from mcp_harness.client_agent.agent import (
     Submission,
     handle_input,
 )
+from mcp_harness.client_agent.completion_source import TaskNotFoundError
 from mcp_harness.client_agent.dependencies import (
     AgentDep,
     SourceDep,
@@ -48,7 +48,7 @@ async def read_task(task_id: str, source: SourceDep) -> Task | JSONResponse:
     """
     try:
         return await source.get_task(task_id)
-    except ToolError as error:
+    except TaskNotFoundError as error:
         body: dict[str, str] = {"detail": str(error)}
         return JSONResponse(body, status.HTTP_404_NOT_FOUND)
 

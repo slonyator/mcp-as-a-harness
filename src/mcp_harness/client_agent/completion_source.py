@@ -3,7 +3,7 @@
 import asyncio
 from collections.abc import AsyncGenerator, Awaitable
 from contextlib import aclosing
-from typing import Final, Protocol, final
+from typing import Protocol, final
 
 from fastmcp import Client
 from fastmcp.client.transports import ClientTransport
@@ -13,7 +13,6 @@ from fastmcp_events import EventOccurrence, EventSubscription, models
 from mcp_harness.client_agent.connection import (
     PROTOCOL_ERROR,
     EventsConnection,
-    McpUnavailableError,
 )
 from mcp_harness.contract import (
     GET_TASK,
@@ -25,14 +24,13 @@ from mcp_harness.contract import (
     task_from_result,
 )
 
-FETCH_FAILURES: Final[tuple[type[Exception], ...]] = (
-    ToolError,
-    PROTOCOL_ERROR,
-    ValueError,
-    RuntimeError,
-    McpUnavailableError,
-)
-"""What `CompletionSource.get_task` raises for a task that cannot be read."""
+
+class TaskReadError(Exception):
+    """A task could not be read from the source."""
+
+
+class TaskNotFoundError(TaskReadError):
+    """The source could not find the requested task."""
 
 
 class Subscription(Protocol):
@@ -50,7 +48,13 @@ class CompletionSource(Protocol):
     """What the client agent asks about completed tasks."""
 
     async def get_task(self, task_id: str) -> Task:
-        """Return the task stored on the server."""
+        """Return the stored task.
+
+        Raises:
+            TaskNotFoundError: The server rejected the task ID.
+            TaskReadError: The server returned an unreadable result.
+            McpUnavailableError: The server is unavailable.
+        """
         ...
 
     async def subscribe_from_now(self) -> Subscription:
@@ -122,7 +126,12 @@ class McpCompletionSource[TransportT: ClientTransport]:
 
     async def get_task(self, task_id: str) -> Task:
         """Call get_task on the server."""
-        return await self._connection.call(lambda client: _fetch(client, task_id))
+        try:
+            return await self._connection.call(lambda client: _fetch(client, task_id))
+        except ToolError as error:
+            raise TaskNotFoundError(str(error)) from error
+        except (PROTOCOL_ERROR, ValueError, RuntimeError) as error:
+            raise TaskReadError(str(error)) from error
 
     async def subscribe_from_now(self) -> Subscription:
         """Subscribe to task.completed from the server's current position."""
