@@ -27,8 +27,10 @@ class OpenStreams:
                 yield item
 
     async def _next[T](self, items: AsyncGenerator[T]) -> T | None:
-        # The scope covers one wait and no `yield`, so it is entered and left
-        # by the same task.
+        """The next item, or None; the scope covers one wait and no `yield`.
+
+        So the same task enters and leaves it.
+        """
         with anyio.CancelScope() as scope:
             self._waiting.add(scope)
             try:

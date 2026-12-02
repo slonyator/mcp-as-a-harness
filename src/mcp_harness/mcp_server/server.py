@@ -12,7 +12,7 @@ from fastmcp.exceptions import ToolError
 from fastmcp.skills.provider import SkillsDirectoryProvider
 from fastmcp.tools import ToolResult
 from fastmcp_events import EventsExtension
-from pydantic import BaseModel
+from pydantic import BaseModel, JsonValue
 
 from mcp_harness.contract import (
     TASK_COMPLETED,
@@ -29,7 +29,7 @@ type TaskSource = Literal["client", "timer"]
 
 
 class _AdvertisedOutput(BaseModel):
-    output_schema: dict[str, object]
+    output_schema: dict[str, JsonValue]
 
 
 def _unknown_task(task_id: str) -> str:
@@ -103,7 +103,11 @@ def _timer_lifespan(
 
 
 def create_server(*, autonomous_delay_seconds: float | None = None) -> FastMCP[None]:
-    """Build an isolated MCP server; a delay enables the one-shot timer task."""
+    """Build an isolated MCP server; a delay enables the one-shot timer task.
+
+    FastMCP derives no output schema from a return type that includes
+    ToolResult, so get_task advertises the one derived for create_task's Task.
+    """
     events = EventsExtension()
     store = TaskStore(events)
 
@@ -123,10 +127,12 @@ def create_server(*, autonomous_delay_seconds: float | None = None) -> FastMCP[N
         return await store.create(description, "client")
 
     def get_task(task_id: str) -> Task | ToolResult:
-        """Return the stored task."""
+        """Return the stored task.
+
+        An expected miss is returned: FastMCP records and logs what a tool raises.
+        """
         task = store.find(task_id)
         if task is None:
-            # An expected miss is returned: FastMCP records and logs what a tool raises.
             return ToolResult(content=_unknown_task(task_id), is_error=True)
         return task
 
@@ -135,8 +141,6 @@ def create_server(*, autonomous_delay_seconds: float | None = None) -> FastMCP[N
         return await store.complete(task_id, result)
 
     created = mcp.add_tool(create_task)
-    # FastMCP derives no output schema from a return type that includes ToolResult,
-    # so get_task advertises the one derived for create_task's Task.
     advertised = _AdvertisedOutput.model_validate_json(
         created.model_dump_json(include={"output_schema"})
     )

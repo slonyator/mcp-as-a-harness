@@ -72,12 +72,15 @@ class McpTasks[TransportT: ClientTransport]:
         return await fetch_through(self.connection, task_id)
 
     async def completions(self) -> AsyncGenerator[Task]:
-        """Subscribe to task.completed and return the completed tasks."""
+        """Subscribe to task.completed and return the completed tasks.
+
+        Reconnecting closes the client the listener reads from, so the
+        listener is checked again afterwards.
+        """
         self._require_listener()
         completions = await self.connection.call(
             lambda client: _subscribe(client, self.results)
         )
-        # Reconnecting closes the client the listener reads from.
         self._require_listener()
         return completions
 

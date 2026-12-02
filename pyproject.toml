@@ -71,6 +71,7 @@ check-typed-exception = true
 max-complexity = 5
 
 [tool.ruff.lint.per-file-ignores]
+"src/mcp_harness/client_agent/agent.py" = ["RUF029"]
 "tests/**/*.py" = ["D", "S101", "S105", "TRY003", "EM101", "EM102", "PLR2004", "PLR0913", "RUF029"]
 
 [tool.ruff.lint.flake8-tidy-imports.banned-api]

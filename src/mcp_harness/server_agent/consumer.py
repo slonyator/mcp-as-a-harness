@@ -16,9 +16,12 @@ from mcp_harness.server_agent.processing import TaskAgent, process_task_created
 
 ACTIVATION_POLL_SECONDS: Final = 0.01
 RESUBSCRIBE_DELAY_SECONDS: Final = 1.0
-# Failures of one task: agent and model errors are RuntimeErrors, invalid data
-# and skills are ValueErrors, and failed tool calls raise ToolError.
 TASK_ERRORS: Final = (RuntimeError, ValueError, FastMCPError)
+"""Failures of one task.
+
+Agent and model errors are RuntimeErrors, invalid data and skills are
+ValueErrors, and failed tool calls raise ToolError.
+"""
 
 
 class EventStream(Protocol):

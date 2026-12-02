@@ -54,6 +54,10 @@ def create_app[TransportT: ClientTransport](
     The client is replaced when the MCP server goes away and a request needs it.
     The lifespan also runs the listener that records task completions.
     Closing `streams` ends the app's open event streams.
+
+    The listener subscribes before startup ends, so no later completion is
+    missed. It stops while the connection it uses is still open; one that
+    already failed was handled then, and is not awaited.
     """
     open_streams = streams or OpenStreams()
 
@@ -66,15 +70,12 @@ def create_app[TransportT: ClientTransport](
                 agent,
             ):
                 results = CompletionResults()
-                # Subscribed before startup ends: no later completion is missed.
                 following = await events.call(_follow_from_now)
                 listener = start_listener(events, following, results)
                 try:
                     tasks = McpTasks(events, results)
                     yield {"agent": agent, "tasks": tasks, "streams": open_streams}
                 finally:
-                    # Stopped while the connection it uses is still open. A listener
-                    # that already failed was handled then, and is not awaited.
                     if listener.cancel():
                         with contextlib.suppress(asyncio.CancelledError):
                             await listener

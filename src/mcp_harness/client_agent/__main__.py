@@ -16,8 +16,8 @@ DEFAULT_MCP_URL: Final = "http://127.0.0.1:8000/mcp"
 DEFAULT_CONNECT_ATTEMPTS: Final = 20
 DEFAULT_HOST: Final = "127.0.0.1"
 DEFAULT_PORT: Final = 8001
-# The server ends the event streams itself; this bounds any other unfinished request.
 SHUTDOWN_TIMEOUT_SECONDS: Final = 5
+"""The server ends the event streams itself; this bounds any other request."""
 MODEL_UNSET_MESSAGE: Final = (
     "MCP_HARNESS_MODEL is not set; set it to a PydanticAI model string such as "
     "openai:<model> or anthropic:<model>."
