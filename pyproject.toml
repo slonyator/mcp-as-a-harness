@@ -71,6 +71,7 @@ check-typed-exception = true
 max-complexity = 5
 
 [tool.ruff.lint.per-file-ignores]
+"src/mcp_harness/client_agent/agent.py" = ["RUF029"]
 "tests/**/*.py" = ["D", "S101", "S105", "TRY003", "EM101", "EM102", "PLR2004", "PLR0913", "RUF029"]
 
 [tool.ruff.lint.flake8-tidy-imports.banned-api]
@@ -119,6 +120,12 @@ init_typed = true
 # whose TypeVar is bound to Callable[..., Any]. Other modules stay strict.
 [[tool.mypy.overrides]]
 module = ["mcp_harness.client_agent.routes"]
+disallow_any_expr = false
+
+# pytest's hook decorator returns Callable[[_F], _F], whose TypeVar is bound to
+# Callable[..., Any]. Other modules stay strict.
+[[tool.mypy.overrides]]
+module = ["tests.trace_roots"]
 disallow_any_expr = false
 
 [tool.basedpyright]

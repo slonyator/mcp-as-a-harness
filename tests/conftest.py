@@ -2,6 +2,7 @@
 
 import asyncio
 import gc
+import os
 import warnings
 from collections.abc import AsyncGenerator, Generator
 from contextlib import aclosing, asynccontextmanager, contextmanager
@@ -10,19 +11,18 @@ from typing import final
 import pytest
 from fastmcp import Client, FastMCP
 from fastmcp.client.transports import FastMCPTransport
-from fastmcp_events import (
-    EventOccurrence,
-    EventsClientExtension,
-    EventSubscription,
-)
+from fastmcp_events import EventOccurrence, EventsClientExtension, EventSubscription
+from logfire import Logfire
 from logfire.testing import CaptureLogfire
 from pydantic_ai import models
 
 from mcp_harness.contract import subscribe
+from tests.capture import SessionCapture, memory_capture
+from tests.trace_roots import TraceRoots
 
 
 @final
-class _Tolerance:
+class Tolerance:
     """Reference-counted owner of the process-global warnings filter."""
 
     def __init__(self) -> None:
@@ -31,16 +31,48 @@ class _Tolerance:
 
 
 type InMemoryClient = Client[FastMCPTransport]
-
 EVENT_TIMEOUT = 5.0
-_ACTIVATION_POLLS = 500
-_ACTIVATION_POLL_SECONDS = 0.01
-_UNCLOSED_STREAM = r"Unclosed <MemoryObjectReceiveStream at "
-_tolerance = _Tolerance()
+ACTIVATION_POLLS = 500
+ACTIVATION_POLL_SECONDS = 0.01
+UNCLOSED_STREAM = "Unclosed <MemoryObjectReceiveStream at "
+SEND_TELEMETRY_ENV = "MCP_HARNESS_SEND_TELEMETRY"
+TELEMETRY_SERVICE = "mcp-harness-tests"
+tolerance = Tolerance()
+
+
+@pytest.fixture(scope="session")
+def session_capture(logfire_pytest: Logfire) -> Generator[SessionCapture | None]:
+    """The run-wide Logfire configuration when telemetry is sent, else nothing.
+
+    Teardown flushes the code's spans and the plugin's test spans and fails the
+    run when either flush times out.
+    """
+    if os.environ.get(SEND_TELEMETRY_ENV) != "1":
+        yield None
+        return
+    session = SessionCapture(send=True, service_name=TELEMETRY_SERVICE)
+    yield session
+    flushed = session.flush()
+    pytest_flushed = logfire_pytest.force_flush()
+    if not (flushed and pytest_flushed):
+        pytest.fail("Logfire did not flush the run's telemetry before the timeout")
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    """Give every test's span a trace of its own."""
+    _ = config.pluginmanager.register(TraceRoots())
+
+
+@pytest.fixture(name="capfire")
+def capture_logfire(session_capture: SessionCapture | None) -> CaptureLogfire:
+    """Capture Logfire in memory; a run that sends telemetry keeps one export."""
+    if session_capture is None:
+        return memory_capture()
+    return session_capture.capture()
 
 
 @pytest.fixture(autouse=True)
-def _isolate(capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch) -> None:
+def isolate(capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch) -> None:
     """Block real model requests and capture Logfire in memory for every test."""
     monkeypatch.setattr(models, "ALLOW_MODEL_REQUESTS", False)
     _ = capfire
@@ -57,10 +89,10 @@ async def connect(server: FastMCP[None]) -> AsyncGenerator[InMemoryClient]:
 
 async def wait_until_active(subscription: EventSubscription) -> None:
     """Wait until the server has opened the stream and sent its start cursor."""
-    for _ in range(_ACTIVATION_POLLS):
+    for _ in range(ACTIVATION_POLLS):
         if subscription.cursor is not None:
             return
-        await asyncio.sleep(_ACTIVATION_POLL_SECONDS)
+        await asyncio.sleep(ACTIVATION_POLL_SECONDS)
     msg = f"subscription to {subscription.name} never became active"
     raise AssertionError(msg)
 
@@ -73,20 +105,21 @@ def tolerate_unclosed_push_stream() -> Generator[None]:
     so overlapping or out-of-order scopes in different tasks stay protected.
     The last one out also collects garbage, so a stream kept alive by a
     reference cycle warns while the filter is still in place.
+
+    fastmcp-events 4.2.6 never closes a push stream's receive side.
     """
-    if _tolerance.users == 0:
-        _tolerance.scope = warnings.catch_warnings()
-        _tolerance.scope.__enter__()
-        # fastmcp-events 4.2.6 never closes a push stream's receive side.
-        warnings.filterwarnings("ignore", _UNCLOSED_STREAM, ResourceWarning)
-    _tolerance.users += 1
+    if tolerance.users == 0:
+        tolerance.scope = warnings.catch_warnings()
+        tolerance.scope.__enter__()
+        warnings.filterwarnings("ignore", UNCLOSED_STREAM, ResourceWarning)
+    tolerance.users += 1
     try:
         yield
     finally:
-        _tolerance.users -= 1
-        if _tolerance.users == 0:
+        tolerance.users -= 1
+        if tolerance.users == 0:
             _ = gc.collect()
-            _tolerance.scope.__exit__(None, None, None)
+            tolerance.scope.__exit__(None, None, None)
 
 
 async def collect(subscription: EventSubscription, count: int) -> list[EventOccurrence]:

@@ -50,7 +50,6 @@ def docker_path() -> str | None:
     return shutil.which("docker")
 
 
-# For every module that needs the real stack.
 STACK_MARKS: Final = (
     pytest.mark.asyncio,
     pytest.mark.skipif(
@@ -71,7 +70,7 @@ def free_port() -> int:
 
 def _docker() -> str:
     docker = docker_path()
-    if docker is None:  # pragma: no cover - guarded by the module skip
+    if docker is None:
         msg = "docker is not installed"
         raise RuntimeError(msg)
     return docker
@@ -100,7 +99,7 @@ async def _exec(argv: list[str], env: dict[str, str], limit: float) -> str:
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.DEVNULL,
     )
-    if process.stdout is None:  # pragma: no cover
+    if process.stdout is None:
         msg = "stdout pipe was not created"
         raise RuntimeError(msg)
     try:

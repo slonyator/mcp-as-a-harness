@@ -36,6 +36,21 @@ endif
 e2e:
 	MCP_HARNESS_E2E=1 uv run --locked --all-extras pytest tests/e2e --no-cov -p no:cacheprovider -o log_cli=true -o log_cli_level=INFO
 
+.PHONY: test-telemetry
+TELEMETRY_TESTS ?= tests/integration
+
+test-telemetry:
+	@run_id="$$(date -u +%Y%m%dT%H%M%SZ)-$$(git rev-parse --short HEAD)"; \
+	sha="$$(git rev-parse HEAD)"; branch="$$(git rev-parse --abbrev-ref HEAD)"; \
+	echo "telemetry run $$run_id started $$(date -u +%FT%TZ) on $$branch"; \
+	status=0; \
+	env -u LOGFIRE_TOKEN LOGFIRE_ENVIRONMENT=test MCP_HARNESS_SEND_TELEMETRY=1 \
+	  OTEL_RESOURCE_ATTRIBUTES="test.run_id=$$run_id,vcs.ref.head.revision=$$sha,vcs.ref.head.name=$$branch" \
+	  uv run --locked --all-extras pytest $(TELEMETRY_TESTS) --no-cov --logfire \
+	  --logfire-service-name mcp-harness-tests || status=$$?; \
+	echo "telemetry run $$run_id finished $$(date -u +%FT%TZ)"; \
+	exit $$status
+
 .PHONY: logfire-smoke
 LOGFIRE_SEND_TO_LOGFIRE ?= false
 
