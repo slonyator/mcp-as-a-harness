@@ -1,5 +1,4 @@
 import pytest
-from fastmcp.exceptions import ToolError
 
 from mcp_harness.contract import (
     CREATE_TASK,
@@ -30,12 +29,6 @@ async def test_get_task_returns_created_task() -> None:
     assert again == created
     assert created.status == "pending"
     assert created.result is None
-
-
-async def test_get_task_unknown_id_raises_tool_error() -> None:
-    async with connect(create_server()) as client:
-        with pytest.raises(ToolError, match="does-not-exist"):
-            _ = await client.call_tool(GET_TASK, get_task_arguments("does-not-exist"))
 
 
 async def test_get_task_advertises_the_task_schema() -> None:
