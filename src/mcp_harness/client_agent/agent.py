@@ -40,7 +40,8 @@ _hooks: Hooks[CreatedTasks] = Hooks()
 
 
 @_hooks.on.after_tool_execute(tools=[CREATE_TASK])
-async def _record_created_task(
+# Async so PydanticAI runs it on the event loop, not a worker thread.
+async def _record_created_task(  # noqa: RUF029
     ctx: RunContext[CreatedTasks],
     /,
     *,
