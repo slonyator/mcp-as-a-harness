@@ -14,7 +14,7 @@ about to edit.
 | `src/mcp_harness/client_agent/` | The HTTP service that turns user text into tasks and streams results | `src/mcp_harness/client_agent/AGENTS.md` |
 | `src/mcp_harness/mcp_server/` | The MCP server: tools, events, skill and the timer | `src/mcp_harness/mcp_server/AGENTS.md` |
 | `src/mcp_harness/server_agent/` | The event agent that processes created tasks | `src/mcp_harness/server_agent/AGENTS.md` |
-| `tests/` | Rules shared by every test tier, and the tier index | `tests/AGENTS.md` |
+| `tests/` | Rules shared by every test tier, and the tier index (unit, repo-wide lint gates in `tests/lint/`, integration, e2e) | `tests/AGENTS.md` |
 | `docs/logfire.md` | Logfire smoke test and delivery check | `docs/logfire.md` |
 | `.agents/skills/` | Agent skills: specs, tasks, review, TDD, test audits | the skill itself |
 
@@ -49,6 +49,14 @@ run `make check` before you push.
 - **State lives in memory.** Nothing is persisted.
 - **Tests come first.** A behavior change or fix starts with a failing test
   (`tests/AGENTS.md`).
+- **No comments in `src/` or `tests/`**, suppression comments included. A "why"
+  goes in a docstring (`tests/lint/test_no_comments.py`).
+- **`object` is banned in annotations and `cast()` targets.** An exception sits
+  in the gate's allowlist with a reason
+  (`tests/lint/test_object_annotation_gate.py`).
+- **Every span or log name `src/` opens is a string literal and is asserted in
+  `tests/`** (`tests/lint/test_span_names.py`,
+  `tests/lint/test_logfire_literal_names.py`).
 
 ## Working agreements
 
@@ -59,8 +67,8 @@ run `make check` before you push.
 - A guide holds rules that outlive a feature. Each rule is one headline that
   says what must stay true, never how the code achieves it. A guide names only
   directories and file paths: no class, function, field, flag or setting, and
-  never a line number. Edit a guide only when a rule is added, dropped or
-  reversed.
+  never a line number (`tests/lint/test_no_line_references.py`). Edit a guide
+  only when a rule is added, dropped or reversed.
 - Every directory with rules has an `AGENTS.md` and a `CLAUDE.md` containing only
   `@AGENTS.md`. A new source package or test tier gets both, and a row in the
   index above or in `tests/AGENTS.md`. `tests/lint/test_guides.py` enforces it.
