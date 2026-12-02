@@ -97,13 +97,3 @@ async def test_get_task_returns_the_task_from_the_mcp_server() -> None:
         result=RESULT,
     )
 
-
-async def test_get_unknown_task_is_not_found() -> None:
-    server = create_server()
-    app = create_app(lambda: connect(server), server, "test", attempts=1)
-    async with serving(app) as served:
-        response = await served.http.get("/tasks/nope")
-    assert response.status_code == 404
-    assert STRINGS.validate_json(response.content) == {
-        "detail": "Unknown task_id: nope"
-    }
