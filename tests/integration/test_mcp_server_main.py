@@ -16,7 +16,9 @@ def record(monkeypatch: pytest.MonkeyPatch) -> list[Call]:
     def configure(service_name: str) -> None:
         recorded.append(("configure", service_name, None, None, None))
 
-    def run(_self: object, transport: str, *, host: str, port: int, path: str) -> None:
+    def run(
+        _self: FastMCP[None], transport: str, *, host: str, port: int, path: str
+    ) -> None:
         recorded.append(("run", transport, host, port, path))
 
     monkeypatch.delenv(AUTONOMOUS_DELAY_ENV, raising=False)

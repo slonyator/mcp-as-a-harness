@@ -1,11 +1,20 @@
+import re
 import warnings
 
 import pytest
 
 from tests.conftest import tolerate_unclosed_push_stream
 
+type Filter = tuple[
+    str,
+    re.Pattern[str] | None,
+    type[Warning] | tuple[type[Warning], ...],
+    re.Pattern[str] | None,
+    int,
+]
 
-def filters() -> list[tuple[object, ...]]:
+
+def filters() -> list[Filter]:
     return list(warnings.filters)
 
 

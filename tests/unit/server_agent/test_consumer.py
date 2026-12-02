@@ -10,6 +10,7 @@ from fastmcp.skills import SkillsClientExtension
 from fastmcp_events import EventsClientExtension
 from logfire.testing import CaptureLogfire
 from opentelemetry.sdk.trace import ReadableSpan
+from opentelemetry.util.types import AttributeValue
 
 from mcp_harness.contract import (
     CREATE_TASK,
@@ -51,7 +52,7 @@ async def fetch_task(client: InMemoryClient, task_id: str) -> Task:
     )
 
 
-def attribute(span: ReadableSpan, key: str) -> object:
+def attribute(span: ReadableSpan, key: str) -> AttributeValue | None:
     assert span.attributes is not None
     return span.attributes.get(key)
 

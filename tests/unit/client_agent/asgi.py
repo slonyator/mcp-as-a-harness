@@ -6,7 +6,14 @@ do what an ASGI server does in both cases.
 """
 
 import asyncio
-from collections.abc import AsyncGenerator, Awaitable, Callable, MutableMapping
+from collections.abc import (
+    AsyncGenerator,
+    Awaitable,
+    Callable,
+    Mapping,
+    MutableMapping,
+    Sequence,
+)
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Final
@@ -18,8 +25,11 @@ from pydantic import BaseModel, TypeAdapter
 from tests.conftest import EVENT_TIMEOUT, tolerate_unclosed_push_stream
 
 BASE_URL: Final = "http://client-agent"
-type Scope = MutableMapping[str, object]
-type Message = MutableMapping[str, object]
+type AsgiValue = (
+    str | bytes | int | bool | Sequence[AsgiValue] | Mapping[str, AsgiValue] | None
+)
+type Scope = MutableMapping[str, AsgiValue]
+type Message = MutableMapping[str, AsgiValue]
 type Receive = Callable[[], Awaitable[Message]]
 type Send = Callable[[Message], Awaitable[None]]
 type ASGIApp = Callable[[Scope, Receive, Send], Awaitable[None]]
@@ -136,7 +146,7 @@ class Served:
 
 
 @asynccontextmanager
-async def lifespan(app: ASGIApp, state: dict[str, object]) -> AsyncGenerator[None]:
+async def lifespan(app: ASGIApp, state: dict[str, AsgiValue]) -> AsyncGenerator[None]:
     """Drive the ASGI lifespan protocol; a failed startup raises its error."""
     inbox: asyncio.Queue[Message] = asyncio.Queue()
     outbox: asyncio.Queue[Message] = asyncio.Queue()
@@ -161,7 +171,7 @@ async def serving(app: FastAPI) -> AsyncGenerator[Served]:
 
     The lifespan's completion listener holds a push stream in every app.
     """
-    state: dict[str, object] = {}
+    state: dict[str, AsgiValue] = {}
     served: ASGIApp = app
 
     async def with_state(scope: Scope, receive: Receive, send: Send) -> None:

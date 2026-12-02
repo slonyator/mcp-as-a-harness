@@ -10,7 +10,7 @@ from fastmcp.skills import SkillsClientExtension
 from fastmcp_events import EventsClientExtension, EventsExtension
 from logfire.testing import CaptureLogfire
 from opentelemetry.sdk.trace import ReadableSpan
-from pydantic import BaseModel
+from pydantic import BaseModel, JsonValue
 
 from mcp_harness.contract import (
     COMPLETE_TASK,
@@ -44,7 +44,7 @@ TIMER_DELAY_SECONDS = 1.0
 
 
 class Schema(BaseModel):
-    properties: dict[str, object]
+    properties: dict[str, JsonValue]
     required: list[str]
 
 
@@ -235,7 +235,10 @@ class TestCreateServer:
         caplog: pytest.LogCaptureFixture,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        async def broken_emit(*_args: object, **_kwargs: object) -> None:
+        async def broken_emit(
+            _self: EventsExtension, _payload: BaseModel, *, event_id: str
+        ) -> None:
+            _ = event_id
             msg = "event bus down"
             raise RuntimeError(msg)
 
@@ -292,8 +295,9 @@ class TestCreateServer:
     ) -> None:
         async with connect(create_server()) as client:
             task_id = await create_task_id(client)
-            result: dict[str, object] = {"summary": "s", "keywords": keywords}
-            arguments: dict[str, object] = {"task_id": task_id, "result": result}
+            keyword_values: list[JsonValue] = [*keywords]
+            result: dict[str, JsonValue] = {"summary": "s", "keywords": keyword_values}
+            arguments: dict[str, JsonValue] = {"task_id": task_id, "result": result}
             with pytest.raises(ToolError):
                 _ = await client.call_tool(COMPLETE_TASK, arguments)
             stored = task_from_result(

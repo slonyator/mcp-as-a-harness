@@ -3,6 +3,8 @@ from collections.abc import AsyncGenerator
 from typing import Final, final
 
 import pytest
+from fastmcp import Client
+from fastmcp.client.transports import ClientTransport
 from fastmcp.exceptions import ToolError
 from fastmcp_events import EventOccurrence
 from logfire.testing import CaptureLogfire
@@ -175,7 +177,7 @@ class TestStartListener:
                 [occurrence] = await received
             replayed = Replay([occurrence, occurrence])
 
-            async def subscribe(_client: object) -> Replay:
+            async def subscribe(_client: Client[ClientTransport]) -> Replay:
                 return replayed
 
             monkeypatch.setattr(

@@ -10,7 +10,7 @@ from mcp_harness.client_agent import __main__ as entry
 from mcp_harness.client_agent.server import Server
 from mcp_harness.client_agent.streams import OpenStreams
 
-type Call = tuple[object, ...]
+type Call = tuple[str | int | None, ...]
 MODEL = "openai:gpt-test"
 VARIABLES = (
     "MCP_HARNESS_MCP_URL",
@@ -41,7 +41,7 @@ def record_app(monkeypatch: pytest.MonkeyPatch, calls: list[Call]) -> None:
     app_streams: list[OpenStreams] = []
 
     def create_app(
-        connect: Callable[[], object],
+        connect: Callable[[], str],
         server: str,
         model: str,
         *,

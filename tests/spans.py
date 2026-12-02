@@ -18,10 +18,10 @@ def server_span(capfire: CaptureLogfire, name: str) -> ReadableSpan:
     return span
 
 
-def exception_types(span: ReadableSpan) -> list[object]:
+def exception_types(span: ReadableSpan) -> list[str]:
     """The types of the exceptions recorded on the span."""
     return [
-        event.attributes["exception.type"]
+        str(event.attributes["exception.type"])
         for event in span.events
         if event.name == "exception" and event.attributes is not None
     ]

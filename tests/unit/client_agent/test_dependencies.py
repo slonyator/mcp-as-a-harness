@@ -49,7 +49,7 @@ def app_state(tasks: FakeTasks | None = None) -> AppState:
 
 
 def request_of(state: AppState) -> AppRequest:
-    scope: dict[str, object] = {"type": "http", "state": state}
+    scope: dict[str, str | AppState] = {"type": "http", "state": state}
     return AppRequest(scope)
 
 

@@ -15,7 +15,7 @@ from logfire.testing import CaptureLogfire
 from mcp import MCPError
 from mcp_types import CallToolRequestParams
 from opentelemetry._logs import SeverityNumber
-from pydantic import TypeAdapter, ValidationError
+from pydantic import JsonValue, TypeAdapter, ValidationError
 from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
@@ -133,7 +133,7 @@ def end_stream(
             for occurrence in nothing:
                 yield occurrence
 
-    async def subscribe(_client: object) -> LostStream:
+    async def subscribe(_client: Client[ClientTransport]) -> LostStream:
         return LostStream()
 
     monkeypatch.setattr(
@@ -158,7 +158,7 @@ class InvalidFirstResult(Middleware):
         if context.message.name != GET_TASK or self.answered:
             return await call_next(context)
         self.answered = True
-        content: dict[str, object] = {"unexpected": True}
+        content: dict[str, JsonValue] = {"unexpected": True}
         return ToolResult(structured_content=content)
 
 

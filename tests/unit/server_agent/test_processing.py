@@ -3,6 +3,7 @@
 import pytest
 from logfire.testing import CaptureLogfire
 from opentelemetry.sdk.trace import ReadableSpan
+from opentelemetry.util.types import AttributeValue
 from pydantic_ai.models.function import FunctionModel
 
 from mcp_harness.contract import (
@@ -33,7 +34,7 @@ SHIPPED_BODY = (
 )
 
 
-def attribute(span: ReadableSpan, key: str) -> object:
+def attribute(span: ReadableSpan, key: str) -> AttributeValue | None:
     assert span.attributes is not None
     return span.attributes.get(key)
 

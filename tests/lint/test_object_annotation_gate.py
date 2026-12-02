@@ -22,7 +22,7 @@ import pytest
 
 from tests.lint.conftest import REPO_ROOT, python_files
 
-SCANNED_TREES = ("src",)
+SCANNED_TREES = ("src", "tests")
 """The trees scanned for `object` annotations; widen by adding a tree name."""
 
 

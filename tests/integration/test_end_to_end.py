@@ -35,9 +35,9 @@ RESULT_RECEIVED = "task result {task_id}"
 FLOW = (CREATED, RECEIVED, SKILL, RUN, COMPLETED, RESULT_RECEIVED)
 
 
-def flow(capfire: CaptureLogfire) -> list[tuple[str, object]]:
+def flow(capfire: CaptureLogfire) -> list[tuple[str, str]]:
     return [
-        (template, span.attributes["task_id"])
+        (template, str(span.attributes["task_id"]))
         for template in FLOW
         for span in logs(capfire, template)
         if span.attributes is not None

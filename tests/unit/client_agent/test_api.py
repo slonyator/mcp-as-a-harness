@@ -4,7 +4,7 @@ from typing import Annotated, Final
 
 import pytest
 from fastmcp import FastMCP
-from pydantic import BaseModel, Field, TypeAdapter
+from pydantic import BaseModel, Field, JsonValue, TypeAdapter
 
 from mcp_harness.client_agent.api import create_app
 from mcp_harness.client_agent.connection import ConnectionFailedError
@@ -29,7 +29,7 @@ def recording_server(events: list[str]) -> FastMCP[None]:
 
 
 class Response(BaseModel):
-    content: dict[str, object]
+    content: dict[str, JsonValue]
 
 
 class Operation(BaseModel):
@@ -39,7 +39,7 @@ class Operation(BaseModel):
 
 
 class Components(BaseModel):
-    schemas: dict[str, object]
+    schemas: dict[str, JsonValue]
 
 
 class Document(BaseModel):
