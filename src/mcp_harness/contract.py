@@ -97,9 +97,6 @@ def subscribe[TransportT: ClientTransport](
     )
 
 
-_JSON: Final = TypeAdapter(JsonValue)
-
-
 def create_task_arguments(description: str) -> dict[str, JsonValue]:
     """Build create_task arguments."""
     return {"description": description}
@@ -112,7 +109,11 @@ def get_task_arguments(task_id: str) -> dict[str, JsonValue]:
 
 def complete_task_arguments(task_id: str, result: TaskResult) -> dict[str, JsonValue]:
     """Build complete_task arguments with the result as a JSON object."""
-    return {"task_id": task_id, "result": _JSON.validate_json(result.model_dump_json())}
+    keywords: list[JsonValue] = [*result.keywords]
+    return {
+        "task_id": task_id,
+        "result": {"summary": result.summary, "keywords": keywords},
+    }
 
 
 def task_created_from(occurrence: EventOccurrence) -> TaskCreated:
