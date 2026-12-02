@@ -8,7 +8,7 @@ from typing import Final, Protocol, final
 from fastmcp import Client
 from fastmcp.client.transports import ClientTransport
 from fastmcp.exceptions import ToolError
-from fastmcp_events import EventSubscription, models
+from fastmcp_events import EventOccurrence, EventSubscription, models
 
 from mcp_harness.client_agent.connection import (
     PROTOCOL_ERROR,
@@ -38,17 +38,10 @@ FETCH_FAILURES: Final[tuple[type[Exception], ...]] = (
 
 
 class Subscription(Protocol):
-    """The IDs of completed tasks as they arrive."""
+    """The IDs of completed tasks as they arrive.
 
-    @property
-    def cursor(self) -> str | None:
-        """Where a resumed subscription continues: at or before the last item."""
-        ...
-
-    @property
-    def lost(self) -> bool:
-        """Whether iteration ended because its server was lost."""
-        ...
+    Iteration ends with `ServerLostError` when the MCP server is lost.
+    """
 
     def __aiter__(self) -> AsyncGenerator[str]:
         """Iterate the task IDs as completions arrive."""
@@ -79,41 +72,22 @@ async def _fetch[TransportT: ClientTransport](
 
 
 @final
-class _McpSubscription[TransportT: ClientTransport]:
-    """task.completed events as task IDs, read from one client."""
+class _TaskIds:
+    """The task ID of each task.completed occurrence."""
 
-    def __init__(
-        self, client: Client[TransportT], subscription: EventSubscription
-    ) -> None:
-        self._client = client
-        self._subscription = subscription
-
-    @property
-    def cursor(self) -> str | None:
-        return self._subscription.cursor
-
-    @property
-    def lost(self) -> bool:
-        return not self._client.is_connected()
+    def __init__(self, occurrences: AsyncGenerator[EventOccurrence]) -> None:
+        self._occurrences = occurrences
 
     async def __aiter__(self) -> AsyncGenerator[str]:
-        """Yield each task ID; a failure of a lost client ends the iteration.
-
-        A lost server usually just ends the subscription. It can also fail a
-        second subscription that reconnects on the closed session.
-        """
-        async with aclosing(aiter(self._subscription)) as occurrences:
-            try:
-                async for occurrence in occurrences:
-                    yield task_completed_from(occurrence).task_id
-            except Exception:
-                if self._client.is_connected():
-                    raise
+        """Yield each task ID; `ServerLostError` passes through."""
+        async with aclosing(self._occurrences):
+            async for occurrence in self._occurrences:
+                yield task_completed_from(occurrence).task_id
 
 
 async def _subscribe_from_now[TransportT: ClientTransport](
     client: Client[TransportT],
-) -> Subscription:
+) -> EventSubscription:
     """Subscribe to task.completed from the server's current position.
 
     A push subscription opens its stream only once it is iterated. Taking the
@@ -127,23 +101,17 @@ async def _subscribe_from_now[TransportT: ClientTransport](
         params=models.PollEventsParams(name=TASK_COMPLETED)
     )
     position = await client.session.send_request(request, models.PollEventsResult)
-    subscription = subscribe(client, TASK_COMPLETED, cursor=position.cursor)
-    return _McpSubscription(client, subscription)
+    return subscribe(client, TASK_COMPLETED, cursor=position.cursor)
 
 
 def _resume[TransportT: ClientTransport](
     client: Client[TransportT], cursor: str | None
-) -> Awaitable[Subscription]:
-    """Subscribe from `cursor` as an awaitable, which `connection.call` runs.
+) -> Awaitable[EventSubscription]:
+    """Subscribe from `cursor` as an awaitable, which the connection opens.
 
-    Subscribing has nothing to wait for, so the awaitable is already done.
+    Subscribing has nothing to wait for, so the awaitable resolves at once.
     """
-    subscription = _McpSubscription(
-        client, subscribe(client, TASK_COMPLETED, cursor=cursor)
-    )
-    done = asyncio.Future[Subscription]()
-    done.set_result(subscription)
-    return done
+    return asyncio.sleep(0, subscribe(client, TASK_COMPLETED, cursor=cursor))
 
 
 @final
@@ -163,14 +131,15 @@ class McpCompletionSource[TransportT: ClientTransport]:
 
     async def subscribe_from_now(self) -> Subscription:
         """Subscribe to task.completed from the server's current position."""
-        return await self._connection.call(_subscribe_from_now)
+        return _TaskIds(await self._connection.subscribe(_subscribe_from_now))
 
     async def resume(self, cursor: str | None) -> Subscription:
         """Subscribe on a reconnected client, trying again for as long as it takes."""
         while True:
             try:
-                return await self._connection.call(
+                occurrences = await self._connection.subscribe(
                     lambda client: _resume(client, cursor)
                 )
+                return _TaskIds(occurrences)
             except McpUnavailableError:
                 await self._sleep(RETRY_INTERVAL_SECONDS)

@@ -8,7 +8,7 @@ from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
 from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
 from fastmcp.tools import ToolResult
-from fastmcp_events import EventsExtension
+from fastmcp_events import EventsExtension, models
 from mcp_types import CallToolRequestParams
 from pydantic import BaseModel, JsonValue
 
@@ -19,6 +19,7 @@ from mcp_harness.client_agent.completion_source import (
 )
 from mcp_harness.client_agent.connection import (
     RETRY_INTERVAL_SECONDS,
+    ServerLostError,
     open_events_connection,
 )
 from mcp_harness.contract import (
@@ -155,32 +156,7 @@ class TestSubscribeFromNow:
                 _ = await drain(subscription)
 
     @pytest.mark.asyncio
-    async def test_ends_quietly_and_reports_a_lost_server_when_its_stream_fails(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        server, emitter = malformed_server()
-        clients: list[InMemoryClient] = []
-
-        @asynccontextmanager
-        async def connector() -> AsyncGenerator[InMemoryClient]:
-            async with connect(server) as client:
-                clients.append(client)
-                yield client
-
-        async with open_events_connection(connector, attempts=1) as events:
-            subscription = await McpCompletionSource(events).subscribe_from_now()
-            connected = subscription.lost
-            monkeypatch.setattr(clients[0], "is_connected", disconnected)
-            await emitter.emit(Malformed(other=1), event_id="x")
-
-            received = await drain(subscription)
-
-        assert (connected, received, subscription.lost) == (False, [], True)
-
-    @pytest.mark.asyncio
-    async def test_ends_and_reports_a_lost_server_when_the_server_goes_away(
-        self,
-    ) -> None:
+    async def test_ends_with_server_lost_when_the_server_goes_away(self) -> None:
         server = create_server()
         async with open_events_connection(
             lambda: connect(server), attempts=1
@@ -190,9 +166,8 @@ class TestSubscribeFromNow:
                 draining = asyncio.create_task(drain(subscription))
                 await asyncio.sleep(0)
                 await events.aclose()
-                received = await draining
-
-        assert (received, subscription.lost) == ([], True)
+                with pytest.raises(ServerLostError):
+                    _ = await draining
 
 
 class TestResume:
@@ -203,15 +178,18 @@ class TestResume:
             open_events_connection(lambda: connect(server), attempts=1) as events,
             connect(server) as worker,
         ):
-            source = McpCompletionSource(events)
-            subscription = await source.subscribe_from_now()
-            first = await create_and_complete(worker, "First.")
-            _ = await take_through(subscription, first.task_id)
+            _ = await create_and_complete(worker, "First.")
+            request = models.PollEventsRequest(
+                params=models.PollEventsParams(name=TASK_COMPLETED)
+            )
+            position = await worker.session.send_request(
+                request, models.PollEventsResult
+            )
             second = await create_and_complete(worker, "Second.")
-            resumed = await source.resume(subscription.cursor)
+            resumed = await McpCompletionSource(events).resume(position.cursor)
             received = await take_through(resumed, second.task_id)
 
-        assert received[-1] == second.task_id
+        assert received == [second.task_id]
 
     @pytest.mark.asyncio
     async def test_tries_again_after_the_retry_interval_while_the_server_is_away(
@@ -238,7 +216,6 @@ class TestResume:
         async with open_events_connection(connector, attempts=1) as events:
             monkeypatch.setattr(clients[0], "is_connected", disconnected)
 
-            resumed = await McpCompletionSource(events, sleep=sleep).resume(None)
-            lost = resumed.lost
+            _ = await McpCompletionSource(events, sleep=sleep).resume(None)
 
-        assert (sleeps, lost) == ([RETRY_INTERVAL_SECONDS], False)
+        assert sleeps == [RETRY_INTERVAL_SECONDS]

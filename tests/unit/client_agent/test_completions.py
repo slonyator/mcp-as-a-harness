@@ -12,7 +12,11 @@ from mcp_harness.client_agent.completions import (
     Completions,
     CompletionsStoppedError,
 )
-from mcp_harness.client_agent.connection import PROTOCOL_ERROR, McpUnavailableError
+from mcp_harness.client_agent.connection import (
+    PROTOCOL_ERROR,
+    McpUnavailableError,
+    ServerLostError,
+)
 from mcp_harness.contract import Task
 from tests.conftest import EVENT_TIMEOUT
 from tests.spans import logs
@@ -142,11 +146,9 @@ class TestRunning:
     ) -> None:
         source = InMemoryCompletionSource()
         async with started(source):
-            source.subscriptions[0].cursor = "c1"
-            source.subscriptions[0].end(lost=True)
+            source.subscriptions[0].end(ServerLostError("c1"))
             await source.wait_for_subscriptions(2)
-            source.subscriptions[1].cursor = "c2"
-            source.subscriptions[1].end(lost=True)
+            source.subscriptions[1].end(ServerLostError("c2"))
             await source.wait_for_subscriptions(3)
             _ = source.complete("b")
             await wait_for_logs(capfire, RESULT_LOG, 1)
@@ -252,15 +254,17 @@ class TestOpen:
         assert waiting.cancelled()
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("lost", [False, True])
+    @pytest.mark.parametrize(
+        "error", [None, ServerLostError(None)], ids=["clean", "server lost"]
+    )
     async def test_ends_when_its_subscription_ends_and_leaves_the_others(
-        self, *, lost: bool
+        self, error: Exception | None
     ) -> None:
         source = InMemoryCompletionSource()
         async with started(source) as completions:
             ending = await completions.open()
             staying = await completions.open()
-            source.subscriptions[1].end(lost=lost)
+            source.subscriptions[1].end(error)
 
             ended = await next_task(ending)
             expected = source.complete("a")

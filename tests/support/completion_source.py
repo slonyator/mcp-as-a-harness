@@ -24,9 +24,7 @@ class Ended:
 class InMemorySubscription:
     """A subscription that buffers every task ID published after it was made."""
 
-    def __init__(self, cursor: str | None = None) -> None:
-        self.cursor = cursor
-        self.lost = False
+    def __init__(self) -> None:
         self.closed = False
         self.ended = False
         self.queue: asyncio.Queue[str | Ended] = asyncio.Queue()
@@ -36,10 +34,9 @@ class InMemorySubscription:
         if not self.ended:
             self.queue.put_nowait(task_id)
 
-    def end(self, error: Exception | None = None, *, lost: bool = False) -> None:
+    def end(self, error: Exception | None = None) -> None:
         """End the subscription after what is queued, with `error` if given."""
         self.ended = True
-        self.lost = lost
         self.queue.put_nowait(Ended(error))
 
     async def __aiter__(self) -> AsyncGenerator[str]:
@@ -132,7 +129,7 @@ class InMemoryCompletionSource:
     async def resume(self, cursor: str | None) -> InMemorySubscription:
         """Subscribe again, recording the cursor it resumed from."""
         self.resumed_from.append(cursor)
-        subscription = InMemorySubscription(cursor)
+        subscription = InMemorySubscription()
         self.subscriptions.append(subscription)
         self._subscribed.set()
         return subscription

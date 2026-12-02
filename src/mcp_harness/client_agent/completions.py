@@ -24,6 +24,7 @@ from mcp_harness.client_agent.completion_source import (
     CompletionSource,
     Subscription,
 )
+from mcp_harness.client_agent.connection import ServerLostError
 from mcp_harness.contract import Task
 
 
@@ -102,10 +103,12 @@ class Completions:
     ) -> None:
         """Record every completion, resuming from the cursor after a lost server."""
         while True:
-            await self._record_from(source, subscription)
-            if not subscription.lost:
+            try:
+                await self._record_from(source, subscription)
+            except ServerLostError as lost:
+                subscription = await source.resume(lost.cursor)
+            else:
                 return
-            subscription = await source.resume(subscription.cursor)
 
     async def _record_from(
         self, source: CompletionSource, subscription: Subscription
@@ -190,5 +193,5 @@ class Completions:
                     task = await self._until_ended(partial(self._shielded, task_id))
                     if task is not None:
                         yield task
-            except _StreamEndedError:
+            except _StreamEndedError, ServerLostError:
                 return
