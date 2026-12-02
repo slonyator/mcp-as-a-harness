@@ -68,6 +68,26 @@ class TestInterface:
         assert "Helper.run" not in qualnames
         assert "unexported" not in qualnames
 
+    def test_module_the_package_exports_nothing_from_contributes_every_public_name(
+        self, repo: FakeRepo
+    ) -> None:
+        write_store(repo)
+        repo.write(
+            f"{PACKAGE}/store/clock.py",
+            (
+                "def now() -> None: ...\n\n\n"
+                "class Ticker:\n    def tick(self) -> None: ...\n"
+            ),
+        )
+
+        clock = {
+            qualname
+            for module_path, qualname in self.qualnames(repo)
+            if module_path == Path(f"{PACKAGE}/store/clock.py")
+        }
+
+        assert clock == {"now", "Ticker.tick"}
+
     def test_aliased_export_contributes_the_original_class_methods(
         self, repo: FakeRepo
     ) -> None:
@@ -466,6 +486,35 @@ class TestOrphans:
         ]
 
 
+class TestMissingMirrors:
+    def test_reports_each_public_module_without_its_test_module(
+        self, repo: FakeRepo
+    ) -> None:
+        repo.write(f"{PACKAGE}/edits.py", "def apply_edits() -> None: ...\n")
+        repo.write(f"{PACKAGE}/store/errors.py", "ERROR = ValueError\n")
+
+        missing = InterfaceScan(repo.root).missing_mirrors()
+
+        assert [finding.render() for finding in missing] == [
+            "src/mcp_harness/edits.py:1 has no test module tests/unit/test_edits.py",
+            (
+                "src/mcp_harness/store/errors.py:1 has no test module"
+                " tests/unit/store/test_errors.py"
+            ),
+        ]
+
+    def test_mirrored_and_private_modules_are_not_reported(
+        self, repo: FakeRepo
+    ) -> None:
+        repo.write(f"{PACKAGE}/edits.py", "def apply_edits() -> None: ...\n")
+        repo.write(f"{PACKAGE}/__init__.py", "")
+        repo.write(f"{PACKAGE}/store/__main__.py", "def main() -> None: ...\n")
+        repo.write(f"{PACKAGE}/store/_clock.py", "def now() -> None: ...\n")
+        repo.write("tests/unit/test_edits.py", "")
+
+        assert InterfaceScan(repo.root).missing_mirrors() == []
+
+
 class TestLooseTests:
     def test_reports_test_functions_at_module_level(self, repo: FakeRepo) -> None:
         repo.write(
@@ -517,6 +566,12 @@ def test_real_repo_has_no_orphans() -> None:
     orphans = InterfaceScan(REPO_ROOT).orphans()
 
     assert [orphan.render() for orphan in orphans] == []
+
+
+def test_real_repo_has_a_test_module_for_every_source_module() -> None:
+    missing = InterfaceScan(REPO_ROOT).missing_mirrors()
+
+    assert [finding.render() for finding in missing] == []
 
 
 def test_real_repo_has_no_loose_tests() -> None:

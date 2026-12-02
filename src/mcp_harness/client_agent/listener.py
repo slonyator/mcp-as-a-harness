@@ -20,11 +20,11 @@ from fastmcp.exceptions import ToolError
 from fastmcp_events import EventOccurrence, EventSubscription, models
 
 from mcp_harness.client_agent.connection import (
+    PROTOCOL_ERROR,
     RETRY_INTERVAL_SECONDS,
     EventsConnection,
     McpUnavailableError,
 )
-from mcp_harness.client_agent.mcp_errors import PROTOCOL_ERROR
 from mcp_harness.contract import (
     GET_TASK,
     TASK_COMPLETED,

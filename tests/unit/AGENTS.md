@@ -10,7 +10,7 @@ Docker stack belong in `tests/e2e/`.
 
 ## File layout is an exact mirror of `src/mcp_harness/`
 
-One test file per source module, name matched exactly
+Every source module has exactly one test file, name matched exactly
 (`src/mcp_harness/client_agent/routes.py` →
 `tests/unit/client_agent/test_routes.py`,
 `src/mcp_harness/contract.py` → `tests/unit/test_contract.py`); the test
@@ -28,8 +28,9 @@ module whose name starts with an underscore (`__init__.py`,
 Each interface name gets one `Test<Name>` class, PascalCase of its last
 segment. The interface names are the exported functions of a package
 with `__all__` and the public methods of its exported classes; for a
-top-level module or an `__all__`-less package, its public functions and
-the public methods of its public classes. `Protocol` classes contribute
+module of that package that `__all__` exports nothing from, a top-level
+module or an `__all__`-less package, its public functions and the public
+methods of its public classes. `Protocol` classes contribute
 nothing, and neither do pydantic models, dataclasses, `TypedDict`s and
 enums that only declare fields or members: they are proven through the
 functions that build and read them. Internals are tested through those
@@ -55,7 +56,8 @@ testing it.
 
 - `tests/lint/test_interface_scan.py` (scanner in
   `tests/lint/interface_scan.py`) enforces the layout and the class per
-  interface name: gaps, strays, orphan files and loose test functions.
+  interface name: gaps, strays, source modules without a test module,
+  orphan files and loose test functions.
 - `tests/lint/test_private_names.py` (scanner in
   `tests/lint/private_names.py`) enforces the rule above. The scan is
   syntactic: it flags a private attribute by its name, and does not see a
