@@ -15,12 +15,14 @@ from mcp_harness.client_agent.connection import (
     open_events_connection,
 )
 from mcp_harness.client_agent.mcp_errors import PROTOCOL_ERROR
-from mcp_harness.contract import TOOL_NAMES
+from mcp_harness.contract import COMPLETE_TASK, CREATE_TASK, GET_TASK
 from mcp_harness.mcp_server import create_server
 from tests.client_agent.support import INFO, LOST, REOPENED, WARN, connection_logs
 from tests.conftest import EVENT_TIMEOUT, InMemoryClient, connect
 
 pytestmark = pytest.mark.asyncio
+
+_TOOL_NAMES: Final = {CREATE_TASK, GET_TASK, COMPLETE_TASK}
 
 
 def _flaky(
@@ -170,7 +172,7 @@ async def test_events_connection_reconnects_a_dead_client(
     async with open_events_connection(connector, attempts=5, sleep=sleep) as events:
         connector.kill()
         names = await events.call(_tool_names)
-    assert names == TOOL_NAMES
+    assert names == _TOOL_NAMES
     assert connector.calls == 1 + 3
     assert sleeps == [1.0, 1.0]
     assert connection_logs(capfire) == [(LOST, WARN, None), (REOPENED, INFO, 3)]
@@ -440,7 +442,7 @@ async def test_events_connection_retries_a_reconnect_that_fails_to_connect(
     async with open_events_connection(connector, attempts=5, sleep=sleep) as events:
         connector.kill()
         names = await events.call(_tool_names)
-    assert names == TOOL_NAMES
+    assert names == _TOOL_NAMES
     assert connector.calls == 1 + 3
     assert sleeps == [1.0, 1.0]
     assert connection_logs(capfire) == [(LOST, WARN, None), (REOPENED, INFO, 3)]
