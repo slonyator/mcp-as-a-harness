@@ -96,4 +96,3 @@ async def test_get_task_returns_the_task_from_the_mcp_server() -> None:
         status="completed",
         result=RESULT,
     )
-
