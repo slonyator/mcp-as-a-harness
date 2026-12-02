@@ -6,12 +6,13 @@ from typing import Annotated, TypedDict
 from fastapi import Depends, HTTPException, Request, status
 from pydantic_ai import Agent
 
+from mcp_harness.client_agent.agent import CreatedTasks
 from mcp_harness.client_agent.listener import ListenerStoppedError
 from mcp_harness.client_agent.streams import OpenStreams
 from mcp_harness.client_agent.tasks import Tasks
 from mcp_harness.contract import Task
 
-type ClientAgent = Agent[None, str]
+type ClientAgent = Agent[CreatedTasks, str]
 
 
 class AppState(TypedDict):

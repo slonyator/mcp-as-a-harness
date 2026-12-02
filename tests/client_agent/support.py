@@ -173,9 +173,12 @@ def _prompt(request: ModelRequest) -> str | None:
 
 @final
 class CreateTaskModel:
-    """Scripted model: one create_task call per prompt, then a text reply."""
+    """Scripted model: `calls` create_task calls per prompt, then a text reply."""
 
-    def __init__(self, before_tool_call: BeforeToolCall | None = None) -> None:
+    def __init__(
+        self, before_tool_call: BeforeToolCall | None = None, calls: int = 1
+    ) -> None:
+        self._calls = calls
         self.prompts: list[str] = []
         self.tool_names: list[list[str]] = []
         self._before_tool_call = before_tool_call
@@ -187,8 +190,20 @@ class CreateTaskModel:
         self.tool_names.append([tool.name for tool in info.function_tools])
         last = messages[-1]
         assert last.kind == "request"
-        if any(part.part_kind == "tool-return" for part in last.parts):
+        returned = sum(
+            part.part_kind == "tool-return"
+            for message in messages
+            for part in message.parts
+        )
+        if returned >= self._calls:
             return ModelResponse(parts=[TextPart(REPLY)])
+        if returned:
+            opening = messages[0]
+            assert opening.kind == "request"
+            first = _prompt(opening)
+            return _tool_call(
+                CREATE_TASK, create_task_arguments(f"{first} (call {returned + 1})")
+            )
         prompt = _prompt(last)
         assert prompt is not None
         self.prompts.append(prompt)
