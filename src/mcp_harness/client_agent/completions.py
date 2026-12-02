@@ -24,7 +24,12 @@ from mcp_harness.client_agent.completion_source import (
     CompletionSource,
     Subscription,
 )
-from mcp_harness.client_agent.connection import ServerLostError
+from mcp_harness.client_agent.connection import (
+    RETRY_INTERVAL_SECONDS,
+    McpUnavailableError,
+    ServerLostError,
+    Sleep,
+)
 from mcp_harness.contract import Task
 
 
@@ -45,8 +50,12 @@ class Completions:
     streams.
     """
 
-    def __init__(self) -> None:
-        """Start without a listener, so nothing can be opened yet."""
+    def __init__(self, *, sleep: Sleep = asyncio.sleep) -> None:
+        """Start without a listener, so nothing can be opened yet.
+
+        `sleep` paces the listener's attempts to resume while the server is away.
+        """
+        self._sleep: Sleep = sleep
         self._results: dict[str, asyncio.Future[Task | None]] = {}
         self._source: CompletionSource | None = None
         self._stopped: bool = True
@@ -106,9 +115,19 @@ class Completions:
             try:
                 await self._record_from(source, subscription)
             except ServerLostError as lost:
-                subscription = await source.resume(lost.cursor)
+                subscription = await self._resume(source, lost.cursor)
             else:
                 return
+
+    async def _resume(
+        self, source: CompletionSource, cursor: str | None
+    ) -> Subscription:
+        """Subscribe again after `cursor`, however long the server stays away."""
+        while True:
+            try:
+                return await source.resume(cursor)
+            except McpUnavailableError:
+                await self._sleep(RETRY_INTERVAL_SECONDS)
 
     async def _record_from(
         self, source: CompletionSource, subscription: Subscription

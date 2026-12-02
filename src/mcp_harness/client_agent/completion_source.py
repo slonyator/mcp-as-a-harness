@@ -12,10 +12,8 @@ from fastmcp_events import EventOccurrence, EventSubscription, models
 
 from mcp_harness.client_agent.connection import (
     PROTOCOL_ERROR,
-    RETRY_INTERVAL_SECONDS,
     EventsConnection,
     McpUnavailableError,
-    Sleep,
 )
 from mcp_harness.contract import (
     GET_TASK,
@@ -60,7 +58,7 @@ class CompletionSource(Protocol):
         ...
 
     async def resume(self, cursor: str | None) -> Subscription:
-        """Subscribe again after `cursor`, however long the server stays away."""
+        """Subscribe again after `cursor` in one bounded round of attempts."""
         ...
 
 
@@ -118,12 +116,9 @@ def _resume[TransportT: ClientTransport](
 class McpCompletionSource[TransportT: ClientTransport]:
     """Completion questions answered over the events connection."""
 
-    def __init__(
-        self, connection: EventsConnection[TransportT], *, sleep: Sleep = asyncio.sleep
-    ) -> None:
+    def __init__(self, connection: EventsConnection[TransportT]) -> None:
         """Ask through `connection`, which replaces a dead client."""
         self._connection = connection
-        self._sleep = sleep
 
     async def get_task(self, task_id: str) -> Task:
         """Call get_task on the server."""
@@ -134,12 +129,12 @@ class McpCompletionSource[TransportT: ClientTransport]:
         return _TaskIds(await self._connection.subscribe(_subscribe_from_now))
 
     async def resume(self, cursor: str | None) -> Subscription:
-        """Subscribe on a reconnected client, trying again for as long as it takes."""
-        while True:
-            try:
-                occurrences = await self._connection.subscribe(
-                    lambda client: _resume(client, cursor)
-                )
-                return _TaskIds(occurrences)
-            except McpUnavailableError:
-                await self._sleep(RETRY_INTERVAL_SECONDS)
+        """Subscribe on a reconnected client after one bounded round of attempts.
+
+        Raises:
+            McpUnavailableError: No client could connect.
+        """
+        occurrences = await self._connection.subscribe(
+            lambda client: _resume(client, cursor)
+        )
+        return _TaskIds(occurrences)

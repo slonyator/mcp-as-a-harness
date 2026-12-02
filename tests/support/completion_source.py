@@ -6,6 +6,7 @@ from typing import Final, final
 
 from fastmcp.exceptions import ToolError
 
+from mcp_harness.client_agent.connection import McpUnavailableError
 from mcp_harness.contract import Task, TaskResult
 from tests.conftest import EVENT_TIMEOUT
 
@@ -62,6 +63,7 @@ class InMemoryCompletionSource:
         self.get_calls: list[str] = []
         self.subscriptions: list[InMemorySubscription] = []
         self.resumed_from: list[str | None] = []
+        self.resume_failures = 0
         self._fetch_errors: dict[str, Exception] = {}
         self._fetch_gate: asyncio.Event | None = None
         self._subscribe_gate: asyncio.Event | None = None
@@ -127,8 +129,11 @@ class InMemoryCompletionSource:
         return subscription
 
     async def resume(self, cursor: str | None) -> InMemorySubscription:
-        """Subscribe again, recording the cursor it resumed from."""
+        """Subscribe again, recording the cursor; fail while failures are scripted."""
         self.resumed_from.append(cursor)
+        if self.resume_failures > 0:
+            self.resume_failures -= 1
+            raise McpUnavailableError
         subscription = InMemorySubscription()
         self.subscriptions.append(subscription)
         self._subscribed.set()

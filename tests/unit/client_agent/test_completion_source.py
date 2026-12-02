@@ -1,6 +1,5 @@
 import asyncio
-from collections.abc import AsyncGenerator
-from contextlib import aclosing, asynccontextmanager
+from contextlib import aclosing
 from typing import final, override
 
 import pytest
@@ -18,7 +17,6 @@ from mcp_harness.client_agent.completion_source import (
     Subscription,
 )
 from mcp_harness.client_agent.connection import (
-    RETRY_INTERVAL_SECONDS,
     ServerLostError,
     open_events_connection,
 )
@@ -32,7 +30,6 @@ from mcp_harness.contract import (
 from mcp_harness.mcp_server import create_server
 from tests.conftest import (
     EVENT_TIMEOUT,
-    InMemoryClient,
     connect,
     tolerate_unclosed_push_stream,
 )
@@ -190,32 +187,3 @@ class TestResume:
             received = await take_through(resumed, second.task_id)
 
         assert received == [second.task_id]
-
-    @pytest.mark.asyncio
-    async def test_tries_again_after_the_retry_interval_while_the_server_is_away(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        server = create_server()
-        clients: list[InMemoryClient] = []
-        sleeps: list[float] = []
-        calls: list[int] = []
-
-        @asynccontextmanager
-        async def connector() -> AsyncGenerator[InMemoryClient]:
-            calls.append(len(calls) + 1)
-            if len(calls) == 2:
-                msg = "Client failed to connect: All connection attempts failed"
-                raise RuntimeError(msg)
-            async with connect(server) as client:
-                clients.append(client)
-                yield client
-
-        async def sleep(seconds: float) -> None:
-            sleeps.append(seconds)
-
-        async with open_events_connection(connector, attempts=1) as events:
-            monkeypatch.setattr(clients[0], "is_connected", disconnected)
-
-            _ = await McpCompletionSource(events, sleep=sleep).resume(None)
-
-        assert sleeps == [RETRY_INTERVAL_SECONDS]

@@ -14,8 +14,10 @@ from mcp_harness.client_agent.completions import (
 )
 from mcp_harness.client_agent.connection import (
     PROTOCOL_ERROR,
+    RETRY_INTERVAL_SECONDS,
     McpUnavailableError,
     ServerLostError,
+    Sleep,
 )
 from mcp_harness.contract import Task
 from tests.conftest import EVENT_TIMEOUT
@@ -43,8 +45,10 @@ FETCH_ERRORS: Final = [
 
 
 @asynccontextmanager
-async def started(source: InMemoryCompletionSource) -> AsyncGenerator[Completions]:
-    completions = Completions()
+async def started(
+    source: InMemoryCompletionSource, sleep: Sleep = asyncio.sleep
+) -> AsyncGenerator[Completions]:
+    completions = Completions(sleep=sleep)
     async with completions.running(source):
         yield completions
 
@@ -154,6 +158,28 @@ class TestRunning:
             await wait_for_logs(capfire, RESULT_LOG, 1)
 
         assert source.resumed_from == ["c1", "c2"]
+        assert logged_task_ids(capfire, RESULT_LOG) == ["b"]
+        assert logs(capfire, LISTENER_LOG) == []
+
+    @pytest.mark.asyncio
+    async def test_a_lost_subscription_is_resumed_again_while_the_server_is_away(
+        self, capfire: CaptureLogfire
+    ) -> None:
+        source = InMemoryCompletionSource()
+        source.resume_failures = 2
+        sleeps: list[float] = []
+
+        async def sleep(seconds: float) -> None:
+            sleeps.append(seconds)
+
+        async with started(source, sleep):
+            source.subscriptions[0].end(ServerLostError("c1"))
+            await source.wait_for_subscriptions(2)
+            _ = source.complete("b")
+            await wait_for_logs(capfire, RESULT_LOG, 1)
+
+        assert source.resumed_from == ["c1", "c1", "c1"]
+        assert sleeps == [RETRY_INTERVAL_SECONDS] * 2
         assert logged_task_ids(capfire, RESULT_LOG) == ["b"]
         assert logs(capfire, LISTENER_LOG) == []
 
