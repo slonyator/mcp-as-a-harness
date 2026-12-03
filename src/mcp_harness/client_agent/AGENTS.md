@@ -17,8 +17,7 @@ contract is in `README.md`.
   logs each completed task once, whether or not an events stream is connected,
   and fans the task out to every open stream.
 - **Everything the service asks the MCP server about completions goes through
-  one adapter module.** The delivery code knows no MCP type, so a test swaps
-  the adapter and never patches a module.
+  one adapter module.** The delivery code knows no MCP type.
 - **The listener resubscribes by itself after a server restart.** Any other
   failure of the listener ends it, and open streams end and new ones get a 503;
   the failure is logged, never swallowed.

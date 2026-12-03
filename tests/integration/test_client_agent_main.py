@@ -4,7 +4,6 @@ from typing import Final
 
 import pytest
 from fastapi import FastAPI
-from fastmcp.client.transports import StreamableHttpTransport
 from pydantic import BaseModel, InstanceOf, TypeAdapter
 
 from mcp_harness.client_agent import __main__ as entry
@@ -39,7 +38,7 @@ SERVER_CONFIG: Final = TypeAdapter(ServerConfig)
 def record_app(monkeypatch: pytest.MonkeyPatch, calls: list[Call]) -> None:
     """Replace the app factory and the server, recording how they are used."""
     app = FastAPI()
-    app_wirings: list[CompletionWiring[StreamableHttpTransport]] = []
+    app_wirings: list[CompletionWiring] = []
 
     def create_app(
         connect: Callable[[], str],
@@ -47,7 +46,7 @@ def record_app(monkeypatch: pytest.MonkeyPatch, calls: list[Call]) -> None:
         model: str,
         *,
         attempts: int,
-        wiring: CompletionWiring[StreamableHttpTransport],
+        wiring: CompletionWiring,
     ) -> FastAPI:
         app_wirings.append(wiring)
         calls.append(("create", connect(), server, model, attempts))

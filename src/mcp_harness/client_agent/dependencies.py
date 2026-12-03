@@ -8,7 +8,7 @@ from pydantic_ai import Agent
 
 from mcp_harness.client_agent.agent import CreatedTasks
 from mcp_harness.client_agent.broadcast import Completions
-from mcp_harness.client_agent.gateway import CompletionSource
+from mcp_harness.client_agent.gateway import McpCompletionSource
 from mcp_harness.contract import Task
 
 type ClientAgent = Agent[CreatedTasks, str]
@@ -18,7 +18,7 @@ class AppState(TypedDict):
     """What the lifespan makes available to every request."""
 
     agent: ClientAgent
-    source: CompletionSource
+    source: McpCompletionSource
     completions: Completions
 
 
@@ -35,7 +35,7 @@ def get_agent(request: AppRequest) -> ClientAgent:
     return request.state["agent"]
 
 
-def get_source(request: AppRequest) -> CompletionSource:
+def get_source(request: AppRequest) -> McpCompletionSource:
     """Return the source of completion answers over the connected client."""
     return request.state["source"]
 
@@ -53,5 +53,5 @@ async def open_stream(
 
 
 type AgentDep = Annotated[ClientAgent, Depends(get_agent)]
-type SourceDep = Annotated[CompletionSource, Depends(get_source)]
+type SourceDep = Annotated[McpCompletionSource, Depends(get_source)]
 type StreamDep = Annotated[AsyncGenerator[Task], Depends(open_stream)]

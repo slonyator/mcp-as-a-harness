@@ -3,7 +3,7 @@
 One listener task fetches and logs every completed task. Each open stream keeps
 its own subscription, which only decides which tasks that stream gets; the
 listener's results supply the tasks. This module knows no MCP type: everything
-it asks about completions goes through a `CompletionSource`.
+it asks about completions goes through a `McpCompletionSource`.
 """
 
 import asyncio
@@ -26,7 +26,7 @@ from mcp_harness.client_agent.connection import (
     Sleep,
 )
 from mcp_harness.client_agent.gateway import (
-    CompletionSource,
+    McpCompletionSource,
     Subscription,
     TaskReadError,
 )
@@ -57,12 +57,12 @@ class Completions:
         """
         self._sleep: Sleep = sleep
         self._results: dict[str, asyncio.Future[Task | None]] = {}
-        self._source: CompletionSource | None = None
+        self._source: McpCompletionSource | None = None
         self._stopped: bool = True
         self._closed: bool = False
         self._waiting: set[anyio.CancelScope] = set()
 
-    def running(self, source: CompletionSource) -> AbstractAsyncContextManager[None]:
+    def running(self, source: McpCompletionSource) -> AbstractAsyncContextManager[None]:
         """Run the listener on `source` for as long as the context is open."""
         return self._running(source)
 
@@ -89,7 +89,7 @@ class Completions:
         self._end_waits()
 
     @asynccontextmanager
-    async def _running(self, source: CompletionSource) -> AsyncGenerator[None]:
+    async def _running(self, source: McpCompletionSource) -> AsyncGenerator[None]:
         """Subscribe, then start the one listener; stop it on exit.
 
         The listener subscribes before startup ends, so no later completion is
@@ -108,7 +108,7 @@ class Completions:
                     await listener
 
     async def _listen(
-        self, source: CompletionSource, subscription: Subscription
+        self, source: McpCompletionSource, subscription: Subscription
     ) -> None:
         """Record every completion, resuming from the cursor after a lost server."""
         while True:
@@ -120,7 +120,7 @@ class Completions:
                 return
 
     async def _resume(
-        self, source: CompletionSource, cursor: str | None
+        self, source: McpCompletionSource, cursor: str | None
     ) -> Subscription:
         """Subscribe again after `cursor`, however long the server stays away."""
         while True:
@@ -130,7 +130,7 @@ class Completions:
                 await self._sleep(RETRY_INTERVAL_SECONDS)
 
     async def _record_from(
-        self, source: CompletionSource, subscription: Subscription
+        self, source: McpCompletionSource, subscription: Subscription
     ) -> None:
         """Record each task ID once; a resumed subscription can repeat some."""
         async with aclosing(aiter(subscription)) as task_ids:
@@ -138,7 +138,7 @@ class Completions:
                 if not self._is_resolved(task_id):
                     await self._record(source, task_id)
 
-    async def _record(self, source: CompletionSource, task_id: str) -> None:
+    async def _record(self, source: McpCompletionSource, task_id: str) -> None:
         """Fetch the task and resolve it, or resolve None when it cannot be read.
 
         A failure of the events connection itself ends the subscription, which

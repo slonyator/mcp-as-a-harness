@@ -11,7 +11,6 @@ import httpx2
 import pytest
 import uvicorn
 from fastapi import FastAPI
-from fastmcp.client.transports import FastMCPTransport
 from logfire.testing import CaptureLogfire
 from pydantic import TypeAdapter
 
@@ -71,7 +70,7 @@ class TestShutdown:
             mcp_server,
             "test",
             attempts=1,
-            wiring=CompletionWiring[FastMCPTransport](completions),
+            wiring=CompletionWiring(completions),
         )
         config = uvicorn.Config(
             app, log_config=None, timeout_graceful_shutdown=GRACEFUL_TIMEOUT

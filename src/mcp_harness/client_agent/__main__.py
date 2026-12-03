@@ -6,7 +6,6 @@ from typing import Final
 
 import logfire
 import uvicorn
-from fastmcp.client.transports import StreamableHttpTransport
 
 from mcp_harness import telemetry
 from mcp_harness.client_agent import api, connection
@@ -38,7 +37,7 @@ def main() -> None:
     host = os.environ.get("MCP_HARNESS_CLIENT_HOST", DEFAULT_HOST)
     port = int(os.environ.get("MCP_HARNESS_CLIENT_PORT", str(DEFAULT_PORT)))
     connect = functools.partial(connection.open_client, url)
-    wiring = api.CompletionWiring[StreamableHttpTransport]()
+    wiring = api.CompletionWiring()
     app = api.create_app(connect, url, model, attempts=attempts, wiring=wiring)
     _ = logfire.instrument_fastapi(app)
     config = uvicorn.Config(

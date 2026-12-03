@@ -14,27 +14,20 @@ from pydantic_ai.models import Model
 from mcp_harness.client_agent.agent import AgentUnavailableError, create_agent
 from mcp_harness.client_agent.broadcast import Completions, CompletionsStoppedError
 from mcp_harness.client_agent.connection import (
-    EventsConnection,
     McpUnavailableError,
     open_events_connection,
 )
 from mcp_harness.client_agent.dependencies import AppState
-from mcp_harness.client_agent.gateway import (
-    CompletionSource,
-    McpCompletionSource,
-)
+from mcp_harness.client_agent.gateway import McpCompletionSource
 from mcp_harness.client_agent.outage import expected_stream_loss
 from mcp_harness.client_agent.routes import events_router, tasks_router
 
 
 @dataclass(frozen=True, slots=True)
-class CompletionWiring[TransportT: ClientTransport]:
-    """The completions the app runs and how its source is built."""
+class CompletionWiring:
+    """The completions the app runs."""
 
     completions: Completions = field(default_factory=Completions)
-    source: Callable[[EventsConnection[TransportT]], CompletionSource] = (
-        McpCompletionSource
-    )
 
 
 def _completions_stopped(_request: Request, _error: Exception) -> JSONResponse:
@@ -53,15 +46,14 @@ def create_app[TransportT: ClientTransport](
     model: Model[object] | str,
     *,
     attempts: int,
-    wiring: CompletionWiring[TransportT] | None = None,
+    wiring: CompletionWiring | None = None,
 ) -> FastAPI:
     """Build the app; its lifespan connects the client, then enters the agent.
 
     The client is replaced when the MCP server goes away and a request needs it.
     The lifespan also runs the listener that records task completions.
-    `wiring` is the composition root's choice of `Completions` and of the
-    source that answers the app's questions about completions; closing its
-    completions ends the app's open event streams.
+    `wiring` is the composition root's choice of `Completions`; closing them
+    ends the app's open event streams.
 
     The listener subscribes before startup ends, so no later completion is
     missed. It stops while the connection it uses is still open; one that
@@ -77,7 +69,7 @@ def create_app[TransportT: ClientTransport](
                 open_events_connection(connect, attempts=attempts) as events,
                 agent,
             ):
-                source = app_wiring.source(events)
+                source = McpCompletionSource(events)
                 async with app_wiring.completions.running(source):
                     yield {
                         "agent": agent,
