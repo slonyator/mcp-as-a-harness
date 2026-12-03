@@ -1,5 +1,6 @@
 import asyncio
-from contextlib import aclosing
+from collections.abc import AsyncGenerator
+from contextlib import aclosing, asynccontextmanager
 from typing import final, override
 
 import pytest
@@ -12,6 +13,7 @@ from mcp_types import CallToolRequestParams
 from pydantic import BaseModel, JsonValue
 
 from mcp_harness.client.events import (
+    RETRY_INTERVAL_SECONDS,
     Connection,
     ServerLostError,
 )
@@ -31,6 +33,7 @@ from mcp_harness.contract import (
 from mcp_harness.mcp_server import create_server
 from tests.conftest import (
     EVENT_TIMEOUT,
+    InMemoryClient,
     connect,
     tolerate_unclosed_push_stream,
 )
@@ -70,6 +73,61 @@ def malformed_server() -> tuple[FastMCP[None], EventsExtension]:
     server.add_extension(events)
     _ = events.event(TASK_COMPLETED)(Malformed)
     return (server, events)
+
+
+@final
+class Outage:
+    """A server that refuses connections until `away_for` pauses have passed.
+
+    The pause that ends the outage also completes a task, so that task
+    completes while the server is away.
+    """
+
+    def __init__(
+        self, server: FastMCP[None], worker: InMemoryClient, *, away_for: int
+    ) -> None:
+        self.server = server
+        self.worker = worker
+        self.away_for = away_for
+        self.down = False
+        self.sleeps: list[float] = []
+        self.missed: str | None = None
+
+    @asynccontextmanager
+    async def connect(self) -> AsyncGenerator[InMemoryClient]:
+        if self.down:
+            msg = "Client failed to connect: All connection attempts failed"
+            raise RuntimeError(msg)
+        async with connect(self.server) as client:
+            yield client
+
+    async def sleep(self, seconds: float) -> None:
+        self.sleeps.append(seconds)
+        if len(self.sleeps) == self.away_for:
+            missed = await create_and_complete(self.worker, "Missed.")
+            self.missed = missed.task_id
+            self.down = False
+
+
+async def follow_through_outage(away_for: int) -> tuple[list[str], Outage]:
+    server = create_server()
+    async with connect(server) as worker:
+        outage = Outage(server, worker, away_for=away_for)
+        async with Connection(outage.connect, attempts=1) as events:
+            following = await TaskServer(events, sleep=outage.sleep).follow()
+            _ = await create_and_complete(worker, "First.")
+            received: list[str] = []
+            with tolerate_unclosed_push_stream():
+                async with (
+                    aclosing(aiter(following)) as task_ids,
+                    asyncio.timeout(EVENT_TIMEOUT),
+                ):
+                    received.append(await anext(task_ids))
+                    outage.down = True
+                    await events.aclose()
+                    while outage.missed is None or received[-1] != outage.missed:
+                        received.append(await anext(task_ids))
+    return (received, outage)
 
 
 @final
@@ -160,6 +218,37 @@ class TestSubscribe:
                 await events.aclose()
                 with pytest.raises(ServerLostError):
                     _ = await draining
+
+
+class TestFollow:
+    @pytest.mark.asyncio
+    async def test_continues_after_a_server_loss_without_missing_a_completion(
+        self,
+    ) -> None:
+        received, outage = await follow_through_outage(away_for=1)
+
+        assert outage.missed is not None
+        assert received[-1] == outage.missed
+
+    @pytest.mark.asyncio
+    async def test_retries_paced_by_the_sleep_while_the_server_stays_away(
+        self,
+    ) -> None:
+        _received, outage = await follow_through_outage(away_for=3)
+
+        assert outage.sleeps == [RETRY_INTERVAL_SECONDS] * 3
+
+    @pytest.mark.asyncio
+    async def test_raises_a_failure_of_its_stream_while_the_client_is_connected(
+        self,
+    ) -> None:
+        server, emitter = malformed_server()
+        async with Connection(lambda: connect(server), attempts=1) as events:
+            following = await TaskServer(events).follow()
+            await emitter.emit(Malformed(other=1), event_id="x")
+
+            with pytest.raises(ValueError, match="task_id"):
+                _ = await drain(following)
 
 
 class TestResume:

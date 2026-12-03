@@ -13,7 +13,11 @@ from fastmcp_events import EventOccurrence, EventSubscription, models
 
 from mcp_harness.client.events import (
     PROTOCOL_ERROR,
+    RETRY_INTERVAL_SECONDS,
     Connection,
+    ServerLostError,
+    Sleep,
+    UnavailableError,
 )
 from mcp_harness.contract import (
     GET_TASK,
@@ -57,13 +61,23 @@ class TaskServer:
     """Completion questions answered over the events connection."""
 
     def __init__[TransportT: ClientTransport](
-        self, connection: Connection[TransportT]
+        self, connection: Connection[TransportT], *, sleep: Sleep = asyncio.sleep
     ) -> None:
-        """Ask through `connection`, which replaces a dead client."""
+        """Ask through `connection`, which replaces a dead client.
+
+        `sleep` paces `follow`'s attempts to resume while the server is away.
+        """
+        self._sleep: Sleep = sleep
+        self._open: Callable[[], Awaitable[AsyncGenerator[EventOccurrence]]] = partial(
+            self._open_on, connection
+        )
         self._get: Callable[[str], Awaitable[Task]] = partial(self._get_on, connection)
         self._subscribe: Callable[[], Awaitable[Subscription]] = partial(
             self._subscribe_on, connection
         )
+        self._reopen: Callable[
+            [str | None], Awaitable[AsyncGenerator[EventOccurrence]]
+        ] = partial(self._reopen_on, connection)
         self._resume: Callable[[str | None], Awaitable[Subscription]] = partial(
             self._resume_on, connection
         )
@@ -81,6 +95,16 @@ class TaskServer:
         """Subscribe to task.completed from the server's current position."""
         return await self._subscribe()
 
+    async def follow(self) -> Subscription:
+        """Subscribe to task.completed from the server's current position.
+
+        The subscription survives the loss of the server: it resumes from where
+        the lost one stopped, waiting `RETRY_INTERVAL_SECONDS` between attempts
+        for as long as the server stays away. A failure while the client is
+        connected propagates, and a clean end while it is connected ends it.
+        """
+        return Subscription(self._followed(await self._open()))
+
     async def resume(self, cursor: str | None) -> Subscription:
         """Subscribe on a reconnected client after one bounded round of attempts.
 
@@ -88,6 +112,28 @@ class TaskServer:
             UnavailableError: No client could connect.
         """
         return await self._resume(cursor)
+
+    async def _followed(
+        self, occurrences: AsyncGenerator[EventOccurrence]
+    ) -> AsyncGenerator[EventOccurrence]:
+        """Yield the occurrences, resuming from the cursor after a lost server."""
+        while True:
+            try:
+                async with aclosing(occurrences):
+                    async for occurrence in occurrences:
+                        yield occurrence
+            except ServerLostError as lost:
+                occurrences = await self._reopened(lost.cursor)
+            else:
+                return
+
+    async def _reopened(self, cursor: str | None) -> AsyncGenerator[EventOccurrence]:
+        """Subscribe again after `cursor`, however long the server stays away."""
+        while True:
+            try:
+                return await self._reopen(cursor)
+            except UnavailableError:
+                await self._sleep(RETRY_INTERVAL_SECONDS)
 
     @classmethod
     async def _get_on[TransportT: ClientTransport](
@@ -100,6 +146,18 @@ class TaskServer:
         cls, connection: Connection[TransportT]
     ) -> Subscription:
         return Subscription(await connection.subscribe(cls._subscription))
+
+    @classmethod
+    async def _open_on[TransportT: ClientTransport](
+        cls, connection: Connection[TransportT]
+    ) -> AsyncGenerator[EventOccurrence]:
+        return await connection.subscribe(cls._subscription)
+
+    @classmethod
+    async def _reopen_on[TransportT: ClientTransport](
+        cls, connection: Connection[TransportT], cursor: str | None
+    ) -> AsyncGenerator[EventOccurrence]:
+        return await connection.subscribe(partial(cls._resumed, cursor))
 
     @classmethod
     async def _resume_on[TransportT: ClientTransport](
