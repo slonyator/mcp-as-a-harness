@@ -51,6 +51,11 @@ test-telemetry:
 	echo "telemetry run $$run_id finished $$(date -u +%FT%TZ)"; \
 	exit $$status
 
+.PHONY: rename
+rename:
+	@test -n "$(WHAT)" -a -n "$(TO)" || { echo "usage: make rename WHAT=<file.py[:Name]> TO=<new name>"; exit 2; }
+	uv run --locked --all-extras python tools/rename.py "$(WHAT)" "$(TO)"
+
 .PHONY: logfire-smoke
 LOGFIRE_SEND_TO_LOGFIRE ?= false
 
