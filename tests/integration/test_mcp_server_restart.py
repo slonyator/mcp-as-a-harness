@@ -283,6 +283,7 @@ async def test_a_server_restart_leaves_no_error_level_record(
                 assert await stream.rest() == ""
             await wait_for_logs(capfire, LOST, 1)
             await mcp.start()
+            await wait_for_logs(capfire, REOPENED, 1)
             async with served.events(graceful=True) as stream:
                 async with Connection.http(mcp.url) as worker:
                     task = await create_and_complete(worker, "After the restart.")
