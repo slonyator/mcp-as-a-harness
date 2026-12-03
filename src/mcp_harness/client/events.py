@@ -9,6 +9,7 @@ from contextlib import (
     asynccontextmanager,
     suppress,
 )
+from functools import partial
 from types import TracebackType
 from typing import Final, Protocol, Self, final
 
@@ -77,47 +78,6 @@ class ServerLostError(Exception):
         self.cursor: str | None = cursor
 
 
-async def _settle[ResultT](task: asyncio.Task[ResultT]) -> None:
-    """Wait until `task` is done, without raising its error or cancelling it."""
-    _done, _pending = await asyncio.wait([task])
-
-
-async def _enter_with_retry[T](
-    stack: AsyncExitStack,
-    connect: Callable[[], AbstractAsyncContextManager[T]],
-    attempts: int,
-    sleep: Sleep,
-    retry_on: tuple[type[Exception], ...],
-) -> T:
-    """Enter `connect()` until it succeeds or `attempts` run out.
-
-    `suppress` also removes the `retry_on` errors from an exception group.
-    """
-    for attempt in range(1, attempts + 1):
-        with suppress(*retry_on):
-            return await stack.enter_async_context(connect())
-        if attempt < attempts:
-            await sleep(RETRY_INTERVAL_SECONDS)
-    msg = f"MCP server unreachable after {attempts} attempts"
-    raise UnreachableError(msg)
-
-
-@asynccontextmanager
-async def _connect_with_retry[T](
-    connect: Callable[[], AbstractAsyncContextManager[T]],
-    *,
-    attempts: int,
-    sleep: Sleep = asyncio.sleep,
-    retry_on: tuple[type[Exception], ...],
-) -> AsyncGenerator[T]:
-    """Enter `connect()`, retrying every second up to `attempts` times.
-
-    An error that is not in `retry_on` propagates at once.
-    """
-    async with AsyncExitStack() as stack:
-        yield await _enter_with_retry(stack, connect, attempts, sleep, retry_on)
-
-
 @final
 class Connection[TransportT: ClientTransport]:
     """The events client, replaced by a fresh one after its server went away.
@@ -151,7 +111,7 @@ class Connection[TransportT: ClientTransport]:
 
     async def __aenter__(self) -> Self:
         """Make the first connection; raise UnreachableError if none works."""
-        self._client = await self._enter(self._connect, (RuntimeError,))
+        self._client, _attempt = await self._enter(self._connect, (RuntimeError,))
         return self
 
     async def __aexit__(
@@ -202,13 +162,18 @@ class Connection[TransportT: ClientTransport]:
                 lost, whether the subscription ended or failed.
         """
         clients: list[Client[TransportT]] = []
-
-        async def opening(client: Client[TransportT]) -> Stream:
-            clients.append(client)
-            return await open_subscription(client)
-
-        subscription = await self.call(opening)
+        subscription = await self.call(partial(self._open, open_subscription, clients))
         return self._occurrences(clients[-1], subscription)
+
+    @staticmethod
+    async def _open(
+        open_subscription: Callable[[Client[TransportT]], Awaitable[Stream]],
+        clients: list[Client[TransportT]],
+        client: Client[TransportT],
+    ) -> Stream:
+        """Open the subscription on `client`, appended to `clients` first."""
+        clients.append(client)
+        return await open_subscription(client)
 
     @staticmethod
     async def _occurrences(
@@ -234,7 +199,7 @@ class Connection[TransportT: ClientTransport]:
         """Stop reconnecting and close the client, even one whose server is gone."""
         if self._reconnecting is not None:
             _ = self._reconnecting.cancel()
-            await _settle(self._reconnecting)
+            await self._settle(self._reconnecting)
         await self._close_client()
 
     async def _close_client(self) -> None:
@@ -262,15 +227,32 @@ class Connection[TransportT: ClientTransport]:
                 await self._mark_lost()
             raise UnavailableError from error
 
+    @staticmethod
+    async def _settle[ResultT](task: asyncio.Task[ResultT]) -> None:
+        """Wait until `task` is done, without raising its error or cancelling it."""
+        _done, _pending = await asyncio.wait([task])
+
     async def _enter(
         self,
         connect: Callable[[], AbstractAsyncContextManager[Client[TransportT]]],
         retry_on: tuple[type[Exception], ...],
-    ) -> Client[TransportT]:
-        client = _connect_with_retry(
-            connect, attempts=self._attempts, sleep=self._sleep, retry_on=retry_on
-        )
-        return await self._stack.enter_async_context(client)
+    ) -> tuple[Client[TransportT], int]:
+        """Enter `connect()` until it succeeds; return the client and its attempt.
+
+        An error that is not in `retry_on` propagates at once. `suppress` also
+        removes the `retry_on` errors from an exception group.
+
+        Raises:
+            UnreachableError: Every allowed attempt failed.
+        """
+        for attempt in range(1, self._attempts + 1):
+            with suppress(*retry_on):
+                client = await self._stack.enter_async_context(connect())
+                return client, attempt
+            if attempt < self._attempts:
+                await self._sleep(RETRY_INTERVAL_SECONDS)
+        msg = f"MCP server unreachable after {self._attempts} attempts"
+        raise UnreachableError(msg)
 
     async def _live_client(self) -> Client[TransportT]:
         """The connected client, awaiting a reconnect when there is none.
@@ -285,7 +267,7 @@ class Connection[TransportT: ClientTransport]:
         if reconnecting is None or reconnecting.done():
             reconnecting = asyncio.create_task(self._reconnect())
             self._reconnecting = reconnecting
-        await _settle(reconnecting)
+        await self._settle(reconnecting)
         if reconnecting.cancelled():
             raise UnavailableError
         return reconnecting.result()
@@ -293,16 +275,9 @@ class Connection[TransportT: ClientTransport]:
     async def _reconnect(self) -> Client[TransportT]:
         """Open a new client; a restarting server can also answer with an error."""
         await self._mark_lost()
-        attempt = 0
-
-        def counted() -> AbstractAsyncContextManager[Client[TransportT]]:
-            nonlocal attempt
-            attempt += 1
-            return self._connect()
-
         retry_on = (RuntimeError, *CONNECTION_ERRORS)
         try:
-            self._client = await self._enter(counted, retry_on)
+            self._client, attempt = await self._enter(self._connect, retry_on)
         except UnreachableError as error:
             raise UnavailableError from error
         logfire.info("MCP events connection reopened", attempt=attempt)

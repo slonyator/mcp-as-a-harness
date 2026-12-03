@@ -168,6 +168,11 @@ class Listener:
             self._results[task_id] = asyncio.Future[Task | None]()
         return self._results[task_id]
 
+    @staticmethod
+    async def _next(task_ids: AsyncGenerator[str]) -> str | None:
+        """The next task ID, or None once the subscription ended."""
+        return await anext(task_ids, None)
+
     async def _shielded(self, task_id: str) -> Task | None:
         return await asyncio.shield(self._result(task_id))
 
@@ -202,7 +207,7 @@ class Listener:
         async with aclosing(aiter(subscription)) as task_ids:
             try:
                 while True:
-                    task_id = await self._until_ended(lambda: anext(task_ids, None))
+                    task_id = await self._until_ended(partial(self._next, task_ids))
                     if task_id is None:
                         return
                     task = await self._until_ended(partial(self._shielded, task_id))

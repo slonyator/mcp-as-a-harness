@@ -21,26 +21,12 @@ from mcp_harness.client.broadcast import Listener, StoppedError
 from mcp_harness.client.dependencies import State
 from mcp_harness.client.events import Connection, UnavailableError
 from mcp_harness.client.gateway import TaskServer
-from mcp_harness.client.routes import events, tasks
+from mcp_harness.client.routes import Events, Tasks
 from mcp_harness.client.spans import StreamLoss
 from mcp_harness.client.tasks import Agent
 
 SHUTDOWN_TIMEOUT_SECONDS: Final = 5
 """The server ends the event streams itself; this bounds any other request."""
-
-
-def _completions_stopped(_request: Request, _error: Exception) -> JSONResponse:
-    body: dict[str, str] = {"detail": "Completion listener stopped"}
-    return JSONResponse(body, status.HTTP_503_SERVICE_UNAVAILABLE)
-
-
-def _mcp_unavailable(_request: Request, _error: Exception) -> JSONResponse:
-    body: dict[str, str] = {"detail": "MCP server unavailable"}
-    return JSONResponse(body, status.HTTP_503_SERVICE_UNAVAILABLE)
-
-
-def _already_handled(_signum: int, _frame: FrameType | None) -> None:
-    """Take the signal that uvicorn raises again once it has shut down."""
 
 
 @final
@@ -71,12 +57,16 @@ class _Server(uvicorn.Server):
         action for SIGTERM would end the process before the caller could flush
         telemetry; SIGINT would raise `KeyboardInterrupt`.
         """
-        previous = signal.signal(signal.SIGTERM, _already_handled)
+        previous = signal.signal(signal.SIGTERM, self._already_handled)
         try:
             with contextlib.suppress(KeyboardInterrupt):
                 super().run(sockets)
         finally:
             _ = signal.signal(signal.SIGTERM, previous)
+
+    @staticmethod
+    def _already_handled(_signum: int, _frame: FrameType | None) -> None:
+        """Take the signal that uvicorn raises again once it has shut down."""
 
 
 @final
@@ -105,34 +95,12 @@ class App[TransportT: ClientTransport]:
         self.listener = listener or Listener()
 
     def build(self) -> FastAPI:
-        """Build the app; its lifespan connects the client, then enters the agent.
-
-        The listener subscribes before startup ends, so no later completion is
-        missed. It stops while the connection it uses is still open; one that
-        already failed was handled then, and is not awaited.
-        """
-
-        @asynccontextmanager
-        async def lifespan(_app: FastAPI) -> AsyncGenerator[State]:
-            agent = Agent(self.url, self.model)
-            with StreamLoss():
-                async with (
-                    Connection(self.connect, attempts=self.attempts) as connection,
-                    agent,
-                ):
-                    task_server = TaskServer(connection)
-                    async with self.listener.running(task_server):
-                        yield {
-                            "agent": agent,
-                            "server": task_server,
-                            "listener": self.listener,
-                        }
-
-        app = FastAPI(title="MCP Harness client agent", lifespan=lifespan)
-        app.add_exception_handler(UnavailableError, _mcp_unavailable)
-        app.add_exception_handler(StoppedError, _completions_stopped)
-        app.include_router(tasks)
-        app.include_router(events)
+        """Build the app; its lifespan connects the client, then enters the agent."""
+        app = FastAPI(title="MCP Harness client agent", lifespan=self._lifespan)
+        app.add_exception_handler(UnavailableError, self._mcp_unavailable)
+        app.add_exception_handler(StoppedError, self._completions_stopped)
+        app.include_router(Tasks.router)
+        app.include_router(Events.router)
         return app
 
     def serve(self, host: str, port: int) -> None:
@@ -146,3 +114,35 @@ class App[TransportT: ClientTransport]:
             timeout_graceful_shutdown=SHUTDOWN_TIMEOUT_SECONDS,
         )
         _Server(config, self.listener).run()
+
+    @asynccontextmanager
+    async def _lifespan(self, _app: FastAPI) -> AsyncGenerator[State]:
+        """Connect the client, enter the agent and run the listener.
+
+        The listener subscribes before startup ends, so no later completion is
+        missed. It stops while the connection it uses is still open; one that
+        already failed was handled then, and is not awaited.
+        """
+        agent = Agent(self.url, self.model)
+        with StreamLoss():
+            async with (
+                Connection(self.connect, attempts=self.attempts) as connection,
+                agent,
+            ):
+                task_server = TaskServer(connection)
+                async with self.listener.running(task_server):
+                    yield {
+                        "agent": agent,
+                        "server": task_server,
+                        "listener": self.listener,
+                    }
+
+    @staticmethod
+    def _completions_stopped(_request: Request, _error: Exception) -> JSONResponse:
+        body: dict[str, str] = {"detail": "Completion listener stopped"}
+        return JSONResponse(body, status.HTTP_503_SERVICE_UNAVAILABLE)
+
+    @staticmethod
+    def _mcp_unavailable(_request: Request, _error: Exception) -> JSONResponse:
+        body: dict[str, str] = {"detail": "MCP server unavailable"}
+        return JSONResponse(body, status.HTTP_503_SERVICE_UNAVAILABLE)

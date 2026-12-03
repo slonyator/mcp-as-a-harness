@@ -1,7 +1,7 @@
 """HTTP routes of the client agent."""
 
 from collections.abc import AsyncIterable
-from typing import Annotated
+from typing import Annotated, ClassVar, final
 
 from fastapi import APIRouter, HTTPException, status
 from fastapi.responses import JSONResponse
@@ -17,9 +17,6 @@ from mcp_harness.client.gateway import NotFoundError
 from mcp_harness.client.tasks import NoTaskCreatedError, Receipt
 from mcp_harness.contract import TASK_COMPLETED, Task
 
-tasks = APIRouter(prefix="/tasks", tags=["tasks"])
-events = APIRouter(prefix="/events", tags=["events"])
-
 
 class NewTask(BaseModel):
     """The text to turn into a task."""
@@ -27,32 +24,44 @@ class NewTask(BaseModel):
     text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 
 
-@tasks.post("", status_code=status.HTTP_201_CREATED)
-async def create_task(new_task: NewTask, agent: AgentDep) -> Receipt:
-    """Run the agent once on the text and report the task it created."""
-    try:
-        return await agent.create(new_task.text)
-    except NoTaskCreatedError as error:
-        raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(error)) from error
+@final
+class Tasks:
+    """The task routes: create a task from text and read a stored one."""
+
+    router: ClassVar[APIRouter] = APIRouter(prefix="/tasks", tags=["tasks"])
+
+    @staticmethod
+    @router.post("", status_code=status.HTTP_201_CREATED)
+    async def create(new_task: NewTask, agent: AgentDep) -> Receipt:
+        """Run the agent once on the text and report the task it created."""
+        try:
+            return await agent.create(new_task.text)
+        except NoTaskCreatedError as error:
+            raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(error)) from error
+
+    @staticmethod
+    @router.get("/{task_id}", response_model=Task)
+    async def read(task_id: str, server: TaskServerDep) -> Task | JSONResponse:
+        """Return the task as stored on the MCP server.
+
+        An expected miss is returned: Logfire records whatever a route raises.
+        """
+        try:
+            return await server.get(task_id)
+        except NotFoundError as error:
+            body: dict[str, str] = {"detail": str(error)}
+            return JSONResponse(body, status.HTTP_404_NOT_FOUND)
 
 
-@tasks.get("/{task_id}", response_model=Task)
-async def read_task(task_id: str, server: TaskServerDep) -> Task | JSONResponse:
-    """Return the task as stored on the MCP server.
+@final
+class Events:
+    """The event routes: stream task completions as Server-Sent Events."""
 
-    An expected miss is returned: Logfire records whatever a route raises.
-    """
-    try:
-        return await server.get(task_id)
-    except NotFoundError as error:
-        body: dict[str, str] = {"detail": str(error)}
-        return JSONResponse(body, status.HTTP_404_NOT_FOUND)
+    router: ClassVar[APIRouter] = APIRouter(prefix="/events", tags=["events"])
 
-
-@events.get("", response_class=EventSourceResponse)
-async def stream_completions(
-    completions: StreamDep,
-) -> AsyncIterable[ServerSentEvent]:
-    """Stream every task completed while the caller is connected."""
-    async for task in completions:
-        yield ServerSentEvent(data=task, event=TASK_COMPLETED, id=task.task_id)
+    @staticmethod
+    @router.get("", response_class=EventSourceResponse)
+    async def stream(completions: StreamDep) -> AsyncIterable[ServerSentEvent]:
+        """Stream every task completed while the caller is connected."""
+        async for task in completions:
+            yield ServerSentEvent(data=task, event=TASK_COMPLETED, id=task.task_id)

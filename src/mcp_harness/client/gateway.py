@@ -1,8 +1,9 @@
 """Everything the client agent asks the MCP server about completions."""
 
 import asyncio
-from collections.abc import AsyncGenerator, Awaitable
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import aclosing
+from functools import partial
 from typing import final
 
 from fastmcp import Client
@@ -33,13 +34,6 @@ class NotFoundError(UnreadableError):
     """The server could not find the requested task."""
 
 
-async def _fetch[TransportT: ClientTransport](
-    client: Client[TransportT], task_id: str
-) -> Task:
-    arguments = get_task_arguments(task_id)
-    return task_from_result(await client.call_tool(GET_TASK, arguments))
-
-
 @final
 class Subscription:
     """The IDs of completed tasks as they arrive.
@@ -58,35 +52,6 @@ class Subscription:
                 yield task_completed_from(occurrence).task_id
 
 
-async def _subscribe[TransportT: ClientTransport](
-    client: Client[TransportT],
-) -> EventSubscription:
-    """Subscribe to task.completed from the server's current position.
-
-    A push subscription opens its stream only once it is iterated. Taking the
-    cursor first means no completion in between is missed.
-
-    Polling without a cursor returns no events, only the current position.
-    `poll_events_mcp` takes an unparameterized `Client`, which strict type
-    checking rejects, so this sends the same request through the session.
-    """
-    request = models.PollEventsRequest(
-        params=models.PollEventsParams(name=TASK_COMPLETED)
-    )
-    position = await client.session.send_request(request, models.PollEventsResult)
-    return subscribe(client, TASK_COMPLETED, cursor=position.cursor)
-
-
-def _resume[TransportT: ClientTransport](
-    client: Client[TransportT], cursor: str | None
-) -> Awaitable[EventSubscription]:
-    """Subscribe from `cursor` as an awaitable, which the connection opens.
-
-    Subscribing has nothing to wait for, so the awaitable resolves at once.
-    """
-    return asyncio.sleep(0, subscribe(client, TASK_COMPLETED, cursor=cursor))
-
-
 @final
 class TaskServer:
     """Completion questions answered over the events connection."""
@@ -95,22 +60,13 @@ class TaskServer:
         self, connection: Connection[TransportT]
     ) -> None:
         """Ask through `connection`, which replaces a dead client."""
-
-        async def get_task(task_id: str) -> Task:
-            return await connection.call(lambda client: _fetch(client, task_id))
-
-        async def subscribe() -> Subscription:
-            return Subscription(await connection.subscribe(_subscribe))
-
-        async def resume(cursor: str | None) -> Subscription:
-            occurrences = await connection.subscribe(
-                lambda client: _resume(client, cursor)
-            )
-            return Subscription(occurrences)
-
-        self._get = get_task
-        self._subscribe = subscribe
-        self._resume = resume
+        self._get: Callable[[str], Awaitable[Task]] = partial(self._get_on, connection)
+        self._subscribe: Callable[[], Awaitable[Subscription]] = partial(
+            self._subscribe_on, connection
+        )
+        self._resume: Callable[[str | None], Awaitable[Subscription]] = partial(
+            self._resume_on, connection
+        )
 
     async def get(self, task_id: str) -> Task:
         """Call get_task on the server."""
@@ -132,3 +88,58 @@ class TaskServer:
             UnavailableError: No client could connect.
         """
         return await self._resume(cursor)
+
+    @classmethod
+    async def _get_on[TransportT: ClientTransport](
+        cls, connection: Connection[TransportT], task_id: str
+    ) -> Task:
+        return await connection.call(partial(cls._fetch, task_id))
+
+    @classmethod
+    async def _subscribe_on[TransportT: ClientTransport](
+        cls, connection: Connection[TransportT]
+    ) -> Subscription:
+        return Subscription(await connection.subscribe(cls._subscription))
+
+    @classmethod
+    async def _resume_on[TransportT: ClientTransport](
+        cls, connection: Connection[TransportT], cursor: str | None
+    ) -> Subscription:
+        occurrences = await connection.subscribe(partial(cls._resumed, cursor))
+        return Subscription(occurrences)
+
+    @staticmethod
+    async def _fetch[TransportT: ClientTransport](
+        task_id: str, client: Client[TransportT]
+    ) -> Task:
+        arguments = get_task_arguments(task_id)
+        return task_from_result(await client.call_tool(GET_TASK, arguments))
+
+    @staticmethod
+    async def _subscription[TransportT: ClientTransport](
+        client: Client[TransportT],
+    ) -> EventSubscription:
+        """Subscribe to task.completed from the server's current position.
+
+        A push subscription opens its stream only once it is iterated. Taking the
+        cursor first means no completion in between is missed.
+
+        Polling without a cursor returns no events, only the current position.
+        `poll_events_mcp` takes an unparameterized `Client`, which strict type
+        checking rejects, so this sends the same request through the session.
+        """
+        request = models.PollEventsRequest(
+            params=models.PollEventsParams(name=TASK_COMPLETED)
+        )
+        position = await client.session.send_request(request, models.PollEventsResult)
+        return subscribe(client, TASK_COMPLETED, cursor=position.cursor)
+
+    @staticmethod
+    def _resumed[TransportT: ClientTransport](
+        cursor: str | None, client: Client[TransportT]
+    ) -> Awaitable[EventSubscription]:
+        """Subscribe from `cursor` as an awaitable, which the connection opens.
+
+        Subscribing has nothing to wait for, so the awaitable resolves at once.
+        """
+        return asyncio.sleep(0, subscribe(client, TASK_COMPLETED, cursor=cursor))

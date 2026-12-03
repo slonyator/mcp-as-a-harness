@@ -45,7 +45,7 @@ def only_talks(_messages: list[ModelMessage], _info: AgentInfo) -> ModelResponse
     return ModelResponse(parts=[TextPart("I created task 1234.")])
 
 
-class TestCreateTask:
+class TestCreate:
     @pytest.mark.asyncio
     async def test_post_tasks_creates_a_pending_task_and_returns_its_id(self) -> None:
         server = create_server()
@@ -107,7 +107,7 @@ class TestCreateTask:
         assert exception_types(span) == ["fastapi.exceptions.HTTPException"]
 
 
-class TestReadTask:
+class TestRead:
     @pytest.mark.asyncio
     async def test_get_task_returns_the_task_from_the_mcp_server(self) -> None:
         server = create_server()
@@ -175,7 +175,7 @@ class TestReadTask:
         assert "mcp_harness.client.gateway.UnreadableError" in exception_types(span)
 
 
-class TestStreamCompletions:
+class TestStream:
     @pytest.mark.asyncio
     async def test_events_streams_a_task_completed_right_after_connecting(
         self,

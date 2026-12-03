@@ -41,41 +41,14 @@ class _CreatedTasks:
     first: Task | None = None
 
 
-_hooks: Hooks[_CreatedTasks] = Hooks()
-
-
-@_hooks.on.after_tool_execute(tools=[CREATE_TASK])
-async def _record_created_task(
-    ctx: RunContext[_CreatedTasks],
-    /,
-    *,
-    result: object,
-    **_: object,
-) -> object:
-    """Remember the first created task.
-
-    Async so PydanticAI runs it on the event loop, not a worker thread.
-    """
-    if ctx.deps.first is None:
-        ctx.deps.first = Task.model_validate(result)
-    return result
-
-
-async def _no_headers(_ctx: RunContext[_CreatedTasks]) -> None:
-    """Send no extra headers.
-
-    A function-valued `headers` makes every run open and close its own MCP
-    connection, so one that died in an outage never outlives the request that
-    found it.
-    """
-
-
 @final
 class Agent:
     """The client agent: a model restricted to the create_task tool."""
 
     def __init__(self, server: MCPToolsetClient, model: Model[object] | str) -> None:
         """Build the agent from an MCP capability restricted to create_task."""
+        hooks: Hooks[_CreatedTasks] = Hooks()
+        _ = hooks.on.after_tool_execute(tools=[CREATE_TASK])(self._record_created_task)
         self._agent: pydantic_ai.Agent[_CreatedTasks, str] = pydantic_ai.Agent(
             model,
             deps_type=_CreatedTasks,
@@ -85,9 +58,9 @@ class Agent:
                     local=None if isinstance(server, str) else server,
                     allowed_tools=[CREATE_TASK],
                     include_instructions=False,
-                    headers=_no_headers,
+                    headers=self._no_headers,
                 ),
-                _hooks,
+                hooks,
             ],
             instructions=INSTRUCTIONS,
         )
@@ -126,3 +99,28 @@ class Agent:
             msg = "The model did not create a task"
             raise NoTaskCreatedError(msg)
         return Receipt(task_id=created.first.task_id, reply=result.output)
+
+    @staticmethod
+    async def _record_created_task(
+        ctx: RunContext[_CreatedTasks],
+        /,
+        *,
+        result: object,
+        **_: object,
+    ) -> object:
+        """Remember the first created task.
+
+        Async so PydanticAI runs it on the event loop, not a worker thread.
+        """
+        if ctx.deps.first is None:
+            ctx.deps.first = Task.model_validate(result)
+        return result
+
+    @staticmethod
+    async def _no_headers(_ctx: RunContext[_CreatedTasks]) -> None:
+        """Send no extra headers.
+
+        A function-valued `headers` makes every run open and close its own MCP
+        connection, so one that died in an outage never outlives the request that
+        found it.
+        """
