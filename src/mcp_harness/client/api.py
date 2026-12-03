@@ -21,7 +21,7 @@ from mcp_harness.client.broadcast import Listener, StoppedError
 from mcp_harness.client.dependencies import State
 from mcp_harness.client.events import Connection, UnavailableError
 from mcp_harness.client.gateway import TaskServer
-from mcp_harness.client.routes import events, tasks
+from mcp_harness.client.routes import Events, Tasks
 from mcp_harness.client.spans import StreamLoss
 from mcp_harness.client.tasks import Agent
 
@@ -99,8 +99,8 @@ class App[TransportT: ClientTransport]:
         app = FastAPI(title="MCP Harness client agent", lifespan=self._lifespan)
         app.add_exception_handler(UnavailableError, self._mcp_unavailable)
         app.add_exception_handler(StoppedError, self._completions_stopped)
-        app.include_router(tasks)
-        app.include_router(events)
+        app.include_router(Tasks.router)
+        app.include_router(Events.router)
         return app
 
     def serve(self, host: str, port: int) -> None:

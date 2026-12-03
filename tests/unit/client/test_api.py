@@ -188,17 +188,17 @@ class TestBuild:
         }
         assert operations == {
             ("/tasks", "post"): (
-                "create_task_tasks_post",
+                "create_tasks_post",
                 ["tasks"],
                 {"201": JSON, "422": JSON},
             ),
             ("/tasks/{task_id}", "get"): (
-                "read_task_tasks__task_id__get",
+                "read_tasks__task_id__get",
                 ["tasks"],
                 {"200": JSON, "422": JSON},
             ),
             ("/events", "get"): (
-                "stream_completions_events_get",
+                "stream_events_get",
                 ["events"],
                 {"200": EVENT_STREAM},
             ),
