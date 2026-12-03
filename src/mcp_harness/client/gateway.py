@@ -2,7 +2,7 @@
 
 import asyncio
 from collections.abc import AsyncGenerator, Awaitable, Callable
-from contextlib import aclosing
+from contextlib import aclosing, suppress
 from functools import partial
 from typing import final
 
@@ -42,7 +42,8 @@ class NotFoundError(UnreadableError):
 class Subscription:
     """The IDs of completed tasks as they arrive.
 
-    Iteration ends with `ServerLostError` when the MCP server is lost.
+    Iteration ends when the MCP server is lost. A subscription from
+    `TaskServer.follow` resumes instead.
     """
 
     def __init__(self, occurrences: AsyncGenerator[EventOccurrence]) -> None:
@@ -50,10 +51,11 @@ class Subscription:
         self._occurrences = occurrences
 
     async def __aiter__(self) -> AsyncGenerator[str]:
-        """Yield each task ID; `ServerLostError` passes through."""
+        """Yield each task ID; a lost server ends the iteration."""
         async with aclosing(self._occurrences):
-            async for occurrence in self._occurrences:
-                yield task_completed_from(occurrence).task_id
+            with suppress(ServerLostError):
+                async for occurrence in self._occurrences:
+                    yield task_completed_from(occurrence).task_id
 
 
 @final
@@ -78,9 +80,6 @@ class TaskServer:
         self._reopen: Callable[
             [str | None], Awaitable[AsyncGenerator[EventOccurrence]]
         ] = partial(self._reopen_on, connection)
-        self._resume: Callable[[str | None], Awaitable[Subscription]] = partial(
-            self._resume_on, connection
-        )
 
     async def get(self, task_id: str) -> Task:
         """Call get_task on the server."""
@@ -92,7 +91,10 @@ class TaskServer:
             raise UnreadableError(str(error)) from error
 
     async def subscribe(self) -> Subscription:
-        """Subscribe to task.completed from the server's current position."""
+        """Subscribe to task.completed from the server's current position.
+
+        The subscription ends when the server is lost.
+        """
         return await self._subscribe()
 
     async def follow(self) -> Subscription:
@@ -104,14 +106,6 @@ class TaskServer:
         connected propagates, and a clean end while it is connected ends it.
         """
         return Subscription(self._followed(await self._open()))
-
-    async def resume(self, cursor: str | None) -> Subscription:
-        """Subscribe on a reconnected client after one bounded round of attempts.
-
-        Raises:
-            UnavailableError: No client could connect.
-        """
-        return await self._resume(cursor)
 
     async def _followed(
         self, occurrences: AsyncGenerator[EventOccurrence]
@@ -158,13 +152,6 @@ class TaskServer:
         cls, connection: Connection[TransportT], cursor: str | None
     ) -> AsyncGenerator[EventOccurrence]:
         return await connection.subscribe(partial(cls._resumed, cursor))
-
-    @classmethod
-    async def _resume_on[TransportT: ClientTransport](
-        cls, connection: Connection[TransportT], cursor: str | None
-    ) -> Subscription:
-        occurrences = await connection.subscribe(partial(cls._resumed, cursor))
-        return Subscription(occurrences)
 
     @staticmethod
     async def _fetch[TransportT: ClientTransport](

@@ -19,7 +19,7 @@ from functools import partial
 import anyio
 import logfire
 
-from mcp_harness.client.events import ServerLostError, UnavailableError
+from mcp_harness.client.events import UnavailableError
 from mcp_harness.client.gateway import (
     Subscription,
     TaskServer,
@@ -190,5 +190,5 @@ class Listener:
                     task = await self._until_ended(partial(self._shielded, task_id))
                     if task is not None:
                         yield task
-            except _StreamEndedError, ServerLostError:
+            except _StreamEndedError:
                 return

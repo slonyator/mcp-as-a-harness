@@ -8,15 +8,11 @@ from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
 from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
 from fastmcp.tools import ToolResult
-from fastmcp_events import EventsExtension, models
+from fastmcp_events import EventsExtension
 from mcp_types import CallToolRequestParams
 from pydantic import BaseModel, JsonValue
 
-from mcp_harness.client.events import (
-    RETRY_INTERVAL_SECONDS,
-    Connection,
-    ServerLostError,
-)
+from mcp_harness.client.events import RETRY_INTERVAL_SECONDS, Connection
 from mcp_harness.client.gateway import (
     NotFoundError,
     Subscription,
@@ -208,7 +204,7 @@ class TestSubscribe:
                 _ = await drain(subscription)
 
     @pytest.mark.asyncio
-    async def test_ends_with_server_lost_when_the_server_goes_away(self) -> None:
+    async def test_ends_cleanly_when_the_server_goes_away(self) -> None:
         server = create_server()
         async with Connection(lambda: connect(server), attempts=1) as events:
             subscription = await TaskServer(events).subscribe()
@@ -216,8 +212,9 @@ class TestSubscribe:
                 draining = asyncio.create_task(drain(subscription))
                 await asyncio.sleep(0)
                 await events.aclose()
-                with pytest.raises(ServerLostError):
-                    _ = await draining
+                ended = await draining
+
+        assert ended == []
 
 
 class TestFollow:
@@ -249,25 +246,3 @@ class TestFollow:
 
             with pytest.raises(ValueError, match="task_id"):
                 _ = await drain(following)
-
-
-class TestResume:
-    @pytest.mark.asyncio
-    async def test_continues_after_the_cursor(self) -> None:
-        server = create_server()
-        async with (
-            Connection(lambda: connect(server), attempts=1) as events,
-            connect(server) as worker,
-        ):
-            _ = await create_and_complete(worker, "First.")
-            request = models.PollEventsRequest(
-                params=models.PollEventsParams(name=TASK_COMPLETED)
-            )
-            position = await worker.session.send_request(
-                request, models.PollEventsResult
-            )
-            second = await create_and_complete(worker, "Second.")
-            resumed = await TaskServer(events).resume(position.cursor)
-            received = await take_through(resumed, second.task_id)
-
-        assert received == [second.task_id]
