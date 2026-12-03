@@ -1,14 +1,14 @@
-python_dirs := $(wildcard src tests)
+python_dirs := $(wildcard src tests tools)
 
 .PHONY: check lint typecheck test
 check: lint typecheck test
 
 lint:
 ifneq ($(python_dirs),)
-	uv run --locked --all-extras ruff format --check src tests
-	uv run --locked --all-extras ruff check src tests
-	uv run --locked --all-extras bandit -c pyproject.toml -r src
-	uv run --locked --all-extras pylint src tests
+	uv run --locked --all-extras ruff format --check src tests tools
+	uv run --locked --all-extras ruff check src tests tools
+	uv run --locked --all-extras bandit -c pyproject.toml -r src tools
+	uv run --locked --all-extras pylint src tests tools
 	uv run --locked --all-extras tach check
 	uv run --locked --all-extras deptry src
 else
@@ -19,8 +19,8 @@ typecheck:
 ifneq ($(python_dirs),)
 	uv run --locked --all-extras mypy
 	uv run --locked --all-extras basedpyright
-	uv run --locked --all-extras pyrefly check -c pyproject.toml src tests
-	uv run --locked --all-extras ty check src tests
+	uv run --locked --all-extras pyrefly check -c pyproject.toml src tests tools
+	uv run --locked --all-extras ty check src tests tools
 else
 	@echo "Skipping typecheck: src and tests are absent."
 endif

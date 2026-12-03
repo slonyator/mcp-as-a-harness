@@ -82,8 +82,8 @@ max-complexity = 5
 
 [tool.mypy]
 plugins = ["pydantic.mypy"]
-files = ["src", "tests"]
-mypy_path = ["src"]
+files = ["src", "tests", "tools"]
+mypy_path = ["src", "stubs"]
 python_version = "3.14"
 strict = true
 disallow_any_expr = true
@@ -130,17 +130,18 @@ module = ["tests.trace_roots"]
 disallow_any_expr = false
 
 [tool.basedpyright]
-include = ["src", "tests"]
+include = ["src", "tests", "tools"]
 pythonVersion = "3.14"
 extraPaths = ["src"]
+stubPath = "stubs"
 typeCheckingMode = "all"
 enableTypeIgnoreComments = false
 failOnWarnings = true
 
 [tool.pyrefly]
-project-includes = ["src", "tests"]
+project-includes = ["src", "tests", "tools"]
 use-ignore-files = false
-search-path = ["src", "."]
+search-path = ["src", ".", "stubs"]
 python-version = "3.14"
 preset = "strict"
 check-unannotated-defs = true
@@ -202,11 +203,11 @@ strict-generic-narrowing = true
 return-type-inference = "always"
 
 [tool.ty.src]
-include = ["src", "tests"]
+include = ["src", "tests", "tools"]
 
 [tool.ty.environment]
 python-version = "3.14"
-extra-paths = ["src"]
+extra-paths = ["src", "stubs"]
 
 [tool.bandit]
 exclude_dirs = [".venv", "tests"]
@@ -221,7 +222,7 @@ max-module-lines = 1000
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["src"]
+pythonpath = ["src", "."]
 addopts = ["-q", "--tb=short"]
 strict = true
 empty_parameter_set_mark = "fail_at_collect"
@@ -232,7 +233,7 @@ filterwarnings = ["error"]
 
 [tool.coverage.run]
 branch = true
-source = ["src"]
+source = ["src", "tools"]
 relative_files = true
 
 [tool.coverage.report]

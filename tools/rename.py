@@ -16,6 +16,7 @@ SCOPES = ("src", "tests")
 
 
 def symbol_offset(source: str, name: str) -> int:
+    """Return the offset of the top-level `name` in `source`, or exit if absent."""
     pattern = re.compile(
         rf"^(?:(?:async\s+)?def\s+|class\s+)?(?P<name>{re.escape(name)})\b",
         re.MULTILINE,
@@ -28,21 +29,24 @@ def symbol_offset(source: str, name: str) -> int:
 
 
 def dotted_name(file_part: str, symbol: str) -> str:
+    """Return the dotted import path of the module file, plus `symbol` if given."""
     module = Path(file_part).relative_to("src").with_suffix("")
     return ".".join((*module.parts, *([symbol] if symbol else [])))
 
 
 def rewrite_string_targets(root: Path, old: str, new: str) -> None:
+    """Rewrite quoted dotted `old` targets to `new` in every scoped source file."""
     pattern = re.compile(rf"([\"']){re.escape(old)}(?=[.\"'])")
     for scope_dir in SCOPES:
         for path in (root / scope_dir).rglob("*.py"):
             text = path.read_text()
             updated = pattern.sub(rf"\g<1>{new}", text)
             if updated != text:
-                path.write_text(updated)
+                _ = path.write_text(updated)
 
 
 def rename(root: Path, what: str, new_name: str) -> None:
+    """Rename the module or symbol named by `what` to `new_name` under `root`."""
     file_part, _, symbol = what.partition(":")
     project = Project(str(root), ropefolder=None, source_folders=["src"])
     try:
@@ -64,12 +68,21 @@ def rename(root: Path, what: str, new_name: str) -> None:
         project.close()
 
 
+class Arguments(argparse.Namespace):
+    """The parsed command line."""
+
+    what: str = ""
+    to: str = ""
+    root: Path = Path()
+
+
 def main(argv: list[str]) -> None:
+    """Parse `argv` and run the rename."""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("what")
-    parser.add_argument("to")
-    parser.add_argument("--root", type=Path, default=Path.cwd())
-    args = parser.parse_args(argv)
+    _ = parser.add_argument("what")
+    _ = parser.add_argument("to")
+    _ = parser.add_argument("--root", type=Path, default=Path.cwd())
+    args = parser.parse_args(argv, namespace=Arguments())
     rename(args.root.resolve(), args.what, args.to)
 
 
