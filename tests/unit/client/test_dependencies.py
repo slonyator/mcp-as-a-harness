@@ -3,7 +3,6 @@ from contextlib import aclosing
 
 import pytest
 
-from mcp_harness.client.agent import create_agent
 from mcp_harness.client.broadcast import Completions
 from mcp_harness.client.dependencies import (
     AppRequest,
@@ -15,14 +14,15 @@ from mcp_harness.client.dependencies import (
 )
 from mcp_harness.client.events import Connection
 from mcp_harness.client.gateway import McpCompletionSource
+from mcp_harness.client.tasks import Agent
 from mcp_harness.mcp_server import create_server
-from tests.conftest import EVENT_TIMEOUT, connect, tolerate_unclosed_push_stream
-from tests.support.completions import ScriptedServer
+from tests.conftest import EVENT_TIMEOUT, connect
+from tests.support.completions import ScriptedServer, started
 
 
 def app_state() -> AppState:
     return {
-        "agent": create_agent(create_server(), "test"),
+        "agent": Agent(create_server(), "test"),
         "source": McpCompletionSource(
             Connection(lambda: connect(create_server()), attempts=1)
         ),
@@ -60,16 +60,11 @@ class TestOpenStream:
     @pytest.mark.asyncio
     async def test_returns_the_completions_followed_from_now(self) -> None:
         scripted = ScriptedServer()
-        completions = Completions()
-        with tolerate_unclosed_push_stream():
-            async with (
-                Connection(lambda: connect(scripted.mcp), attempts=1) as events,
-                completions.running(McpCompletionSource(events)),
-            ):
-                stream = await open_stream(completions)
-                completed = await scripted.complete("t")
+        async with started(scripted) as completions:
+            stream = await open_stream(completions)
+            completed = await scripted.complete("t")
 
-                async with asyncio.timeout(EVENT_TIMEOUT), aclosing(stream):
-                    received = await anext(stream, None)
+            async with asyncio.timeout(EVENT_TIMEOUT), aclosing(stream):
+                received = await anext(stream, None)
 
         assert received == completed

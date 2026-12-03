@@ -4,20 +4,17 @@ from collections.abc import AsyncGenerator
 from typing import Annotated, TypedDict
 
 from fastapi import Depends, Request
-from pydantic_ai import Agent
 
-from mcp_harness.client.agent import CreatedTasks
 from mcp_harness.client.broadcast import Completions
 from mcp_harness.client.gateway import McpCompletionSource
+from mcp_harness.client.tasks import Agent
 from mcp_harness.contract import Task
-
-type ClientAgent = Agent[CreatedTasks, str]
 
 
 class AppState(TypedDict):
     """What the lifespan makes available to every request."""
 
-    agent: ClientAgent
+    agent: Agent
     source: McpCompletionSource
     completions: Completions
 
@@ -30,7 +27,7 @@ class AppRequest(Request[AppState]):
     """
 
 
-def get_agent(request: AppRequest) -> ClientAgent:
+def get_agent(request: AppRequest) -> Agent:
     """Return the agent that the lifespan entered."""
     return request.state["agent"]
 
@@ -52,6 +49,6 @@ async def open_stream(
     return await completions.open()
 
 
-type AgentDep = Annotated[ClientAgent, Depends(get_agent)]
+type AgentDep = Annotated[Agent, Depends(get_agent)]
 type SourceDep = Annotated[McpCompletionSource, Depends(get_source)]
 type StreamDep = Annotated[AsyncGenerator[Task], Depends(open_stream)]

@@ -176,7 +176,7 @@ class TestCreateApp:
         assert set(document.components.schemas) == {
             "HTTPValidationError",
             "NewTask",
-            "Submission",
+            "Receipt",
             "Task",
             "TaskResult",
             "TaskStatus",

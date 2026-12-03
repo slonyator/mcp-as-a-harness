@@ -5,13 +5,8 @@ import pytest
 from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
-from mcp_harness.client.agent import (
-    AgentUnavailableError,
-    NoTaskCreatedError,
-    create_agent,
-    handle_input,
-)
-from mcp_harness.client.events import PROTOCOL_ERROR, Connection
+from mcp_harness.client.events import PROTOCOL_ERROR, Connection, UnavailableError
+from mcp_harness.client.tasks import Agent, NoTaskCreatedError
 from mcp_harness.contract import (
     CREATE_TASK,
     GET_TASK,
@@ -40,13 +35,13 @@ def fails_with(error: Exception) -> FunctionModel:
     return FunctionModel(raise_error)
 
 
-class TestHandleInput:
+class TestCreate:
     @pytest.mark.asyncio
     async def test_returns_the_created_task_and_the_models_reply(self) -> None:
         server = create_server()
-        agent = create_agent(server, CreateTaskModel().model)
+        agent = Agent(server, CreateTaskModel().model)
         async with agent, connect(server) as observer:
-            submission = await handle_input(agent, "Some text.")
+            submission = await agent.create("Some text.")
             task = task_from_result(
                 await observer.call_tool(
                     GET_TASK, get_task_arguments(submission.task_id)
@@ -59,11 +54,11 @@ class TestHandleInput:
     @pytest.mark.asyncio
     async def test_raises_when_the_model_creates_no_task(self) -> None:
         server = create_server()
-        agent = create_agent(server, FunctionModel(only_talks))
+        agent = Agent(server, FunctionModel(only_talks))
 
         async with agent:
             with pytest.raises(NoTaskCreatedError, match="did not create a task"):
-                _ = await handle_input(agent, "Some text.")
+                _ = await agent.create("Some text.")
 
     @pytest.mark.asyncio
     async def test_concurrent_submissions_each_get_their_own_task_id(self) -> None:
@@ -75,10 +70,10 @@ class TestHandleInput:
                 _ = await both_prompted.wait()
 
         scripted = CreateTaskModel(rendezvous)
-        agent = create_agent(server, scripted.model)
+        agent = Agent(server, scripted.model)
         async with agent, connect(server) as observer:
             first, second = await asyncio.gather(
-                handle_input(agent, "First text."), handle_input(agent, "Second text.")
+                agent.create("First text."), agent.create("Second text.")
             )
             descriptions = [
                 task_from_result(
@@ -94,9 +89,9 @@ class TestHandleInput:
         self,
     ) -> None:
         server = create_server()
-        agent = create_agent(server, CreateTaskModel(calls=2).model)
+        agent = Agent(server, CreateTaskModel(calls=2).model)
         async with agent, connect(server) as observer:
-            submission = await handle_input(agent, "Some text.")
+            submission = await agent.create("Some text.")
             task = task_from_result(
                 await observer.call_tool(
                     GET_TASK, get_task_arguments(submission.task_id)
@@ -105,29 +100,29 @@ class TestHandleInput:
         assert task.description == "Some text."
 
     @pytest.mark.asyncio
-    async def test_raises_agent_unavailable_with_the_connect_error_as_cause(
+    async def test_raises_unavailable_with_the_connect_error_as_cause(
         self,
     ) -> None:
-        agent = create_agent(unreachable_url(), CreateTaskModel().model)
-        with pytest.raises(AgentUnavailableError) as raised:
-            _ = await handle_input(agent, "Some text.")
+        agent = Agent(unreachable_url(), CreateTaskModel().model)
+        with pytest.raises(UnavailableError) as raised:
+            _ = await agent.create("Some text.")
         assert raised.value.__cause__ is not None
 
     @pytest.mark.asyncio
     async def test_maps_a_bare_connect_error(self) -> None:
         error = httpx2.ConnectError("refused")
-        agent = create_agent(create_server(), fails_with(error))
-        with pytest.raises(AgentUnavailableError) as raised:
-            _ = await handle_input(agent, "Some text.")
+        agent = Agent(create_server(), fails_with(error))
+        with pytest.raises(UnavailableError) as raised:
+            _ = await agent.create("Some text.")
         assert raised.value.__cause__ is error
 
     @pytest.mark.asyncio
     async def test_maps_a_runtime_error_caused_by_a_connect_error(self) -> None:
         error = RuntimeError("Client failed to connect")
         error.__cause__ = httpx2.ConnectError("refused")
-        agent = create_agent(create_server(), fails_with(error))
-        with pytest.raises(AgentUnavailableError) as raised:
-            _ = await handle_input(agent, "Some text.")
+        agent = Agent(create_server(), fails_with(error))
+        with pytest.raises(UnavailableError) as raised:
+            _ = await agent.create("Some text.")
         assert raised.value.__cause__ is error
 
     @pytest.mark.asyncio
@@ -146,23 +141,21 @@ class TestHandleInput:
     async def test_does_not_map_a_failure_that_is_not_a_connect_error(
         self, error: Exception
     ) -> None:
-        agent = create_agent(create_server(), fails_with(error))
+        agent = Agent(create_server(), fails_with(error))
         with pytest.raises(type(error)) as raised:
-            _ = await handle_input(agent, "Some text.")
+            _ = await agent.create("Some text.")
         assert raised.value is error
 
-
-class TestCreateAgent:
     @pytest.mark.asyncio
     async def test_offers_the_model_only_create_task_from_an_in_process_server(
         self,
     ) -> None:
         server = create_server()
         scripted = CreateTaskModel()
-        agent = create_agent(server, scripted.model)
+        agent = Agent(server, scripted.model)
 
         async with agent:
-            _ = await handle_input(agent, "Some text.")
+            _ = await agent.create("Some text.")
 
         assert scripted.tool_names == [[CREATE_TASK], [CREATE_TASK]]
 
@@ -172,9 +165,9 @@ class TestCreateAgent:
         """Both ends share this process, so Logfire warns about its own context."""
         scripted = CreateTaskModel()
         async with RestartableMcpServer() as mcp:
-            agent = create_agent(mcp.url, scripted.model)
+            agent = Agent(mcp.url, scripted.model)
             async with agent, Connection.http(mcp.url) as observer:
-                submission = await handle_input(agent, "Some text.")
+                submission = await agent.create("Some text.")
                 task = task_from_result(
                     await observer.call_tool(
                         GET_TASK, get_task_arguments(submission.task_id)

@@ -8,17 +8,13 @@ from fastapi.responses import JSONResponse
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 from pydantic import BaseModel, StringConstraints
 
-from mcp_harness.client.agent import (
-    NoTaskCreatedError,
-    Submission,
-    handle_input,
-)
 from mcp_harness.client.dependencies import (
     AgentDep,
     SourceDep,
     StreamDep,
 )
 from mcp_harness.client.gateway import TaskNotFoundError
+from mcp_harness.client.tasks import NoTaskCreatedError, Receipt
 from mcp_harness.contract import TASK_COMPLETED, Task
 
 tasks_router = APIRouter(prefix="/tasks", tags=["tasks"])
@@ -32,10 +28,10 @@ class NewTask(BaseModel):
 
 
 @tasks_router.post("", status_code=status.HTTP_201_CREATED)
-async def create_task(new_task: NewTask, agent: AgentDep) -> Submission:
+async def create_task(new_task: NewTask, agent: AgentDep) -> Receipt:
     """Run the agent once on the text and report the task it created."""
     try:
-        return await handle_input(agent, new_task.text)
+        return await agent.create(new_task.text)
     except NoTaskCreatedError as error:
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(error)) from error
 

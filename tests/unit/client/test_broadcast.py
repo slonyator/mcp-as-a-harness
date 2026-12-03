@@ -1,6 +1,6 @@
 import asyncio
 from collections.abc import AsyncGenerator
-from contextlib import AsyncExitStack, aclosing, asynccontextmanager
+from contextlib import AsyncExitStack, aclosing
 from typing import Final
 
 import pytest
@@ -13,10 +13,8 @@ from mcp_harness.client.broadcast import (
     Completions,
     CompletionsStoppedError,
 )
-from mcp_harness.client.events import Connection
-from mcp_harness.client.gateway import McpCompletionSource
 from mcp_harness.contract import Task
-from tests.conftest import EVENT_TIMEOUT, connect, tolerate_unclosed_push_stream
+from tests.conftest import EVENT_TIMEOUT
 from tests.spans import logs
 from tests.support.client import (
     ERROR,
@@ -24,24 +22,13 @@ from tests.support.client import (
     logged_task_ids,
     wait_for_logs,
 )
-from tests.support.completions import ScriptedServer
+from tests.support.completions import ScriptedServer, started
 
 RESULT_LOG: Final = "task result {task_id}"
 FAILED_LOG: Final = "task result failed {task_id}"
 LISTENER_LOG: Final = "completion listener failed"
 SETTLE_STEPS: Final = 20
 SUBSCRIPTION_ITERATION: Final = "fastmcp_events.EventSubscription.__aiter__"
-
-
-@asynccontextmanager
-async def started(scripted: ScriptedServer) -> AsyncGenerator[Completions]:
-    completions = Completions()
-    with tolerate_unclosed_push_stream():
-        async with (
-            Connection(lambda: connect(scripted.mcp), attempts=1) as events,
-            completions.running(McpCompletionSource(events)),
-        ):
-            yield completions
 
 
 async def follow(

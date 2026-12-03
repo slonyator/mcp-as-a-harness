@@ -1,6 +1,8 @@
 """An MCP server whose tasks, completions and fetches a test scripts."""
 
 import asyncio
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
 from typing import ClassVar, Final, final, override
 
 from fastmcp import FastMCP
@@ -9,7 +11,11 @@ from fastmcp.tools import ToolResult
 from fastmcp_events import EventsExtension
 from pydantic import BaseModel, ConfigDict, JsonValue, TypeAdapter
 
+from mcp_harness.client.broadcast import Completions
+from mcp_harness.client.events import Connection
+from mcp_harness.client.gateway import McpCompletionSource
 from mcp_harness.contract import TASK_COMPLETED, Task, TaskResult
+from tests.conftest import connect, tolerate_unclosed_push_stream
 
 PAYLOAD: Final = TypeAdapter(dict[str, JsonValue])
 RESULT: Final = TaskResult(summary="Done.", keywords=["one", "two", "three"])
@@ -98,3 +104,14 @@ class ScriptedServer:
         """Make later subscriptions wait until the returned event is set."""
         self.polls.gate = asyncio.Event()
         return self.polls.gate
+
+
+@asynccontextmanager
+async def started(scripted: ScriptedServer) -> AsyncGenerator[Completions]:
+    completions = Completions()
+    with tolerate_unclosed_push_stream():
+        async with (
+            Connection(lambda: connect(scripted.mcp), attempts=1) as events,
+            completions.running(McpCompletionSource(events)),
+        ):
+            yield completions

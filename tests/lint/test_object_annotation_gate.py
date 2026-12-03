@@ -34,7 +34,7 @@ class Allowed(NamedTuple):
 
 
 _ALLOWLIST: dict[str, tuple[Allowed, ...]] = {
-    "src/mcp_harness/client/agent.py": (
+    "src/mcp_harness/client/tasks.py": (
         Allowed(
             "Model[object]",
             "the client type parameter defaults to Any; object keeps it strict",

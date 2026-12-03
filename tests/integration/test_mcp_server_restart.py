@@ -24,9 +24,9 @@ from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.trace import StatusCode
 from pydantic import TypeAdapter
 
-from mcp_harness.client.agent import Submission
 from mcp_harness.client.api import create_app
 from mcp_harness.client.events import Connection
+from mcp_harness.client.tasks import Receipt
 from mcp_harness.contract import (
     CREATE_TASK,
     GET_TASK,
@@ -60,7 +60,7 @@ pytestmark = [
 ]
 
 
-SUBMISSION: Final = TypeAdapter(Submission)
+SUBMISSION: Final = TypeAdapter(Receipt)
 
 
 def app_for(mcp: RestartableMcpServer) -> FastAPI:
