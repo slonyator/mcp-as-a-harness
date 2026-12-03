@@ -45,25 +45,36 @@ def make_package(root: Path) -> None:
     )
 
 
+MOD_SOURCE: Final = """class Thing:
+    def go(self) -> int:
+        return 1
+
+
+def func() -> int:
+    return 2
+"""
+TEST_SOURCE: Final = """from pkg import mod
+
+
+def test_it(monkeypatch):
+    monkeypatch.setattr("pkg.mod.func", lambda: 3)
+    assert mod.func()
+"""
+
+
 def make_attribute_package(root: Path) -> None:
     """Write a package whose callers go through the module attribute."""
     package = root / "src" / "pkg"
     package.mkdir(parents=True)
     _ = (package / "__init__.py").write_text("")
-    _ = (package / "mod.py").write_text(
-        "class Thing:\n    def go(self) -> int:\n        return 1\n\n\n"
-        "def func() -> int:\n    return 2\n"
-    )
+    _ = (package / "mod.py").write_text(MOD_SOURCE)
     _ = (package / "main.py").write_text(
         "from pkg import mod\n\nvalue = mod.func()\nother = mod.Thing().go()\n"
     )
     tests = root / "tests"
     tests.mkdir()
     _ = (tests / "__init__.py").write_text("")
-    _ = (tests / "test_main.py").write_text(
-        "from pkg import mod\n\n\ndef test_it(monkeypatch):\n"
-        '    monkeypatch.setattr("pkg.mod.func", lambda: 3)\n    assert mod.func()\n'
-    )
+    _ = (tests / "test_main.py").write_text(TEST_SOURCE)
 
 
 class TestRenameTool:
