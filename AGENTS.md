@@ -83,6 +83,7 @@ run `make check` before you push.
   index above or in `tests/AGENTS.md`. `tests/lint/test_guides.py` enforces it.
 - Guides, docstrings and PR text state what is true now. Never narrate what
   changed or earlier versions; that belongs in the commit message.
+- Renames of modules and symbols go through `make rename`, never `sed`.
 - Before adding anything: existing helper, then stdlib, then an installed
   dependency, then new code. Pin new dependencies exactly in `pyproject.toml`.
 - Stay inside the task. Report anything else as a follow-up.
