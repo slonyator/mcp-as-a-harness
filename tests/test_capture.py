@@ -98,9 +98,7 @@ class TestSentSummary:
         plugin = logfire.configure(
             local=True, send_to_logfire=False, console=False
         ).with_settings(custom_scope_suffix="pytest")
-        session = SessionCapture(
-            send=False, service_name="capture-test", plugin=plugin
-        )
+        session = SessionCapture(send=False, service_name="capture-test", plugin=plugin)
 
         with plugin.span("a test"):
             pass

@@ -6,7 +6,7 @@ for a hosted trace, so a run that sends telemetry configures Logfire once with
 real ids and clocks and hands every test the same in-memory exporter, emptied.
 """
 
-from typing import final
+from typing import final, override
 
 import logfire
 from logfire import Logfire
@@ -55,10 +55,13 @@ class SentCounter(SpanProcessor):
         self.trace_ids: set[int] = set()
         self.records: int = 0
 
+    @override
     def on_end(self, span: ReadableSpan) -> None:
         """Count one finished span or log record."""
         self.records += 1
-        self.trace_ids.add(span.get_span_context().trace_id)
+        context = span.get_span_context()
+        if context is not None:
+            self.trace_ids.add(context.trace_id)
 
 
 @final
