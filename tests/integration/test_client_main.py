@@ -1,15 +1,16 @@
 import importlib.util
-from collections.abc import Callable
+import socket
 from typing import Final
 
 import pytest
+import uvicorn
 from fastapi import FastAPI
-from fastmcp.client.transports import StreamableHttpTransport
+from fastmcp.client.transports import ClientTransport
 from pydantic import BaseModel, InstanceOf, TypeAdapter
 
-from mcp_harness.client_agent import __main__ as entry
-from mcp_harness.client_agent.api import CompletionWiring
-from mcp_harness.client_agent.serving import Server
+from mcp_harness.client import __main__ as entry
+from mcp_harness.client.api import App
+from mcp_harness.client.events import Connection
 
 type Call = tuple[str | int | None, ...]
 MODEL = "openai:gpt-test"
@@ -37,30 +38,24 @@ SERVER_CONFIG: Final = TypeAdapter(ServerConfig)
 
 
 def record_app(monkeypatch: pytest.MonkeyPatch, calls: list[Call]) -> None:
-    """Replace the app factory and the server, recording how they are used."""
-    app = FastAPI()
-    app_wirings: list[CompletionWiring[StreamableHttpTransport]] = []
+    """Record how the app is built, instrumented and run."""
+    built: list[FastAPI] = []
+    build = App[ClientTransport].build
 
-    def create_app(
-        connect: Callable[[], str],
-        server: str,
-        model: str,
-        *,
-        attempts: int,
-        wiring: CompletionWiring[StreamableHttpTransport],
-    ) -> FastAPI:
-        app_wirings.append(wiring)
-        calls.append(("create", connect(), server, model, attempts))
-        return app
+    def recording_build(self: App[ClientTransport]) -> FastAPI:
+        created = (str(self.connect()), str(self.url), str(self.model), self.attempts)
+        calls.append(("create", *created))
+        built.append(build(self))
+        return built[0]
 
     def instrument_fastapi(target: FastAPI) -> None:
-        assert target is app
+        assert target is built[0]
         calls.append(("instrument fastapi",))
 
-    def run(server: Server) -> None:
+    def run(server: uvicorn.Server, sockets: list[socket.socket] | None = None) -> None:
+        assert sockets is None
         config = SERVER_CONFIG.validate_python(server.config, from_attributes=True)
-        assert config.app is app
-        assert [server.completions] == [wiring.completions for wiring in app_wirings]
+        assert config.app is built[0]
         timeout = config.timeout_graceful_shutdown
         calls.append(("run", config.host, config.port, timeout))
 
@@ -68,9 +63,9 @@ def record_app(monkeypatch: pytest.MonkeyPatch, calls: list[Call]) -> None:
         calls.append(("flush",))
         return True
 
-    monkeypatch.setattr("mcp_harness.client_agent.api.create_app", create_app)
+    monkeypatch.setattr(App, "build", recording_build)
     monkeypatch.setattr("logfire.instrument_fastapi", instrument_fastapi)
-    monkeypatch.setattr("mcp_harness.client_agent.serving.Server.run", run)
+    monkeypatch.setattr("uvicorn.Server.run", run)
     monkeypatch.setattr("logfire.force_flush", force_flush)
 
 
@@ -84,12 +79,12 @@ def record(monkeypatch: pytest.MonkeyPatch) -> list[Call]:
     def instrument_pydantic_ai() -> None:
         calls.append(("instrument pydantic-ai",))
 
-    def open_client(url: str) -> str:
+    def http(url: str) -> str:
         return f"client for {url}"
 
     monkeypatch.setattr("mcp_harness.telemetry.configure", configure)
     monkeypatch.setattr("logfire.instrument_pydantic_ai", instrument_pydantic_ai)
-    monkeypatch.setattr("mcp_harness.client_agent.connection.open_client", open_client)
+    monkeypatch.setattr(Connection, "http", staticmethod(http))
     for name in VARIABLES:
         monkeypatch.delenv(name, raising=False)
     return calls
@@ -157,10 +152,12 @@ def test_main_flushes_when_the_server_fails_to_start(
     monkeypatch.setenv("MCP_HARNESS_MODEL", MODEL)
     calls = record(monkeypatch)
 
-    def fail_to_start(_server: Server) -> None:
+    def fail_to_start(
+        _server: uvicorn.Server, _sockets: list[socket.socket] | None = None
+    ) -> None:
         raise SystemExit(3)
 
-    monkeypatch.setattr("mcp_harness.client_agent.serving.Server.run", fail_to_start)
+    monkeypatch.setattr("uvicorn.Server.run", fail_to_start)
     with pytest.raises(SystemExit):
         entry.main()
     assert calls[-1] == ("flush",)

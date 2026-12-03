@@ -11,15 +11,15 @@ from fastmcp_events import EventsExtension, models
 from mcp_types import CallToolRequestParams
 from pydantic import BaseModel, JsonValue
 
-from mcp_harness.client_agent.connection import (
+from mcp_harness.client.events import (
+    Connection,
     ServerLostError,
-    open_events_connection,
 )
-from mcp_harness.client_agent.gateway import (
-    McpCompletionSource,
+from mcp_harness.client.gateway import (
+    NotFoundError,
     Subscription,
-    TaskNotFoundError,
-    TaskReadError,
+    TaskServer,
+    UnreadableError,
 )
 from mcp_harness.contract import (
     CREATE_TASK,
@@ -34,7 +34,7 @@ from tests.conftest import (
     connect,
     tolerate_unclosed_push_stream,
 )
-from tests.support.client_agent import create_and_complete
+from tests.support.client import create_and_complete
 
 
 class Malformed(BaseModel):
@@ -88,31 +88,27 @@ class InvalidResult(Middleware):
         return ToolResult(structured_content=content)
 
 
-class TestGetTask:
+class TestGet:
     @pytest.mark.asyncio
     async def test_returns_the_task_as_stored_on_the_server(self) -> None:
         server = create_server()
         async with (
-            open_events_connection(lambda: connect(server), attempts=1) as events,
+            Connection(lambda: connect(server), attempts=1) as events,
             connect(server) as worker,
         ):
             created = task_from_result(
                 await worker.call_tool(CREATE_TASK, create_task_arguments("Text."))
             )
-            fetched = await McpCompletionSource(events).get_task(created.task_id)
+            fetched = await TaskServer(events).get(created.task_id)
 
         assert fetched == created
 
     @pytest.mark.asyncio
     async def test_raises_the_servers_answer_for_an_unknown_task(self) -> None:
         server = create_server()
-        async with open_events_connection(
-            lambda: connect(server), attempts=1
-        ) as events:
-            with pytest.raises(
-                TaskNotFoundError, match="Unknown task_id: nope"
-            ) as raised:
-                _ = await McpCompletionSource(events).get_task("nope")
+        async with Connection(lambda: connect(server), attempts=1) as events:
+            with pytest.raises(NotFoundError, match="Unknown task_id: nope") as raised:
+                _ = await TaskServer(events).get("nope")
         assert isinstance(raised.value.__cause__, ToolError)
 
     @pytest.mark.asyncio
@@ -121,24 +117,22 @@ class TestGetTask:
     ) -> None:
         server = create_server()
         server.add_middleware(InvalidResult())
-        async with open_events_connection(
-            lambda: connect(server), attempts=1
-        ) as events:
-            with pytest.raises(TaskReadError) as raised:
-                _ = await McpCompletionSource(events).get_task("any")
+        async with Connection(lambda: connect(server), attempts=1) as events:
+            with pytest.raises(UnreadableError) as raised:
+                _ = await TaskServer(events).get("any")
         assert isinstance(raised.value.__cause__, RuntimeError)
 
 
-class TestSubscribeFromNow:
+class TestSubscribe:
     @pytest.mark.asyncio
     async def test_delivers_only_completions_after_the_call(self) -> None:
         server = create_server()
         async with (
-            open_events_connection(lambda: connect(server), attempts=1) as events,
+            Connection(lambda: connect(server), attempts=1) as events,
             connect(server) as worker,
         ):
             _ = await create_and_complete(worker, "Before.")
-            subscription = await McpCompletionSource(events).subscribe_from_now()
+            subscription = await TaskServer(events).subscribe()
             after = await create_and_complete(worker, "After.")
 
             assert await take_through(subscription, after.task_id) == [after.task_id]
@@ -148,10 +142,8 @@ class TestSubscribeFromNow:
         self,
     ) -> None:
         server, emitter = malformed_server()
-        async with open_events_connection(
-            lambda: connect(server), attempts=1
-        ) as events:
-            subscription = await McpCompletionSource(events).subscribe_from_now()
+        async with Connection(lambda: connect(server), attempts=1) as events:
+            subscription = await TaskServer(events).subscribe()
             await emitter.emit(Malformed(other=1), event_id="x")
 
             with pytest.raises(ValueError, match="task_id"):
@@ -160,10 +152,8 @@ class TestSubscribeFromNow:
     @pytest.mark.asyncio
     async def test_ends_with_server_lost_when_the_server_goes_away(self) -> None:
         server = create_server()
-        async with open_events_connection(
-            lambda: connect(server), attempts=1
-        ) as events:
-            subscription = await McpCompletionSource(events).subscribe_from_now()
+        async with Connection(lambda: connect(server), attempts=1) as events:
+            subscription = await TaskServer(events).subscribe()
             with tolerate_unclosed_push_stream():
                 draining = asyncio.create_task(drain(subscription))
                 await asyncio.sleep(0)
@@ -177,7 +167,7 @@ class TestResume:
     async def test_continues_after_the_cursor(self) -> None:
         server = create_server()
         async with (
-            open_events_connection(lambda: connect(server), attempts=1) as events,
+            Connection(lambda: connect(server), attempts=1) as events,
             connect(server) as worker,
         ):
             _ = await create_and_complete(worker, "First.")
@@ -188,7 +178,7 @@ class TestResume:
                 request, models.PollEventsResult
             )
             second = await create_and_complete(worker, "Second.")
-            resumed = await McpCompletionSource(events).resume(position.cursor)
+            resumed = await TaskServer(events).resume(position.cursor)
             received = await take_through(resumed, second.task_id)
 
         assert received == [second.task_id]

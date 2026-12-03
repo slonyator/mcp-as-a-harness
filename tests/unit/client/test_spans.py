@@ -4,12 +4,12 @@ from opentelemetry import trace
 from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.trace import StatusCode
 
-from mcp_harness.client_agent.connection import PROTOCOL_ERROR
-from mcp_harness.client_agent.outage import expected_stream_loss
+from mcp_harness.client.events import PROTOCOL_ERROR
+from mcp_harness.client.spans import StreamLoss
 from mcp_harness.contract import TASK_COMPLETED, subscribe
 from mcp_harness.mcp_server import create_server
 from tests.conftest import collect, connect, listen, tolerate_unclosed_push_stream
-from tests.support.client_agent import ERROR, WARN, create_and_complete
+from tests.support.client import ERROR, WARN, create_and_complete
 
 STREAM = "MCP send events/stream task.completed"
 CONNECTION_CLOSED = "-32000"
@@ -42,7 +42,7 @@ def stream_spans(capfire: CaptureLogfire) -> list[ReadableSpan]:
     ]
 
 
-class TestExpectedStreamLoss:
+class TestOnStart:
     @pytest.mark.parametrize(
         ("name", "code", "level", "status"),
         [
@@ -66,7 +66,7 @@ class TestExpectedStreamLoss:
         level: int | None,
         status: StatusCode,
     ) -> None:
-        with expected_stream_loss():
+        with StreamLoss():
             end(name, code)
         span = finished(capfire, name)
         assert (span.attributes or {}).get("logfire.level_num") == level
@@ -75,7 +75,7 @@ class TestExpectedStreamLoss:
     def test_a_stream_started_after_the_scope_keeps_its_error(
         self, capfire: CaptureLogfire
     ) -> None:
-        with expected_stream_loss():
+        with StreamLoss():
             pass
         end(STREAM, CONNECTION_CLOSED)
         assert finished(capfire, STREAM).status.status_code is StatusCode.ERROR
@@ -86,7 +86,7 @@ class TestExpectedStreamLoss:
         self, capfire: CaptureLogfire
     ) -> None:
         server = create_server()
-        with expected_stream_loss():
+        with StreamLoss():
             async with connect(server) as worker, connect(server) as client:
                 received = await listen(client, TASK_COMPLETED)
                 _ = await create_and_complete(worker, "Finished.")
@@ -101,7 +101,7 @@ class TestExpectedStreamLoss:
         self, capfire: CaptureLogfire
     ) -> None:
         server = create_server()
-        with expected_stream_loss(), tolerate_unclosed_push_stream():
+        with StreamLoss(), tolerate_unclosed_push_stream():
             async with connect(server) as client:
                 with pytest.raises(PROTOCOL_ERROR):
                     _ = await collect(subscribe(client, "no.such.event"), 1)

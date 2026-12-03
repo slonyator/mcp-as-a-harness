@@ -3,7 +3,7 @@
 One listener task fetches and logs every completed task. Each open stream keeps
 its own subscription, which only decides which tasks that stream gets; the
 listener's results supply the tasks. This module knows no MCP type: everything
-it asks about completions goes through a `CompletionSource`.
+it asks about completions goes through a `TaskServer`.
 """
 
 import asyncio
@@ -19,21 +19,21 @@ from functools import partial
 import anyio
 import logfire
 
-from mcp_harness.client_agent.connection import (
+from mcp_harness.client.events import (
     RETRY_INTERVAL_SECONDS,
-    McpUnavailableError,
     ServerLostError,
     Sleep,
+    UnavailableError,
 )
-from mcp_harness.client_agent.gateway import (
-    CompletionSource,
+from mcp_harness.client.gateway import (
     Subscription,
-    TaskReadError,
+    TaskServer,
+    UnreadableError,
 )
 from mcp_harness.contract import Task
 
 
-class CompletionsStoppedError(Exception):
+class StoppedError(Exception):
     """Completions are no longer recorded."""
 
 
@@ -41,7 +41,7 @@ class _StreamEndedError(Exception):
     """A wait ended because the listener stopped or the streams were closed."""
 
 
-class Completions:
+class Listener:
     """The listener, its results and the open event streams.
 
     A task whose fetch failed is kept as `None`. A stopped listener is not
@@ -57,14 +57,14 @@ class Completions:
         """
         self._sleep: Sleep = sleep
         self._results: dict[str, asyncio.Future[Task | None]] = {}
-        self._source: CompletionSource | None = None
+        self._server: TaskServer | None = None
         self._stopped: bool = True
         self._closed: bool = False
         self._waiting: set[anyio.CancelScope] = set()
 
-    def running(self, source: CompletionSource) -> AbstractAsyncContextManager[None]:
-        """Run the listener on `source` for as long as the context is open."""
-        return self._running(source)
+    def running(self, server: TaskServer) -> AbstractAsyncContextManager[None]:
+        """Run the listener on `server` for as long as the context is open."""
+        return self._running(server)
 
     async def open(self) -> AsyncGenerator[Task]:
         """Return a stream of every task completed after this call.
@@ -73,14 +73,14 @@ class Completions:
         listener is checked again after subscribing.
 
         Raises:
-            CompletionsStoppedError: Completions are no longer recorded.
+            StoppedError: Completions are no longer recorded.
         """
-        source = self._source
-        if self._stopped or source is None:
-            raise CompletionsStoppedError
-        subscription = await source.subscribe_from_now()
+        server = self._server
+        if self._stopped or server is None:
+            raise StoppedError
+        subscription = await server.subscribe()
         if self._stopped:
-            raise CompletionsStoppedError
+            raise StoppedError
         return self._stream(subscription)
 
     def close(self) -> None:
@@ -89,79 +89,75 @@ class Completions:
         self._end_waits()
 
     @asynccontextmanager
-    async def _running(self, source: CompletionSource) -> AsyncGenerator[None]:
+    async def _running(self, server: TaskServer) -> AsyncGenerator[None]:
         """Subscribe, then start the one listener; stop it on exit.
 
         The listener subscribes before startup ends, so no later completion is
         missed. Cancelling the listener is not a failure.
         """
-        subscription = await source.subscribe_from_now()
-        self._source = source
+        subscription = await server.subscribe()
+        self._server = server
         self._stopped = False
-        listener = asyncio.create_task(self._listen(source, subscription))
-        listener.add_done_callback(self._listener_done)
+        task = asyncio.create_task(self._listen(server, subscription))
+        task.add_done_callback(self._listener_done)
         try:
             yield
         finally:
-            if listener.cancel():
+            if task.cancel():
                 with suppress(asyncio.CancelledError):
-                    await listener
+                    await task
 
-    async def _listen(
-        self, source: CompletionSource, subscription: Subscription
-    ) -> None:
+    async def _listen(self, server: TaskServer, subscription: Subscription) -> None:
         """Record every completion, resuming from the cursor after a lost server."""
         while True:
             try:
-                await self._record_from(source, subscription)
+                await self._record_from(server, subscription)
             except ServerLostError as lost:
-                subscription = await self._resume(source, lost.cursor)
+                subscription = await self._resume(server, lost.cursor)
             else:
                 return
 
-    async def _resume(
-        self, source: CompletionSource, cursor: str | None
-    ) -> Subscription:
+    async def _resume(self, server: TaskServer, cursor: str | None) -> Subscription:
         """Subscribe again after `cursor`, however long the server stays away."""
         while True:
             try:
-                return await source.resume(cursor)
-            except McpUnavailableError:
+                return await server.resume(cursor)
+            except UnavailableError:
                 await self._sleep(RETRY_INTERVAL_SECONDS)
 
     async def _record_from(
-        self, source: CompletionSource, subscription: Subscription
+        self, server: TaskServer, subscription: Subscription
     ) -> None:
         """Record each task ID once; a resumed subscription can repeat some."""
         async with aclosing(aiter(subscription)) as task_ids:
             async for task_id in task_ids:
                 if not self._is_resolved(task_id):
-                    await self._record(source, task_id)
+                    await self._record(server, task_id)
 
-    async def _record(self, source: CompletionSource, task_id: str) -> None:
+    async def _record(self, server: TaskServer, task_id: str) -> None:
         """Fetch the task and resolve it, or resolve None when it cannot be read.
 
         A failure of the events connection itself ends the subscription, which
         stops the listener.
         """
         try:
-            task = await source.get_task(task_id)
-        except TaskReadError, McpUnavailableError:
+            task = await server.get(task_id)
+        except UnreadableError, UnavailableError:
             logfire.exception("task result failed {task_id}", task_id=task_id)
             self._result(task_id).set_result(None)
         else:
             logfire.info("task result {task_id}", task_id=task_id)
             self._result(task_id).set_result(task)
 
-    def _listener_done(self, listener: asyncio.Task[None]) -> None:
+    def _listener_done(self, task: asyncio.Task[None]) -> None:
         """Stop the streams; ending any way but a cancel is a failure.
 
         A stream that merely ended leaves no exception to record.
         """
         self._stopped = True
         self._end_waits()
-        if not listener.cancelled():
-            logfire.error("completion listener failed", _exc_info=listener.exception())
+        if not task.cancelled():
+            logfire.error("completion listener failed", _exc_info=task.exception())
 
     def _is_resolved(self, task_id: str) -> bool:
         return task_id in self._results and self._results[task_id].done()
