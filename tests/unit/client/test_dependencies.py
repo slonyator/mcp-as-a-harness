@@ -5,11 +5,11 @@ import pytest
 
 from mcp_harness.client.broadcast import Listener
 from mcp_harness.client.dependencies import (
-    AppRequest,
-    AppState,
+    StateRequest,
+    State,
     get_agent,
-    get_completions,
-    get_source,
+    get_listener,
+    get_task_server,
     open_stream,
 )
 from mcp_harness.client.events import Connection
@@ -20,7 +20,7 @@ from tests.conftest import EVENT_TIMEOUT, connect
 from tests.support.completions import ScriptedServer, started
 
 
-def app_state() -> AppState:
+def app_state() -> State:
     return {
         "agent": Agent(create_server(), "test"),
         "server": TaskServer(Connection(lambda: connect(create_server()), attempts=1)),
@@ -28,9 +28,9 @@ def app_state() -> AppState:
     }
 
 
-def request_of(state: AppState) -> AppRequest:
-    scope: dict[str, str | AppState] = {"type": "http", "state": state}
-    return AppRequest(scope)
+def request_of(state: State) -> StateRequest:
+    scope: dict[str, str | State] = {"type": "http", "state": state}
+    return StateRequest(scope)
 
 
 class TestGetAgent:
@@ -40,18 +40,18 @@ class TestGetAgent:
         assert get_agent(request_of(state)) is state["agent"]
 
 
-class TestGetSource:
+class TestGetTaskServer:
     def test_returns_the_server_the_lifespan_built(self) -> None:
         state = app_state()
 
-        assert get_source(request_of(state)) is state["server"]
+        assert get_task_server(request_of(state)) is state["server"]
 
 
-class TestGetCompletions:
+class TestGetListener:
     def test_returns_the_completions_the_lifespan_runs(self) -> None:
         state = app_state()
 
-        assert get_completions(request_of(state)) is state["listener"]
+        assert get_listener(request_of(state)) is state["listener"]
 
 
 class TestOpenStream:

@@ -18,7 +18,7 @@ from pydantic_ai.mcp import MCPToolsetClient
 from pydantic_ai.models import Model
 
 from mcp_harness.client.broadcast import Listener, StoppedError
-from mcp_harness.client.dependencies import AppState
+from mcp_harness.client.dependencies import State
 from mcp_harness.client.events import Connection, UnavailableError
 from mcp_harness.client.gateway import TaskServer
 from mcp_harness.client.routes import events_router, tasks_router
@@ -113,7 +113,7 @@ class App[TransportT: ClientTransport]:
         """
 
         @asynccontextmanager
-        async def lifespan(_app: FastAPI) -> AsyncGenerator[AppState]:
+        async def lifespan(_app: FastAPI) -> AsyncGenerator[State]:
             agent = Agent(self.url, self.model)
             with StreamLoss():
                 async with (

@@ -10,7 +10,7 @@ from pydantic import BaseModel, StringConstraints
 
 from mcp_harness.client.dependencies import (
     AgentDep,
-    SourceDep,
+    TaskServerDep,
     StreamDep,
 )
 from mcp_harness.client.gateway import NotFoundError
@@ -37,7 +37,7 @@ async def create_task(new_task: NewTask, agent: AgentDep) -> Receipt:
 
 
 @tasks_router.get("/{task_id}", response_model=Task)
-async def read_task(task_id: str, server: SourceDep) -> Task | JSONResponse:
+async def read_task(task_id: str, server: TaskServerDep) -> Task | JSONResponse:
     """Return the task as stored on the MCP server.
 
     An expected miss is returned: Logfire records whatever a route raises.
