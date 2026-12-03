@@ -19,12 +19,7 @@ from functools import partial
 import anyio
 import logfire
 
-from mcp_harness.client.events import (
-    RETRY_INTERVAL_SECONDS,
-    ServerLostError,
-    Sleep,
-    UnavailableError,
-)
+from mcp_harness.client.events import ServerLostError, UnavailableError
 from mcp_harness.client.gateway import (
     Subscription,
     TaskServer,
@@ -50,12 +45,8 @@ class Listener:
     streams.
     """
 
-    def __init__(self, *, sleep: Sleep = asyncio.sleep) -> None:
-        """Start without a listener, so nothing can be opened yet.
-
-        `sleep` paces the listener's attempts to resume while the server is away.
-        """
-        self._sleep: Sleep = sleep
+    def __init__(self) -> None:
+        """Start without a listener, so nothing can be opened yet."""
         self._results: dict[str, asyncio.Future[Task | None]] = {}
         self._server: TaskServer | None = None
         self._stopped: bool = True
@@ -95,7 +86,7 @@ class Listener:
         The listener subscribes before startup ends, so no later completion is
         missed. Cancelling the listener is not a failure.
         """
-        subscription = await server.subscribe()
+        subscription = await server.follow()
         self._server = server
         self._stopped = False
         task = asyncio.create_task(self._listen(server, subscription))
@@ -108,22 +99,8 @@ class Listener:
                     await task
 
     async def _listen(self, server: TaskServer, subscription: Subscription) -> None:
-        """Record every completion, resuming from the cursor after a lost server."""
-        while True:
-            try:
-                await self._record_from(server, subscription)
-            except ServerLostError as lost:
-                subscription = await self._resume(server, lost.cursor)
-            else:
-                return
-
-    async def _resume(self, server: TaskServer, cursor: str | None) -> Subscription:
-        """Subscribe again after `cursor`, however long the server stays away."""
-        while True:
-            try:
-                return await server.resume(cursor)
-            except UnavailableError:
-                await self._sleep(RETRY_INTERVAL_SECONDS)
+        """Record every completion until the subscription ends."""
+        await self._record_from(server, subscription)
 
     async def _record_from(
         self, server: TaskServer, subscription: Subscription
