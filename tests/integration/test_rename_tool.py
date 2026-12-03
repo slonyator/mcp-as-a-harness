@@ -45,7 +45,54 @@ def make_package(root: Path) -> None:
     )
 
 
+def make_attribute_package(root: Path) -> None:
+    """Write a package whose callers go through the module attribute."""
+    package = root / "src" / "pkg"
+    package.mkdir(parents=True)
+    _ = (package / "__init__.py").write_text("")
+    _ = (package / "mod.py").write_text(
+        "class Thing:\n    def go(self) -> int:\n        return 1\n\n\n"
+        "def func() -> int:\n    return 2\n"
+    )
+    _ = (package / "main.py").write_text(
+        "from pkg import mod\n\nvalue = mod.func()\nother = mod.Thing().go()\n"
+    )
+    tests = root / "tests"
+    tests.mkdir()
+    _ = (tests / "__init__.py").write_text("")
+    _ = (tests / "test_main.py").write_text(
+        "from pkg import mod\n\n\ndef test_it(monkeypatch):\n"
+        '    monkeypatch.setattr("pkg.mod.func", lambda: 3)\n    assert mod.func()\n'
+    )
+
+
 class TestRenameTool:
+    @pytest.mark.asyncio
+    async def test_function_rename_follows_module_attribute_calls(
+        self, tmp_path: Path
+    ) -> None:
+        make_attribute_package(tmp_path)
+
+        code, stderr = await rename(tmp_path, "src/pkg/mod.py:func", "run")
+
+        main = (tmp_path / "src/pkg/main.py").read_text()
+        test = (tmp_path / "tests/test_main.py").read_text()
+        assert code == 0, stderr
+        assert "mod.run()" in main
+        assert "mod.run()" in test
+        assert '"pkg.mod.run"' in test
+
+    @pytest.mark.asyncio
+    async def test_class_rename_follows_module_attribute_calls(
+        self, tmp_path: Path
+    ) -> None:
+        make_attribute_package(tmp_path)
+
+        code, stderr = await rename(tmp_path, "src/pkg/mod.py:Thing", "Widget")
+
+        assert code == 0, stderr
+        assert "mod.Widget().go()" in (tmp_path / "src/pkg/main.py").read_text()
+
     @pytest.mark.asyncio
     async def test_symbol_rename_changes_every_import_site(
         self, tmp_path: Path
