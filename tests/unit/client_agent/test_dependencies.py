@@ -1,9 +1,11 @@
 import asyncio
+from contextlib import aclosing
 
 import pytest
 
 from mcp_harness.client_agent.agent import create_agent
 from mcp_harness.client_agent.broadcast import Completions
+from mcp_harness.client_agent.connection import EventsConnection, open_events_connection
 from mcp_harness.client_agent.dependencies import (
     AppRequest,
     AppState,
@@ -12,15 +14,18 @@ from mcp_harness.client_agent.dependencies import (
     get_source,
     open_stream,
 )
+from mcp_harness.client_agent.gateway import McpCompletionSource
 from mcp_harness.mcp_server import create_server
-from tests.conftest import EVENT_TIMEOUT
-from tests.support.gateway import InMemoryCompletionSource
+from tests.conftest import EVENT_TIMEOUT, connect, tolerate_unclosed_push_stream
+from tests.support.completions import ScriptedServer
 
 
 def app_state() -> AppState:
     return {
         "agent": create_agent(create_server(), "test"),
-        "source": InMemoryCompletionSource(),
+        "source": McpCompletionSource(
+            EventsConnection(lambda: connect(create_server()), attempts=1)
+        ),
         "completions": Completions(),
     }
 
@@ -54,13 +59,19 @@ class TestGetCompletions:
 class TestOpenStream:
     @pytest.mark.asyncio
     async def test_returns_the_completions_followed_from_now(self) -> None:
-        source = InMemoryCompletionSource()
+        scripted = ScriptedServer()
         completions = Completions()
-        async with completions.running(source):
-            stream = await open_stream(completions)
-            completed = source.complete("t")
+        with tolerate_unclosed_push_stream():
+            async with (
+                open_events_connection(
+                    lambda: connect(scripted.mcp), attempts=1
+                ) as events,
+                completions.running(McpCompletionSource(events)),
+            ):
+                stream = await open_stream(completions)
+                completed = await scripted.complete("t")
 
-            async with asyncio.timeout(EVENT_TIMEOUT):
-                received = await anext(stream, None)
+                async with asyncio.timeout(EVENT_TIMEOUT), aclosing(stream):
+                    received = await anext(stream, None)
 
         assert received == completed

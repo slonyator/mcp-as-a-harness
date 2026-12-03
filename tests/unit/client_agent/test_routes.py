@@ -3,14 +3,13 @@ from typing import Final
 import logfire
 import pytest
 from fastmcp import FastMCP
-from fastmcp.client.transports import FastMCPTransport
 from fastmcp_events import EventsExtension
 from logfire.testing import CaptureLogfire
 from pydantic import TypeAdapter, ValidationError
 from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
-from mcp_harness.client_agent.api import CompletionWiring, create_app
+from mcp_harness.client_agent.api import create_app
 from mcp_harness.client_agent.gateway import TaskReadError
 from mcp_harness.contract import (
     COMPLETE_TASK,
@@ -37,7 +36,6 @@ from tests.support.client_agent import (
     instrumented,
     request_spans,
 )
-from tests.support.gateway import InMemoryCompletionSource
 
 STRINGS: Final = TypeAdapter(dict[str, str])
 RESULT: Final = TaskResult(summary="Done.", keywords=["one", "two", "three"])
@@ -182,16 +180,17 @@ class TestStreamCompletions:
     async def test_events_streams_a_task_completed_right_after_connecting(
         self,
     ) -> None:
-        source = InMemoryCompletionSource()
         server = create_server()
-        wiring = CompletionWiring[FastMCPTransport](source=lambda _events: source)
-        app = create_app(
-            lambda: connect(server), server, "test", attempts=1, wiring=wiring
-        )
-        async with serving(app) as served, served.events() as stream:
-            assert stream.status == 200
-            task = source.complete("t")
-            event = await stream.next_event()
+        app = create_app(lambda: connect(server), server, "test", attempts=1)
+        with tolerate_unclosed_push_stream():
+            async with (
+                serving(app) as served,
+                connect(server) as worker,
+                served.events() as stream,
+            ):
+                assert stream.status == 200
+                task = await create_and_complete(worker, "Some text.")
+                event = await stream.next_event()
         assert stream.headers[b"content-type"].startswith(b"text/event-stream")
         assert set(event) == {"event", "id", "data"}
         assert event["event"] == "task.completed"
@@ -224,18 +223,19 @@ class TestStreamCompletions:
     async def test_events_sends_each_completion_to_every_connected_client(
         self,
     ) -> None:
-        source = InMemoryCompletionSource()
         server = create_server()
-        wiring = CompletionWiring[FastMCPTransport](source=lambda _events: source)
-        app = create_app(
-            lambda: connect(server), server, "test", attempts=1, wiring=wiring
-        )
-        async with serving(app) as served, served.events() as first:
-            async with served.events() as second:
-                one = source.complete("one")
-                received = [await first.next_event(), await second.next_event()]
-            two = source.complete("two")
-            remaining = await first.next_event()
+        app = create_app(lambda: connect(server), server, "test", attempts=1)
+        with tolerate_unclosed_push_stream():
+            async with (
+                serving(app) as served,
+                connect(server) as worker,
+                served.events() as first,
+            ):
+                async with served.events() as second:
+                    one = await create_and_complete(worker, "One.")
+                    received = [await first.next_event(), await second.next_event()]
+                two = await create_and_complete(worker, "Two.")
+                remaining = await first.next_event()
         assert [event["id"] for event in received] == [one.task_id, one.task_id]
         assert remaining["id"] == two.task_id
 

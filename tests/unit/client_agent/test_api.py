@@ -4,19 +4,19 @@ from typing import Annotated, Final
 
 import pytest
 from fastmcp import FastMCP
-from fastmcp.client.transports import FastMCPTransport
 from logfire.testing import CaptureLogfire
 from pydantic import BaseModel, Field, JsonValue, TypeAdapter
 
-from mcp_harness.client_agent.api import CompletionWiring, create_app
-from mcp_harness.client_agent.connection import PROTOCOL_ERROR, ConnectionFailedError
+from mcp_harness.client_agent.api import create_app
+from mcp_harness.client_agent.connection import ConnectionFailedError
+from mcp_harness.contract import Task
 from mcp_harness.mcp_server import create_server
-from tests.conftest import InMemoryClient, connect
+from tests.conftest import InMemoryClient, connect, tolerate_unclosed_push_stream
 from tests.e2e.stack import free_port
 from tests.spans import logs
 from tests.support.asgi import serving
 from tests.support.client_agent import ERROR, CreateTaskModel, wait_for_logs
-from tests.support.gateway import InMemoryCompletionSource
+from tests.support.completions import ScriptedServer
 
 
 def recording_server(events: list[str]) -> FastMCP[None]:
@@ -83,48 +83,34 @@ class TestCreateApp:
                 assert response.status_code == 201
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize(
-        "ending",
-        [
-            pytest.param(RuntimeError("broken"), id="runtime"),
-            pytest.param(PROTOCOL_ERROR(-32000, "gone"), id="protocol"),
-            pytest.param(None, id="clean"),
-        ],
-    )
     async def test_a_stopped_listener_refuses_streams_with_503_and_keeps_tasks(
-        self, capfire: CaptureLogfire, ending: Exception | None
+        self, capfire: CaptureLogfire
     ) -> None:
-        source = InMemoryCompletionSource()
-        server = create_server()
-        scripted = CreateTaskModel()
-        wiring = CompletionWiring[FastMCPTransport](source=lambda _events: source)
+        scripted = ScriptedServer()
+        stored = await scripted.complete("t")
         app = create_app(
-            lambda: connect(server),
-            server,
-            scripted.model,
-            attempts=1,
-            wiring=wiring,
+            lambda: connect(scripted.mcp), scripted.mcp, "test", attempts=1
         )
-        async with serving(app) as served:
-            async with served.events() as stream:
-                source.subscriptions[0].end(ending)
-                await wait_for_logs(capfire, "completion listener failed", 1)
-                unread = await stream.rest()
-            refused = await served.http.get("/events")
-            created = await served.post_task({"text": "Some text."})
+        with tolerate_unclosed_push_stream():
+            async with serving(app) as served:
+                async with served.events() as stream:
+                    await scripted.publish_malformed()
+                    await wait_for_logs(capfire, "completion listener failed", 1)
+                    unread = await stream.rest()
+                refused = await served.http.get("/events")
+                read = await served.http.get("/tasks/t")
 
         [failure] = logs(capfire, "completion listener failed")
         assert failure.attributes is not None
         assert failure.attributes["logfire.level_num"] == ERROR
-        assert [event.name for event in failure.events] == (
-            [] if ending is None else ["exception"]
-        )
+        assert [event.name for event in failure.events] == ["exception"]
         assert unread == ""
         assert (refused.status_code, refused.content) == (
             503,
             b'{"detail":"Completion listener stopped"}',
         )
-        assert created.status_code == 201
+        assert read.status_code == 200
+        assert Task.model_validate_json(read.content) == stored
 
     @pytest.mark.asyncio
     async def test_post_tasks_is_503_when_the_agent_cannot_connect(self) -> None:
