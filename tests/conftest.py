@@ -37,11 +37,15 @@ ACTIVATION_POLL_SECONDS = 0.01
 UNCLOSED_STREAM = "Unclosed <MemoryObjectReceiveStream at "
 SEND_TELEMETRY_ENV = "MCP_HARNESS_SEND_TELEMETRY"
 TELEMETRY_SERVICE = "mcp-harness-tests"
+RUN_ID_ENV = "TELEMETRY_RUN_ID"
+SENT_KEY = pytest.StashKey[SessionCapture]()
 tolerance = Tolerance()
 
 
 @pytest.fixture(scope="session")
-def session_capture(logfire_pytest: Logfire) -> Generator[SessionCapture | None]:
+def session_capture(
+    logfire_pytest: Logfire, request: pytest.FixtureRequest
+) -> Generator[SessionCapture | None]:
     """The run-wide Logfire configuration when telemetry is sent, else nothing.
 
     Teardown flushes the code's spans and the plugin's test spans and fails the
@@ -50,12 +54,33 @@ def session_capture(logfire_pytest: Logfire) -> Generator[SessionCapture | None]
     if os.environ.get(SEND_TELEMETRY_ENV) != "1":
         yield None
         return
-    session = SessionCapture(send=True, service_name=TELEMETRY_SERVICE)
+    session = SessionCapture(
+        send=True, service_name=TELEMETRY_SERVICE, plugin=logfire_pytest
+    )
+    request.config.stash[SENT_KEY] = session
     yield session
     flushed = session.flush()
     pytest_flushed = logfire_pytest.force_flush()
     if not (flushed and pytest_flushed):
         pytest.fail("Logfire did not flush the run's telemetry before the timeout")
+
+
+def pytest_terminal_summary(
+    terminalreporter: pytest.TerminalReporter, config: pytest.Config
+) -> None:
+    """Say how many traces and records a telemetry run exported, once it ended.
+
+    The line comes after the session span has closed; a verifier compares the
+    run's Logfire trace count with it only once they are equal.
+    """
+    session = config.stash.get(SENT_KEY, None)
+    if session is None:
+        return
+    flushed = session.flush()
+    run_id = os.environ.get(RUN_ID_ENV, "unknown")
+    terminalreporter.write_line(f"telemetry run {run_id} {session.summary()}")
+    if not flushed:
+        terminalreporter.write_line("telemetry flush timed out")
 
 
 def pytest_configure(config: pytest.Config) -> None:

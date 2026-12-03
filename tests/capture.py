@@ -6,9 +6,10 @@ for a hosted trace, so a run that sends telemetry configures Logfire once with
 real ids and clocks and hands every test the same in-memory exporter, emptied.
 """
 
-from typing import final
+from typing import final, override
 
 import logfire
+from logfire import Logfire
 from logfire.testing import (
     CaptureLogfire,
     IncrementalIdGenerator,
@@ -18,6 +19,7 @@ from logfire.testing import (
 )
 from opentelemetry.sdk._logs.export import SimpleLogRecordProcessor
 from opentelemetry.sdk.metrics.export import InMemoryMetricReader
+from opentelemetry.sdk.trace import ReadableSpan, SpanProcessor
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 
 FLUSH_TIMEOUT_MILLIS = 30_000
@@ -46,12 +48,36 @@ def memory_capture() -> CaptureLogfire:
 
 
 @final
+class SentCounter(SpanProcessor):
+    """Counts the finished spans and distinct traces that leave the process."""
+
+    def __init__(self) -> None:
+        self.trace_ids: set[int] = set()
+        self.records: int = 0
+
+    @override
+    def on_end(self, span: ReadableSpan) -> None:
+        """Count one finished span or log record."""
+        self.records += 1
+        context = span.get_span_context()
+        if context is not None:
+            self.trace_ids.add(context.trace_id)
+
+
+@final
 class SessionCapture:
     """One Logfire configuration for a whole run, captured in memory per test."""
 
-    def __init__(self, *, send: bool, service_name: str) -> None:
-        """Configure Logfire once, sending to the hosted project when `send`."""
+    def __init__(
+        self, *, send: bool, service_name: str, plugin: Logfire | None = None
+    ) -> None:
+        """Configure Logfire once, sending to the hosted project when `send`.
+
+        `plugin` is the pytest plugin's instance; its test spans leave through
+        a provider of their own, so the sent counts include them.
+        """
         self._exporter = TestExporter()
+        self._sent = SentCounter()
         self._capture = CaptureLogfire(
             exporter=self._exporter,
             metrics_reader=InMemoryMetricReader(),
@@ -62,8 +88,13 @@ class SessionCapture:
             console=False,
             service_name=service_name,
             distributed_tracing=True,
-            additional_span_processors=[SimpleSpanProcessor(self._exporter)],
+            additional_span_processors=[
+                SimpleSpanProcessor(self._exporter),
+                self._sent,
+            ],
         )
+        if plugin is not None:
+            plugin.config.get_tracer_provider().add_span_processor(self._sent)
 
     def capture(self) -> CaptureLogfire:
         """Return the shared capture, emptied for the next test."""
@@ -73,3 +104,7 @@ class SessionCapture:
     def flush(self) -> bool:
         """Send everything still queued; false when the flush timed out."""
         return logfire.force_flush(FLUSH_TIMEOUT_MILLIS)
+
+    def summary(self) -> str:
+        """Say how many traces and records the session has emitted so far."""
+        return f"sent {len(self._sent.trace_ids)} traces, {self._sent.records} records"
