@@ -3,7 +3,7 @@
 One listener task fetches and logs every completed task. Each open stream keeps
 its own subscription, which only decides which tasks that stream gets; the
 listener's results supply the tasks. This module knows no MCP type: everything
-it asks about completions goes through a `McpCompletionSource`.
+it asks about completions goes through a `TaskServer`.
 """
 
 import asyncio
@@ -26,9 +26,9 @@ from mcp_harness.client.events import (
     UnavailableError,
 )
 from mcp_harness.client.gateway import (
-    McpCompletionSource,
+    TaskServer,
     Subscription,
-    TaskReadError,
+    UnreadableError,
 )
 from mcp_harness.contract import Task
 
@@ -57,12 +57,12 @@ class Completions:
         """
         self._sleep: Sleep = sleep
         self._results: dict[str, asyncio.Future[Task | None]] = {}
-        self._source: McpCompletionSource | None = None
+        self._source: TaskServer | None = None
         self._stopped: bool = True
         self._closed: bool = False
         self._waiting: set[anyio.CancelScope] = set()
 
-    def running(self, source: McpCompletionSource) -> AbstractAsyncContextManager[None]:
+    def running(self, source: TaskServer) -> AbstractAsyncContextManager[None]:
         """Run the listener on `source` for as long as the context is open."""
         return self._running(source)
 
@@ -78,7 +78,7 @@ class Completions:
         source = self._source
         if self._stopped or source is None:
             raise CompletionsStoppedError
-        subscription = await source.subscribe_from_now()
+        subscription = await source.subscribe()
         if self._stopped:
             raise CompletionsStoppedError
         return self._stream(subscription)
@@ -89,13 +89,13 @@ class Completions:
         self._end_waits()
 
     @asynccontextmanager
-    async def _running(self, source: McpCompletionSource) -> AsyncGenerator[None]:
+    async def _running(self, source: TaskServer) -> AsyncGenerator[None]:
         """Subscribe, then start the one listener; stop it on exit.
 
         The listener subscribes before startup ends, so no later completion is
         missed. Cancelling the listener is not a failure.
         """
-        subscription = await source.subscribe_from_now()
+        subscription = await source.subscribe()
         self._source = source
         self._stopped = False
         listener = asyncio.create_task(self._listen(source, subscription))
@@ -108,7 +108,7 @@ class Completions:
                     await listener
 
     async def _listen(
-        self, source: McpCompletionSource, subscription: Subscription
+        self, source: TaskServer, subscription: Subscription
     ) -> None:
         """Record every completion, resuming from the cursor after a lost server."""
         while True:
@@ -120,7 +120,7 @@ class Completions:
                 return
 
     async def _resume(
-        self, source: McpCompletionSource, cursor: str | None
+        self, source: TaskServer, cursor: str | None
     ) -> Subscription:
         """Subscribe again after `cursor`, however long the server stays away."""
         while True:
@@ -130,7 +130,7 @@ class Completions:
                 await self._sleep(RETRY_INTERVAL_SECONDS)
 
     async def _record_from(
-        self, source: McpCompletionSource, subscription: Subscription
+        self, source: TaskServer, subscription: Subscription
     ) -> None:
         """Record each task ID once; a resumed subscription can repeat some."""
         async with aclosing(aiter(subscription)) as task_ids:
@@ -138,15 +138,15 @@ class Completions:
                 if not self._is_resolved(task_id):
                     await self._record(source, task_id)
 
-    async def _record(self, source: McpCompletionSource, task_id: str) -> None:
+    async def _record(self, source: TaskServer, task_id: str) -> None:
         """Fetch the task and resolve it, or resolve None when it cannot be read.
 
         A failure of the events connection itself ends the subscription, which
         stops the listener.
         """
         try:
-            task = await source.get_task(task_id)
-        except TaskReadError, UnavailableError:
+            task = await source.get(task_id)
+        except UnreadableError, UnavailableError:
             logfire.exception("task result failed {task_id}", task_id=task_id)
             self._result(task_id).set_result(None)
         else:

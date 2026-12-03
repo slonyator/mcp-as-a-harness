@@ -25,12 +25,12 @@ from mcp_harness.contract import (
 )
 
 
-class TaskReadError(Exception):
-    """A task could not be read from the source."""
+class UnreadableError(Exception):
+    """A task could not be read from the server."""
 
 
-class TaskNotFoundError(TaskReadError):
-    """The source could not find the requested task."""
+class NotFoundError(UnreadableError):
+    """The server could not find the requested task."""
 
 
 async def _fetch[TransportT: ClientTransport](
@@ -58,7 +58,7 @@ class Subscription:
                 yield task_completed_from(occurrence).task_id
 
 
-async def _subscribe_from_now[TransportT: ClientTransport](
+async def _subscribe[TransportT: ClientTransport](
     client: Client[TransportT],
 ) -> EventSubscription:
     """Subscribe to task.completed from the server's current position.
@@ -88,7 +88,7 @@ def _resume[TransportT: ClientTransport](
 
 
 @final
-class McpCompletionSource:
+class TaskServer:
     """Completion questions answered over the events connection."""
 
     def __init__[TransportT: ClientTransport](
@@ -99,8 +99,8 @@ class McpCompletionSource:
         async def get_task(task_id: str) -> Task:
             return await connection.call(lambda client: _fetch(client, task_id))
 
-        async def subscribe_from_now() -> Subscription:
-            return Subscription(await connection.subscribe(_subscribe_from_now))
+        async def subscribe() -> Subscription:
+            return Subscription(await connection.subscribe(_subscribe))
 
         async def resume(cursor: str | None) -> Subscription:
             occurrences = await connection.subscribe(
@@ -108,22 +108,22 @@ class McpCompletionSource:
             )
             return Subscription(occurrences)
 
-        self._get_task = get_task
-        self._subscribe_from_now = subscribe_from_now
+        self._get = get_task
+        self._subscribe = subscribe
         self._resume = resume
 
-    async def get_task(self, task_id: str) -> Task:
+    async def get(self, task_id: str) -> Task:
         """Call get_task on the server."""
         try:
-            return await self._get_task(task_id)
+            return await self._get(task_id)
         except ToolError as error:
-            raise TaskNotFoundError(str(error)) from error
+            raise NotFoundError(str(error)) from error
         except (PROTOCOL_ERROR, ValueError, RuntimeError) as error:
-            raise TaskReadError(str(error)) from error
+            raise UnreadableError(str(error)) from error
 
-    async def subscribe_from_now(self) -> Subscription:
+    async def subscribe(self) -> Subscription:
         """Subscribe to task.completed from the server's current position."""
-        return await self._subscribe_from_now()
+        return await self._subscribe()
 
     async def resume(self, cursor: str | None) -> Subscription:
         """Subscribe on a reconnected client after one bounded round of attempts.

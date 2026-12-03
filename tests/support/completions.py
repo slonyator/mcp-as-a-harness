@@ -13,7 +13,7 @@ from pydantic import BaseModel, ConfigDict, JsonValue, TypeAdapter
 
 from mcp_harness.client.broadcast import Completions
 from mcp_harness.client.events import Connection
-from mcp_harness.client.gateway import McpCompletionSource
+from mcp_harness.client.gateway import TaskServer
 from mcp_harness.contract import TASK_COMPLETED, Task, TaskResult
 from tests.conftest import connect, tolerate_unclosed_push_stream
 
@@ -112,6 +112,6 @@ async def started(scripted: ScriptedServer) -> AsyncGenerator[Completions]:
     with tolerate_unclosed_push_stream():
         async with (
             Connection(lambda: connect(scripted.mcp), attempts=1) as events,
-            completions.running(McpCompletionSource(events)),
+            completions.running(TaskServer(events)),
         ):
             yield completions

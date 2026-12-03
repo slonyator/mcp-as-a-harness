@@ -14,7 +14,7 @@ from pydantic_ai.models import Model
 from mcp_harness.client.broadcast import Completions, CompletionsStoppedError
 from mcp_harness.client.dependencies import AppState
 from mcp_harness.client.events import Connection, UnavailableError
-from mcp_harness.client.gateway import McpCompletionSource
+from mcp_harness.client.gateway import TaskServer
 from mcp_harness.client.routes import events_router, tasks_router
 from mcp_harness.client.spans import StreamLoss
 from mcp_harness.client.tasks import Agent
@@ -66,11 +66,11 @@ def create_app[TransportT: ClientTransport](
                 Connection(connect, attempts=attempts) as events,
                 agent,
             ):
-                source = McpCompletionSource(events)
-                async with app_wiring.completions.running(source):
+                task_server = TaskServer(events)
+                async with app_wiring.completions.running(task_server):
                     yield {
                         "agent": agent,
-                        "source": source,
+                        "server": task_server,
                         "completions": app_wiring.completions,
                     }
 

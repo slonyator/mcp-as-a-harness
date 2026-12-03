@@ -10,7 +10,7 @@ from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from mcp_harness.client.api import create_app
-from mcp_harness.client.gateway import TaskReadError
+from mcp_harness.client.gateway import UnreadableError
 from mcp_harness.contract import (
     COMPLETE_TASK,
     CREATE_TASK,
@@ -162,7 +162,7 @@ class TestReadTask:
         app = create_app(lambda: connect(server), server, "test", attempts=1)
         with logfire.instrument_fastapi(app):
             async with serving(app) as served:
-                with pytest.raises(TaskReadError) as raised:
+                with pytest.raises(UnreadableError) as raised:
                     _ = await served.http.get("/tasks/any")
         span = server_span(capfire, "GET /tasks/{task_id}")
         assert isinstance(raised.value.__cause__, ValidationError)
@@ -172,7 +172,7 @@ class TestReadTask:
             in str(event.attributes.get("exception.stacktrace"))
             for event in span.events
         )
-        assert "mcp_harness.client.gateway.TaskReadError" in exception_types(span)
+        assert "mcp_harness.client.gateway.UnreadableError" in exception_types(span)
 
 
 class TestStreamCompletions:

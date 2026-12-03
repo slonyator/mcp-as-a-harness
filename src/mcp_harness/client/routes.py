@@ -13,7 +13,7 @@ from mcp_harness.client.dependencies import (
     SourceDep,
     StreamDep,
 )
-from mcp_harness.client.gateway import TaskNotFoundError
+from mcp_harness.client.gateway import NotFoundError
 from mcp_harness.client.tasks import NoTaskCreatedError, Receipt
 from mcp_harness.contract import TASK_COMPLETED, Task
 
@@ -37,14 +37,14 @@ async def create_task(new_task: NewTask, agent: AgentDep) -> Receipt:
 
 
 @tasks_router.get("/{task_id}", response_model=Task)
-async def read_task(task_id: str, source: SourceDep) -> Task | JSONResponse:
+async def read_task(task_id: str, server: SourceDep) -> Task | JSONResponse:
     """Return the task as stored on the MCP server.
 
     An expected miss is returned: Logfire records whatever a route raises.
     """
     try:
-        return await source.get_task(task_id)
-    except TaskNotFoundError as error:
+        return await server.get(task_id)
+    except NotFoundError as error:
         body: dict[str, str] = {"detail": str(error)}
         return JSONResponse(body, status.HTTP_404_NOT_FOUND)
 

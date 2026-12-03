@@ -13,7 +13,7 @@ from mcp_harness.client.dependencies import (
     open_stream,
 )
 from mcp_harness.client.events import Connection
-from mcp_harness.client.gateway import McpCompletionSource
+from mcp_harness.client.gateway import TaskServer
 from mcp_harness.client.tasks import Agent
 from mcp_harness.mcp_server import create_server
 from tests.conftest import EVENT_TIMEOUT, connect
@@ -23,7 +23,7 @@ from tests.support.completions import ScriptedServer, started
 def app_state() -> AppState:
     return {
         "agent": Agent(create_server(), "test"),
-        "source": McpCompletionSource(
+        "server": TaskServer(
             Connection(lambda: connect(create_server()), attempts=1)
         ),
         "completions": Completions(),
@@ -43,10 +43,10 @@ class TestGetAgent:
 
 
 class TestGetSource:
-    def test_returns_the_source_the_lifespan_built(self) -> None:
+    def test_returns_the_server_the_lifespan_built(self) -> None:
         state = app_state()
 
-        assert get_source(request_of(state)) is state["source"]
+        assert get_source(request_of(state)) is state["server"]
 
 
 class TestGetCompletions:
