@@ -11,7 +11,7 @@ from fastmcp.tools import ToolResult
 from fastmcp_events import EventsExtension
 from pydantic import BaseModel, ConfigDict, JsonValue, TypeAdapter
 
-from mcp_harness.client.broadcast import Completions
+from mcp_harness.client.broadcast import Listener
 from mcp_harness.client.events import Connection
 from mcp_harness.client.gateway import TaskServer
 from mcp_harness.contract import TASK_COMPLETED, Task, TaskResult
@@ -107,11 +107,11 @@ class ScriptedServer:
 
 
 @asynccontextmanager
-async def started(scripted: ScriptedServer) -> AsyncGenerator[Completions]:
-    completions = Completions()
+async def started(scripted: ScriptedServer) -> AsyncGenerator[Listener]:
+    listener = Listener()
     with tolerate_unclosed_push_stream():
         async with (
             Connection(lambda: connect(scripted.mcp), attempts=1) as events,
-            completions.running(TaskServer(events)),
+            listener.running(TaskServer(events)),
         ):
-            yield completions
+            yield listener

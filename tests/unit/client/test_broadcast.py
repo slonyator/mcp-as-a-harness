@@ -10,8 +10,8 @@ from opentelemetry.util.types import AttributeValue
 from pytest_mock import MockerFixture
 
 from mcp_harness.client.broadcast import (
-    Completions,
-    CompletionsStoppedError,
+    Listener,
+    StoppedError,
 )
 from mcp_harness.contract import Task
 from tests.conftest import EVENT_TIMEOUT
@@ -32,9 +32,9 @@ SUBSCRIPTION_ITERATION: Final = "fastmcp_events.EventSubscription.__aiter__"
 
 
 async def follow(
-    streams: AsyncExitStack, completions: Completions
+    streams: AsyncExitStack, listener: Listener
 ) -> AsyncGenerator[Task]:
-    return await streams.enter_async_context(aclosing(await completions.open()))
+    return await streams.enter_async_context(aclosing(await listener.open()))
 
 
 async def settle() -> None:
@@ -98,9 +98,9 @@ class TestRunning:
     @pytest.mark.asyncio
     async def test_a_task_is_fetched_once_for_every_stream(self) -> None:
         scripted = ScriptedServer()
-        async with started(scripted) as completions, AsyncExitStack() as streams:
-            first = await follow(streams, completions)
-            second = await follow(streams, completions)
+        async with started(scripted) as listener, AsyncExitStack() as streams:
+            first = await follow(streams, listener)
+            second = await follow(streams, listener)
             expected = await scripted.complete("a")
 
             received = [await next_task(first), await next_task(second)]
@@ -115,8 +115,8 @@ class TestRunning:
     ) -> None:
         scripted = ScriptedServer()
         scripted.unreadable.update(unreadable)
-        async with started(scripted) as completions, AsyncExitStack() as streams:
-            stream = await follow(streams, completions)
+        async with started(scripted) as listener, AsyncExitStack() as streams:
+            stream = await follow(streams, listener)
             await scripted.publish("bad")
             good = await scripted.complete("good")
 
@@ -136,14 +136,14 @@ class TestRunning:
         self, capfire: CaptureLogfire
     ) -> None:
         scripted = ScriptedServer()
-        async with started(scripted) as completions, AsyncExitStack() as streams:
-            stream = await follow(streams, completions)
+        async with started(scripted) as listener, AsyncExitStack() as streams:
+            stream = await follow(streams, listener)
             await scripted.publish_malformed()
             await wait_for_logs(capfire, LISTENER_LOG, 1)
 
             received = await next_task(stream)
-            with pytest.raises(CompletionsStoppedError):
-                _ = await completions.open()
+            with pytest.raises(StoppedError):
+                _ = await listener.open()
 
         assert received is None
         assert listener_failures(capfire) == [(ERROR, ["exception"])]
@@ -154,11 +154,11 @@ class TestRunning:
     ) -> None:
         scripted = ScriptedServer()
         _ = mocker.patch(SUBSCRIPTION_ITERATION, ends_at_once)
-        async with started(scripted) as completions:
+        async with started(scripted) as listener:
             await wait_for_logs(capfire, LISTENER_LOG, 1)
 
-            with pytest.raises(CompletionsStoppedError):
-                _ = await completions.open()
+            with pytest.raises(StoppedError):
+                _ = await listener.open()
 
         assert listener_failures(capfire) == [(ERROR, [])]
 
@@ -167,11 +167,11 @@ class TestRunning:
         self, capfire: CaptureLogfire
     ) -> None:
         scripted = ScriptedServer()
-        async with started(scripted) as completions:
+        async with started(scripted) as listener:
             pass
 
-        with pytest.raises(CompletionsStoppedError):
-            _ = await completions.open()
+        with pytest.raises(StoppedError):
+            _ = await listener.open()
         assert logs(capfire, LISTENER_LOG) == []
 
 
@@ -179,8 +179,8 @@ class TestOpen:
     @pytest.mark.asyncio
     async def test_delivers_each_task_in_order(self) -> None:
         scripted = ScriptedServer()
-        async with started(scripted) as completions, AsyncExitStack() as streams:
-            stream = await follow(streams, completions)
+        async with started(scripted) as listener, AsyncExitStack() as streams:
+            stream = await follow(streams, listener)
             first = await scripted.complete("a")
             second = await scripted.complete("b")
 
@@ -194,9 +194,9 @@ class TestOpen:
     ) -> None:
         scripted = ScriptedServer()
         gate = scripted.hold_fetch()
-        async with started(scripted) as completions, AsyncExitStack() as streams:
+        async with started(scripted) as listener, AsyncExitStack() as streams:
             _ = await scripted.complete("before")
-            stream = await follow(streams, completions)
+            stream = await follow(streams, listener)
             during = await scripted.complete("during")
             gate.set()
 
@@ -212,9 +212,9 @@ class TestOpen:
     ) -> None:
         scripted = ScriptedServer()
         gate = scripted.hold_fetch()
-        async with started(scripted) as completions, AsyncExitStack() as streams:
-            leaving = await follow(streams, completions)
-            staying = await follow(streams, completions)
+        async with started(scripted) as listener, AsyncExitStack() as streams:
+            leaving = await follow(streams, listener)
+            staying = await follow(streams, listener)
             expected = await scripted.complete("a")
             waiting = asyncio.create_task(anext(leaving))
             await settle()
@@ -232,8 +232,8 @@ class TestOpen:
         self,
     ) -> None:
         scripted = ScriptedServer()
-        async with started(scripted) as completions:
-            stream = await completions.open()
+        async with started(scripted) as listener:
+            stream = await listener.open()
             waiting = asyncio.create_task(next_task(stream))
             await settle()
 
@@ -245,8 +245,8 @@ class TestOpen:
     ) -> None:
         scripted = ScriptedServer()
         _ = scripted.hold_fetch()
-        async with started(scripted) as completions:
-            stream = await completions.open()
+        async with started(scripted) as listener:
+            stream = await listener.open()
             _ = await scripted.complete("a")
             waiting = asyncio.create_task(next_task(stream))
             await settle()
@@ -258,8 +258,8 @@ class TestOpen:
         self, capfire: CaptureLogfire
     ) -> None:
         scripted = ScriptedServer()
-        async with started(scripted) as completions, AsyncExitStack() as streams:
-            stream = await follow(streams, completions)
+        async with started(scripted) as listener, AsyncExitStack() as streams:
+            stream = await follow(streams, listener)
             await scripted.publish_malformed()
             await wait_for_logs(capfire, LISTENER_LOG, 1)
 
@@ -270,10 +270,10 @@ class TestOpen:
         self, mocker: MockerFixture
     ) -> None:
         scripted = ScriptedServer()
-        async with started(scripted) as completions, AsyncExitStack() as streams:
+        async with started(scripted) as listener, AsyncExitStack() as streams:
             await settle()
             _ = mocker.patch(SUBSCRIPTION_ITERATION, ends_at_once)
-            stream = await follow(streams, completions)
+            stream = await follow(streams, listener)
 
             received = await next_task(stream)
 
@@ -284,42 +284,42 @@ class TestOpen:
         self, capfire: CaptureLogfire
     ) -> None:
         scripted = ScriptedServer()
-        async with started(scripted) as completions:
+        async with started(scripted) as listener:
             gate = scripted.hold_subscribe()
-            opening = asyncio.create_task(completions.open())
+            opening = asyncio.create_task(listener.open())
             await settle()
             await scripted.publish_malformed()
             await wait_for_logs(capfire, LISTENER_LOG, 1)
             gate.set()
 
-            with pytest.raises(CompletionsStoppedError):
+            with pytest.raises(StoppedError):
                 _ = await opening
 
     @pytest.mark.asyncio
     async def test_raises_before_the_listener_runs(self) -> None:
-        with pytest.raises(CompletionsStoppedError):
-            _ = await Completions().open()
+        with pytest.raises(StoppedError):
+            _ = await Listener().open()
 
 
 class TestClose:
     @pytest.mark.asyncio
     async def test_ends_every_open_stream(self) -> None:
         scripted = ScriptedServer()
-        async with started(scripted) as completions, AsyncExitStack() as streams:
-            opened = [await follow(streams, completions) for _ in range(2)]
+        async with started(scripted) as listener, AsyncExitStack() as streams:
+            opened = [await follow(streams, listener) for _ in range(2)]
             waiting = [asyncio.create_task(next_task(stream)) for stream in opened]
             await settle()
 
-            completions.close()
+            listener.close()
 
             assert [await task for task in waiting] == [None, None]
 
     @pytest.mark.asyncio
     async def test_a_stream_opened_after_closing_ends_at_once(self) -> None:
         scripted = ScriptedServer()
-        async with started(scripted) as completions, AsyncExitStack() as streams:
-            completions.close()
-            stream = await follow(streams, completions)
+        async with started(scripted) as listener, AsyncExitStack() as streams:
+            listener.close()
+            stream = await follow(streams, listener)
             _ = await scripted.complete("a")
 
             received = await next_task(stream)

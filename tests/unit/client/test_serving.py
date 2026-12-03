@@ -15,7 +15,7 @@ from logfire.testing import CaptureLogfire
 from pydantic import TypeAdapter
 
 from mcp_harness.client.api import CompletionWiring, create_app
-from mcp_harness.client.broadcast import Completions
+from mcp_harness.client.broadcast import Listener
 from mcp_harness.client.serving import Server
 from mcp_harness.mcp_server import create_server
 from tests.conftest import EVENT_TIMEOUT, connect, tolerate_unclosed_push_stream
@@ -64,18 +64,18 @@ class TestShutdown:
         self, capfire: CaptureLogfire, caplog: pytest.LogCaptureFixture
     ) -> None:
         mcp_server = create_server()
-        completions = Completions()
+        listener = Listener()
         app = create_app(
             lambda: connect(mcp_server),
             mcp_server,
             "test",
             attempts=1,
-            wiring=CompletionWiring(completions),
+            wiring=CompletionWiring(listener),
         )
         config = uvicorn.Config(
             app, log_config=None, timeout_graceful_shutdown=GRACEFUL_TIMEOUT
         )
-        server = Server(config, completions)
+        server = Server(config, listener)
         with tolerate_unclosed_push_stream(), instrumented(app):
             async with (
                 running(server) as (url, serving),
@@ -109,7 +109,7 @@ class TestRun:
         config = uvicorn.Config(app, port=0, log_config=None)
         previous = signal.signal(signal.SIGTERM, would_kill)
         try:
-            Server(config, Completions()).run()
+            Server(config, Listener()).run()
             assert signal.getsignal(signal.SIGTERM) is would_kill
         except KeyboardInterrupt:
             pytest.fail("the interrupt escaped Server.run")

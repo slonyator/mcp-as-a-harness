@@ -3,7 +3,7 @@ from contextlib import aclosing
 
 import pytest
 
-from mcp_harness.client.broadcast import Completions
+from mcp_harness.client.broadcast import Listener
 from mcp_harness.client.dependencies import (
     AppRequest,
     AppState,
@@ -26,7 +26,7 @@ def app_state() -> AppState:
         "server": TaskServer(
             Connection(lambda: connect(create_server()), attempts=1)
         ),
-        "completions": Completions(),
+        "listener": Listener(),
     }
 
 
@@ -53,15 +53,15 @@ class TestGetCompletions:
     def test_returns_the_completions_the_lifespan_runs(self) -> None:
         state = app_state()
 
-        assert get_completions(request_of(state)) is state["completions"]
+        assert get_completions(request_of(state)) is state["listener"]
 
 
 class TestOpenStream:
     @pytest.mark.asyncio
     async def test_returns_the_completions_followed_from_now(self) -> None:
         scripted = ScriptedServer()
-        async with started(scripted) as completions:
-            stream = await open_stream(completions)
+        async with started(scripted) as listener:
+            stream = await open_stream(listener)
             completed = await scripted.complete("t")
 
             async with asyncio.timeout(EVENT_TIMEOUT), aclosing(stream):

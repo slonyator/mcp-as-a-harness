@@ -60,7 +60,7 @@ def record_app(monkeypatch: pytest.MonkeyPatch, calls: list[Call]) -> None:
     def run(server: Server) -> None:
         config = SERVER_CONFIG.validate_python(server.config, from_attributes=True)
         assert config.app is app
-        assert [server.completions] == [wiring.completions for wiring in app_wirings]
+        assert [server.listener] == [wiring.listener for wiring in app_wirings]
         timeout = config.timeout_graceful_shutdown
         calls.append(("run", config.host, config.port, timeout))
 

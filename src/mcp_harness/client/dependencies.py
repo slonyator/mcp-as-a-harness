@@ -5,7 +5,7 @@ from typing import Annotated, TypedDict
 
 from fastapi import Depends, Request
 
-from mcp_harness.client.broadcast import Completions
+from mcp_harness.client.broadcast import Listener
 from mcp_harness.client.gateway import TaskServer
 from mcp_harness.client.tasks import Agent
 from mcp_harness.contract import Task
@@ -16,7 +16,7 @@ class AppState(TypedDict):
 
     agent: Agent
     server: TaskServer
-    completions: Completions
+    listener: Listener
 
 
 class AppRequest(Request[AppState]):
@@ -37,16 +37,16 @@ def get_source(request: AppRequest) -> TaskServer:
     return request.state["server"]
 
 
-def get_completions(request: AppRequest) -> Completions:
+def get_completions(request: AppRequest) -> Listener:
     """Return the completions the lifespan runs."""
-    return request.state["completions"]
+    return request.state["listener"]
 
 
 async def open_stream(
-    completions: Annotated[Completions, Depends(get_completions)],
+    listener: Annotated[Listener, Depends(get_completions)],
 ) -> AsyncGenerator[Task]:
     """Start following completions before the response to the caller starts."""
-    return await completions.open()
+    return await listener.open()
 
 
 type AgentDep = Annotated[Agent, Depends(get_agent)]

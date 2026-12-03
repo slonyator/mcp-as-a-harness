@@ -11,7 +11,7 @@ from fastmcp.client.transports import ClientTransport
 from pydantic_ai.mcp import MCPToolsetClient
 from pydantic_ai.models import Model
 
-from mcp_harness.client.broadcast import Completions, CompletionsStoppedError
+from mcp_harness.client.broadcast import Listener, StoppedError
 from mcp_harness.client.dependencies import AppState
 from mcp_harness.client.events import Connection, UnavailableError
 from mcp_harness.client.gateway import TaskServer
@@ -24,7 +24,7 @@ from mcp_harness.client.tasks import Agent
 class CompletionWiring:
     """The completions the app runs."""
 
-    completions: Completions = field(default_factory=Completions)
+    listener: Listener = field(default_factory=Listener)
 
 
 def _completions_stopped(_request: Request, _error: Exception) -> JSONResponse:
@@ -49,7 +49,7 @@ def create_app[TransportT: ClientTransport](
 
     The client is replaced when the MCP server goes away and a request needs it.
     The lifespan also runs the listener that records task completions.
-    `wiring` is the composition root's choice of `Completions`; closing them
+    `wiring` is the composition root's choice of `Listener`; closing them
     ends the app's open event streams.
 
     The listener subscribes before startup ends, so no later completion is
@@ -67,16 +67,16 @@ def create_app[TransportT: ClientTransport](
                 agent,
             ):
                 task_server = TaskServer(events)
-                async with app_wiring.completions.running(task_server):
+                async with app_wiring.listener.running(task_server):
                     yield {
                         "agent": agent,
                         "server": task_server,
-                        "completions": app_wiring.completions,
+                        "listener": app_wiring.listener,
                     }
 
     app = FastAPI(title="MCP Harness client agent", lifespan=lifespan)
     app.add_exception_handler(UnavailableError, _mcp_unavailable)
-    app.add_exception_handler(CompletionsStoppedError, _completions_stopped)
+    app.add_exception_handler(StoppedError, _completions_stopped)
     app.include_router(tasks_router)
     app.include_router(events_router)
     return app

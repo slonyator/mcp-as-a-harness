@@ -45,7 +45,7 @@ def main() -> None:
         app, host=host, port=port, timeout_graceful_shutdown=SHUTDOWN_TIMEOUT_SECONDS
     )
     try:
-        Server(config, wiring.completions).run()
+        Server(config, wiring.listener).run()
     finally:
         _ = logfire.force_flush()
 
