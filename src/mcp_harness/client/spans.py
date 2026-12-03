@@ -12,9 +12,9 @@ status. Every other status, such as another error code or an exception, is set
 as before. Only the spans of `events/stream` requests are looked at.
 """
 
-from collections.abc import Callable, Generator
-from contextlib import contextmanager
-from typing import Final, cast, final, override
+from collections.abc import Callable
+from types import TracebackType
+from typing import Final, Self, cast, final, override
 
 import logfire
 from opentelemetry.context import Context
@@ -31,11 +31,31 @@ _WARNING: Final = 13
 
 
 @final
-class _StreamLoss(SpanProcessor):
-    """Decide the outcome of every event stream span started while enabled."""
+class StreamLoss(SpanProcessor):
+    """Decide the outcome of every event stream span started in its scope.
+
+    Entering the scope adds this processor to the tracer provider. A provider
+    cannot drop a processor, so leaving the scope makes it stop doing anything.
+    """
 
     def __init__(self) -> None:
+        """Start enabled, outside any scope."""
         self.enabled = True
+
+    def __enter__(self) -> Self:
+        """Add this processor to the tracer provider."""
+        provider = logfire.DEFAULT_LOGFIRE_INSTANCE.config.get_tracer_provider()
+        provider.add_span_processor(self)
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
+        """Stop deciding outcomes."""
+        self.enabled = False
 
     @override
     def on_start(self, span: Span, parent_context: Context | None = None) -> None:
@@ -55,19 +75,3 @@ class _StreamLoss(SpanProcessor):
                 set_status(status, description)
 
         cast("dict[str, SetStatus]", vars(span))["set_status"] = decide
-
-
-@contextmanager
-def expected_stream_loss() -> Generator[None]:
-    """Record event stream spans started in this scope by their outcome.
-
-    A provider cannot drop a processor, so leaving the scope makes this one
-    stop doing anything.
-    """
-    processor = _StreamLoss()
-    provider = logfire.DEFAULT_LOGFIRE_INSTANCE.config.get_tracer_provider()
-    provider.add_span_processor(processor)
-    try:
-        yield
-    finally:
-        processor.enabled = False

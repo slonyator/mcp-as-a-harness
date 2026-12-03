@@ -19,8 +19,8 @@ from mcp_harness.client.connection import (
 )
 from mcp_harness.client.dependencies import AppState
 from mcp_harness.client.gateway import McpCompletionSource
-from mcp_harness.client.outage import expected_stream_loss
 from mcp_harness.client.routes import events_router, tasks_router
+from mcp_harness.client.spans import StreamLoss
 
 
 @dataclass(frozen=True, slots=True)
@@ -64,7 +64,7 @@ def create_app[TransportT: ClientTransport](
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncGenerator[AppState]:
         agent = create_agent(server, model)
-        with expected_stream_loss():
+        with StreamLoss():
             async with (
                 open_events_connection(connect, attempts=attempts) as events,
                 agent,
