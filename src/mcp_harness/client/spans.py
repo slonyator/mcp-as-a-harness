@@ -13,6 +13,7 @@ as before. Only the spans of `events/stream` requests are looked at.
 """
 
 from collections.abc import Callable
+from functools import partial
 from types import TracebackType
 from typing import Final, Self, cast, final, override
 
@@ -67,11 +68,18 @@ class StreamLoss(SpanProcessor):
         if not (self.enabled and span.name.startswith(_STREAM_SPAN_PREFIX)):
             return
         set_status = cast("SetStatus", span.set_status)
-
-        def decide(status: Status | StatusCode, description: str | None = None) -> None:
-            if (span.attributes or {}).get(_RESPONSE_CODE) == _CONNECTION_CLOSED:
-                span.set_attribute(_LEVEL_NUM, _WARNING)
-            else:
-                set_status(status, description)
-
+        decide = partial(self._decide, span, set_status)
         cast("dict[str, SetStatus]", vars(span))["set_status"] = decide
+
+    @staticmethod
+    def _decide(
+        span: Span,
+        set_status: SetStatus,
+        status: Status | StatusCode,
+        description: str | None = None,
+    ) -> None:
+        """Mark a closed connection as a warning; set any other status as before."""
+        if (span.attributes or {}).get(_RESPONSE_CODE) == _CONNECTION_CLOSED:
+            span.set_attribute(_LEVEL_NUM, _WARNING)
+        else:
+            set_status(status, description)
