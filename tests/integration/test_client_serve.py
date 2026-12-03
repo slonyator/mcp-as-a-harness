@@ -24,6 +24,7 @@ from tests.e2e.stack import free_port
 from tests.support.client import (
     assert_request_span_holds_its_subscription,
     create_and_complete,
+    instrumentation_undone,
 )
 
 SOURCE: Final = Path(mcp_harness.__file__).parent.parent
@@ -108,7 +109,9 @@ def serve_during(scenario: Scenario) -> None:
 
 
 def test_shutdown_ends_open_streams_and_exports_their_request_spans(
-    capfire: CaptureLogfire, caplog: pytest.LogCaptureFixture
+    capfire: CaptureLogfire,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     async def scenario(mcp_url: str, url: str, stop: Stop) -> None:
         async with (
@@ -124,7 +127,7 @@ def test_shutdown_ends_open_streams_and_exports_their_request_spans(
                 stop(signal.SIGINT)
                 assert [line async for line in lines] == [""]
 
-    with tolerate_unclosed_push_stream():
+    with tolerate_unclosed_push_stream(), instrumentation_undone(monkeypatch):
         serve_during(scenario)
     assert_request_span_holds_its_subscription(capfire)
     assert [r.message for r in caplog.records if r.levelno >= logging.ERROR] == []

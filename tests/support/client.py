@@ -2,10 +2,11 @@
 
 import asyncio
 from collections.abc import Awaitable, Callable, Generator, Mapping
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, ExitStack, contextmanager
 from typing import Final, final
 
 import logfire
+import pytest
 from fastapi import FastAPI
 from fastmcp import Client
 from fastmcp.client.transports import ClientTransport
@@ -91,6 +92,23 @@ def request_spans(capfire: CaptureLogfire) -> list[ReadableSpan]:
         and (span.attributes is not None)
         and (span.attributes.get("logfire.span_type") == "span")
     ]
+
+
+@contextmanager
+def instrumentation_undone(monkeypatch: pytest.MonkeyPatch) -> Generator[None]:
+    """Undo, on exit, every `logfire.instrument_fastapi` call made inside."""
+    instrument: Callable[[FastAPI], AbstractContextManager[None]] = (
+        logfire.instrument_fastapi
+    )
+    with ExitStack() as undo:
+
+        def instrument_and_undo(app: FastAPI) -> AbstractContextManager[None]:
+            instrumentation = instrument(app)
+            _ = undo.enter_context(instrumentation)
+            return instrumentation
+
+        monkeypatch.setattr("logfire.instrument_fastapi", instrument_and_undo)
+        yield
 
 
 def assert_request_span_holds_its_subscription(capfire: CaptureLogfire) -> None:

@@ -26,7 +26,12 @@ from tests.conftest import (
 from tests.e2e.stack import free_port
 from tests.spans import logs
 from tests.support.asgi import serving
-from tests.support.client import ERROR, CreateTaskModel, wait_for_logs
+from tests.support.client import (
+    ERROR,
+    CreateTaskModel,
+    instrumentation_undone,
+    wait_for_logs,
+)
 from tests.support.completions import ScriptedServer
 
 
@@ -212,7 +217,7 @@ class TestBuild:
 class TestServe:
     @pytest.mark.parametrize("signum", [signal.SIGTERM, signal.SIGINT])
     def test_serve_returns_after_a_signal_stops_the_server(
-        self, signum: signal.Signals
+        self, signum: signal.Signals, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         killed: list[int] = []
 
@@ -226,6 +231,7 @@ class TestServe:
         try:
             with (
                 tolerate_unclosed_push_stream(),
+                instrumentation_undone(monkeypatch),
                 ThreadPoolExecutor(max_workers=1) as pool,
             ):
                 signalling = pool.submit(signal_once_listening, port, signum)
