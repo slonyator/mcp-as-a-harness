@@ -10,6 +10,7 @@ import pytest
 from fastapi import FastAPI
 from fastmcp import Client
 from fastmcp.client.transports import ClientTransport
+from logfire import Logfire
 from logfire.testing import CaptureLogfire
 from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.util.types import AttributeValue
@@ -96,7 +97,12 @@ def request_spans(capfire: CaptureLogfire) -> list[ReadableSpan]:
 
 @contextmanager
 def instrumentation_undone(monkeypatch: pytest.MonkeyPatch) -> Generator[None]:
-    """Undo, on exit, every `logfire.instrument_fastapi` call made inside."""
+    """Undo, on exit, every `logfire.instrument_fastapi` call made inside.
+
+    Instrumenting also suppresses the `fastapi` scope for the rest of the
+    process, which would silence the spans FastAPI makes itself in every later
+    test, so no scope is suppressed inside.
+    """
     instrument: Callable[[FastAPI], AbstractContextManager[None]] = (
         logfire.instrument_fastapi
     )
@@ -107,7 +113,11 @@ def instrumentation_undone(monkeypatch: pytest.MonkeyPatch) -> Generator[None]:
             _ = undo.enter_context(instrumentation)
             return instrumentation
 
+        def keep_scopes(self: Logfire, *scopes: str) -> None:
+            del self, scopes
+
         monkeypatch.setattr("logfire.instrument_fastapi", instrument_and_undo)
+        monkeypatch.setattr(Logfire, "suppress_scopes", keep_scopes)
         yield
 
 
