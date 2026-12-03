@@ -16,7 +16,7 @@ path = "mcp_harness.mcp_server"
 depends_on = ["mcp_harness.contract", "mcp_harness.telemetry"]
 
 [[modules]]
-path = "mcp_harness.client_agent"
+path = "mcp_harness.client"
 depends_on = ["mcp_harness.contract", "mcp_harness.telemetry"]
 
 [[modules]]

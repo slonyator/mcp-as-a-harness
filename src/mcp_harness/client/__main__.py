@@ -1,4 +1,4 @@
-"""Serve the client agent over HTTP: `python -m mcp_harness.client_agent`."""
+"""Serve the client agent over HTTP: `python -m mcp_harness.client`."""
 
 import functools
 import os
@@ -8,8 +8,8 @@ import logfire
 import uvicorn
 
 from mcp_harness import telemetry
-from mcp_harness.client_agent import api, connection
-from mcp_harness.client_agent.serving import Server
+from mcp_harness.client import api, connection
+from mcp_harness.client.serving import Server
 
 DEFAULT_MCP_URL: Final = "http://127.0.0.1:8000/mcp"
 DEFAULT_CONNECT_ATTEMPTS: Final = 20

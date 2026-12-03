@@ -7,15 +7,15 @@ from fastmcp import FastMCP
 from logfire.testing import CaptureLogfire
 from pydantic import BaseModel, Field, JsonValue, TypeAdapter
 
-from mcp_harness.client_agent.api import create_app
-from mcp_harness.client_agent.connection import ConnectionFailedError
+from mcp_harness.client.api import create_app
+from mcp_harness.client.connection import ConnectionFailedError
 from mcp_harness.contract import Task
 from mcp_harness.mcp_server import create_server
 from tests.conftest import InMemoryClient, connect, tolerate_unclosed_push_stream
 from tests.e2e.stack import free_port
 from tests.spans import logs
 from tests.support.asgi import serving
-from tests.support.client_agent import ERROR, CreateTaskModel, wait_for_logs
+from tests.support.client import ERROR, CreateTaskModel, wait_for_logs
 from tests.support.completions import ScriptedServer
 
 

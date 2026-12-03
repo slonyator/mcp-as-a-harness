@@ -7,7 +7,7 @@ and its rules. Read it before you edit the package.
 |---|---|---|
 | `contract.py` | The shared MCP contract: task schemas, event payloads, tool and skill names, and the helpers both sides use to build and validate them | this file |
 | `telemetry.py` | Logfire configuration shared by every service entry point | this file |
-| `client_agent/` | HTTP service: turns posted text into tasks, serves them back and streams completions | `src/mcp_harness/client_agent/AGENTS.md` |
+| `client/` | HTTP service: turns posted text into tasks, serves them back and streams completions | `src/mcp_harness/client/AGENTS.md` |
 | `mcp_server/` | The MCP server: task tools, events, the skill and the autonomous timer | `src/mcp_harness/mcp_server/AGENTS.md` |
 | `server_agent/` | The event agent: processes each created task with the skill | `src/mcp_harness/server_agent/AGENTS.md` |
 
@@ -16,7 +16,7 @@ and its rules. Read it before you edit the package.
 `tach.toml` is the source of truth, and `make check` runs it.
 
 - **`contract` and `telemetry` import nothing from this package.**
-- **A service imports only `contract` and `telemetry`.** `client_agent`,
+- **A service imports only `contract` and `telemetry`.** `client`,
   `mcp_server` and `server_agent` never import each other; they meet over MCP.
 - **Each service installs only its own dependencies.** Its extra in
   `pyproject.toml` and its Dockerfile under `docker/` list what it needs, so a

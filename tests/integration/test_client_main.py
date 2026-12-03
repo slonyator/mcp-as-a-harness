@@ -6,9 +6,9 @@ import pytest
 from fastapi import FastAPI
 from pydantic import BaseModel, InstanceOf, TypeAdapter
 
-from mcp_harness.client_agent import __main__ as entry
-from mcp_harness.client_agent.api import CompletionWiring
-from mcp_harness.client_agent.serving import Server
+from mcp_harness.client import __main__ as entry
+from mcp_harness.client.api import CompletionWiring
+from mcp_harness.client.serving import Server
 
 type Call = tuple[str | int | None, ...]
 MODEL = "openai:gpt-test"
@@ -67,9 +67,9 @@ def record_app(monkeypatch: pytest.MonkeyPatch, calls: list[Call]) -> None:
         calls.append(("flush",))
         return True
 
-    monkeypatch.setattr("mcp_harness.client_agent.api.create_app", create_app)
+    monkeypatch.setattr("mcp_harness.client.api.create_app", create_app)
     monkeypatch.setattr("logfire.instrument_fastapi", instrument_fastapi)
-    monkeypatch.setattr("mcp_harness.client_agent.serving.Server.run", run)
+    monkeypatch.setattr("mcp_harness.client.serving.Server.run", run)
     monkeypatch.setattr("logfire.force_flush", force_flush)
 
 
@@ -88,7 +88,7 @@ def record(monkeypatch: pytest.MonkeyPatch) -> list[Call]:
 
     monkeypatch.setattr("mcp_harness.telemetry.configure", configure)
     monkeypatch.setattr("logfire.instrument_pydantic_ai", instrument_pydantic_ai)
-    monkeypatch.setattr("mcp_harness.client_agent.connection.open_client", open_client)
+    monkeypatch.setattr("mcp_harness.client.connection.open_client", open_client)
     for name in VARIABLES:
         monkeypatch.delenv(name, raising=False)
     return calls
@@ -159,7 +159,7 @@ def test_main_flushes_when_the_server_fails_to_start(
     def fail_to_start(_server: Server) -> None:
         raise SystemExit(3)
 
-    monkeypatch.setattr("mcp_harness.client_agent.serving.Server.run", fail_to_start)
+    monkeypatch.setattr("mcp_harness.client.serving.Server.run", fail_to_start)
     with pytest.raises(SystemExit):
         entry.main()
     assert calls[-1] == ("flush",)

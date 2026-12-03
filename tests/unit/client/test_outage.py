@@ -4,12 +4,12 @@ from opentelemetry import trace
 from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.trace import StatusCode
 
-from mcp_harness.client_agent.connection import PROTOCOL_ERROR
-from mcp_harness.client_agent.outage import expected_stream_loss
+from mcp_harness.client.connection import PROTOCOL_ERROR
+from mcp_harness.client.outage import expected_stream_loss
 from mcp_harness.contract import TASK_COMPLETED, subscribe
 from mcp_harness.mcp_server import create_server
 from tests.conftest import collect, connect, listen, tolerate_unclosed_push_stream
-from tests.support.client_agent import ERROR, WARN, create_and_complete
+from tests.support.client import ERROR, WARN, create_and_complete
 
 STREAM = "MCP send events/stream task.completed"
 CONNECTION_CLOSED = "-32000"

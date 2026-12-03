@@ -9,8 +9,8 @@ from pydantic import TypeAdapter, ValidationError
 from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
-from mcp_harness.client_agent.api import create_app
-from mcp_harness.client_agent.gateway import TaskReadError
+from mcp_harness.client.api import create_app
+from mcp_harness.client.gateway import TaskReadError
 from mcp_harness.contract import (
     COMPLETE_TASK,
     CREATE_TASK,
@@ -28,7 +28,7 @@ from mcp_harness.mcp_server import create_server
 from tests.conftest import connect, tolerate_unclosed_push_stream
 from tests.spans import exception_types, server_span
 from tests.support.asgi import serving
-from tests.support.client_agent import (
+from tests.support.client import (
     REPLY,
     CreateTaskModel,
     assert_request_span_holds_its_subscription,
@@ -172,7 +172,7 @@ class TestReadTask:
             in str(event.attributes.get("exception.stacktrace"))
             for event in span.events
         )
-        assert "mcp_harness.client_agent.gateway.TaskReadError" in exception_types(span)
+        assert "mcp_harness.client.gateway.TaskReadError" in exception_types(span)
 
 
 class TestStreamCompletions:

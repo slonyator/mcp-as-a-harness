@@ -10,7 +10,7 @@ from fastmcp.client.transports import ClientTransport
 from fastmcp.exceptions import ToolError
 from fastmcp_events import EventOccurrence, EventSubscription, models
 
-from mcp_harness.client_agent.connection import (
+from mcp_harness.client.connection import (
     PROTOCOL_ERROR,
     EventsConnection,
 )

@@ -1,4 +1,4 @@
-# client_agent
+# client
 
 The user-facing HTTP service. It turns posted text into tasks through an agent
 limited to creating tasks, serves stored tasks, and streams every completed task

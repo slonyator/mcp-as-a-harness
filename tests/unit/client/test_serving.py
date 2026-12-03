@@ -14,12 +14,12 @@ from fastapi import FastAPI
 from logfire.testing import CaptureLogfire
 from pydantic import TypeAdapter
 
-from mcp_harness.client_agent.api import CompletionWiring, create_app
-from mcp_harness.client_agent.broadcast import Completions
-from mcp_harness.client_agent.serving import Server
+from mcp_harness.client.api import CompletionWiring, create_app
+from mcp_harness.client.broadcast import Completions
+from mcp_harness.client.serving import Server
 from mcp_harness.mcp_server import create_server
 from tests.conftest import EVENT_TIMEOUT, connect, tolerate_unclosed_push_stream
-from tests.support.client_agent import (
+from tests.support.client import (
     assert_request_span_holds_its_subscription,
     create_and_complete,
     instrumented,

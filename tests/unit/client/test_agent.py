@@ -5,13 +5,13 @@ import pytest
 from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
-from mcp_harness.client_agent.agent import (
+from mcp_harness.client.agent import (
     AgentUnavailableError,
     NoTaskCreatedError,
     create_agent,
     handle_input,
 )
-from mcp_harness.client_agent.connection import PROTOCOL_ERROR, open_client
+from mcp_harness.client.connection import PROTOCOL_ERROR, open_client
 from mcp_harness.contract import (
     CREATE_TASK,
     GET_TASK,
@@ -21,7 +21,7 @@ from mcp_harness.contract import (
 from mcp_harness.mcp_server import create_server
 from tests.conftest import EVENT_TIMEOUT, connect
 from tests.e2e.stack import free_port
-from tests.support.client_agent import REPLY, CreateTaskModel
+from tests.support.client import REPLY, CreateTaskModel
 from tests.support.http_server import RestartableMcpServer
 
 

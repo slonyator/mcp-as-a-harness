@@ -11,8 +11,8 @@ Docker stack belong in `tests/e2e/`.
 ## File layout is an exact mirror of `src/mcp_harness/`
 
 Every source module has exactly one test file, name matched exactly
-(`src/mcp_harness/client_agent/routes.py` →
-`tests/unit/client_agent/test_routes.py`,
+(`src/mcp_harness/client/routes.py` →
+`tests/unit/client/test_routes.py`,
 `src/mcp_harness/contract.py` → `tests/unit/test_contract.py`); the test
 lives where the tested code lives, never in a file named after a feature,
 a test kind or an event, and never split into a package of themed

@@ -11,16 +11,16 @@ from fastmcp.client.transports import ClientTransport
 from pydantic_ai.mcp import MCPToolsetClient
 from pydantic_ai.models import Model
 
-from mcp_harness.client_agent.agent import AgentUnavailableError, create_agent
-from mcp_harness.client_agent.broadcast import Completions, CompletionsStoppedError
-from mcp_harness.client_agent.connection import (
+from mcp_harness.client.agent import AgentUnavailableError, create_agent
+from mcp_harness.client.broadcast import Completions, CompletionsStoppedError
+from mcp_harness.client.connection import (
     McpUnavailableError,
     open_events_connection,
 )
-from mcp_harness.client_agent.dependencies import AppState
-from mcp_harness.client_agent.gateway import McpCompletionSource
-from mcp_harness.client_agent.outage import expected_stream_loss
-from mcp_harness.client_agent.routes import events_router, tasks_router
+from mcp_harness.client.dependencies import AppState
+from mcp_harness.client.gateway import McpCompletionSource
+from mcp_harness.client.outage import expected_stream_loss
+from mcp_harness.client.routes import events_router, tasks_router
 
 
 @dataclass(frozen=True, slots=True)

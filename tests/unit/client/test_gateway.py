@@ -11,11 +11,11 @@ from fastmcp_events import EventsExtension, models
 from mcp_types import CallToolRequestParams
 from pydantic import BaseModel, JsonValue
 
-from mcp_harness.client_agent.connection import (
+from mcp_harness.client.connection import (
     ServerLostError,
     open_events_connection,
 )
-from mcp_harness.client_agent.gateway import (
+from mcp_harness.client.gateway import (
     McpCompletionSource,
     Subscription,
     TaskNotFoundError,
@@ -34,7 +34,7 @@ from tests.conftest import (
     connect,
     tolerate_unclosed_push_stream,
 )
-from tests.support.client_agent import create_and_complete
+from tests.support.client import create_and_complete
 
 
 class Malformed(BaseModel):

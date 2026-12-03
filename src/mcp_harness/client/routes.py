@@ -8,17 +8,17 @@ from fastapi.responses import JSONResponse
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 from pydantic import BaseModel, StringConstraints
 
-from mcp_harness.client_agent.agent import (
+from mcp_harness.client.agent import (
     NoTaskCreatedError,
     Submission,
     handle_input,
 )
-from mcp_harness.client_agent.dependencies import (
+from mcp_harness.client.dependencies import (
     AgentDep,
     SourceDep,
     StreamDep,
 )
-from mcp_harness.client_agent.gateway import TaskNotFoundError
+from mcp_harness.client.gateway import TaskNotFoundError
 from mcp_harness.contract import TASK_COMPLETED, Task
 
 tasks_router = APIRouter(prefix="/tasks", tags=["tasks"])

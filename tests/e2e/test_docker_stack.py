@@ -10,7 +10,7 @@ import time
 
 import pytest
 
-from mcp_harness.client_agent.connection import open_client
+from mcp_harness.client.connection import open_client
 from mcp_harness.contract import (
     GET_TASK,
     Task,

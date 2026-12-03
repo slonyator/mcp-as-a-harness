@@ -11,7 +11,7 @@ from fastmcp.exceptions import ToolError
 from fastmcp_events import EventOccurrence, EventSubscription, models
 from logfire.testing import CaptureLogfire
 
-from mcp_harness.client_agent.connection import (
+from mcp_harness.client.connection import (
     PROTOCOL_ERROR,
     ConnectionFailedError,
     EventsConnection,
@@ -35,7 +35,7 @@ from tests.conftest import (
     connect,
     tolerate_unclosed_push_stream,
 )
-from tests.support.client_agent import (
+from tests.support.client import (
     INFO,
     LOST,
     REOPENED,

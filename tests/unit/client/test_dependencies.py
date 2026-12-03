@@ -3,10 +3,10 @@ from contextlib import aclosing
 
 import pytest
 
-from mcp_harness.client_agent.agent import create_agent
-from mcp_harness.client_agent.broadcast import Completions
-from mcp_harness.client_agent.connection import EventsConnection, open_events_connection
-from mcp_harness.client_agent.dependencies import (
+from mcp_harness.client.agent import create_agent
+from mcp_harness.client.broadcast import Completions
+from mcp_harness.client.connection import EventsConnection, open_events_connection
+from mcp_harness.client.dependencies import (
     AppRequest,
     AppState,
     get_agent,
@@ -14,7 +14,7 @@ from mcp_harness.client_agent.dependencies import (
     get_source,
     open_stream,
 )
-from mcp_harness.client_agent.gateway import McpCompletionSource
+from mcp_harness.client.gateway import McpCompletionSource
 from mcp_harness.mcp_server import create_server
 from tests.conftest import EVENT_TIMEOUT, connect, tolerate_unclosed_push_stream
 from tests.support.completions import ScriptedServer

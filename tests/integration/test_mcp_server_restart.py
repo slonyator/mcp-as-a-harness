@@ -24,9 +24,9 @@ from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.trace import StatusCode
 from pydantic import TypeAdapter
 
-from mcp_harness.client_agent.agent import Submission
-from mcp_harness.client_agent.api import create_app
-from mcp_harness.client_agent.connection import open_client
+from mcp_harness.client.agent import Submission
+from mcp_harness.client.api import create_app
+from mcp_harness.client.connection import open_client
 from mcp_harness.contract import (
     CREATE_TASK,
     GET_TASK,
@@ -38,7 +38,7 @@ from mcp_harness.mcp_server import create_server
 from tests.conftest import EVENT_TIMEOUT, tolerate_unclosed_push_stream
 from tests.spans import logs
 from tests.support.asgi import Served, serving
-from tests.support.client_agent import (
+from tests.support.client import (
     ERROR,
     INFO,
     LOST,

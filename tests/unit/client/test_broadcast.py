@@ -9,16 +9,16 @@ from logfire.testing import CaptureLogfire
 from opentelemetry.util.types import AttributeValue
 from pytest_mock import MockerFixture
 
-from mcp_harness.client_agent.broadcast import (
+from mcp_harness.client.broadcast import (
     Completions,
     CompletionsStoppedError,
 )
-from mcp_harness.client_agent.connection import open_events_connection
-from mcp_harness.client_agent.gateway import McpCompletionSource
+from mcp_harness.client.connection import open_events_connection
+from mcp_harness.client.gateway import McpCompletionSource
 from mcp_harness.contract import Task
 from tests.conftest import EVENT_TIMEOUT, connect, tolerate_unclosed_push_stream
 from tests.spans import logs
-from tests.support.client_agent import (
+from tests.support.client import (
     ERROR,
     INFO,
     logged_task_ids,
