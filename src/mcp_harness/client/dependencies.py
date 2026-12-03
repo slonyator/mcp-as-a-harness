@@ -27,28 +27,32 @@ class StateRequest(Request[State]):
     """
 
 
-def get_agent(request: StateRequest) -> Agent:
-    """Return the agent that the lifespan entered."""
-    return request.state["agent"]
+class Provider:
+    """The dependencies that routes declare, each read from the request state."""
+
+    @staticmethod
+    def agent(request: StateRequest) -> Agent:
+        """Return the agent that the lifespan entered."""
+        return request.state["agent"]
+
+    @staticmethod
+    def task_server(request: StateRequest) -> TaskServer:
+        """Return the task server over the connected client."""
+        return request.state["server"]
+
+    @staticmethod
+    def listener(request: StateRequest) -> Listener:
+        """Return the listener the lifespan runs."""
+        return request.state["listener"]
+
+    @staticmethod
+    async def stream(
+        listener: Annotated[Listener, Depends(listener)],
+    ) -> AsyncGenerator[Task]:
+        """Start following completions before the response to the caller starts."""
+        return await listener.open()
 
 
-def get_task_server(request: StateRequest) -> TaskServer:
-    """Return the task server over the connected client."""
-    return request.state["server"]
-
-
-def get_listener(request: StateRequest) -> Listener:
-    """Return the listener the lifespan runs."""
-    return request.state["listener"]
-
-
-async def open_stream(
-    listener: Annotated[Listener, Depends(get_listener)],
-) -> AsyncGenerator[Task]:
-    """Start following completions before the response to the caller starts."""
-    return await listener.open()
-
-
-type AgentDep = Annotated[Agent, Depends(get_agent)]
-type TaskServerDep = Annotated[TaskServer, Depends(get_task_server)]
-type StreamDep = Annotated[AsyncGenerator[Task], Depends(open_stream)]
+type AgentDep = Annotated[Agent, Depends(Provider.agent)]
+type TaskServerDep = Annotated[TaskServer, Depends(Provider.task_server)]
+type StreamDep = Annotated[AsyncGenerator[Task], Depends(Provider.stream)]

@@ -5,12 +5,9 @@ import pytest
 
 from mcp_harness.client.broadcast import Listener
 from mcp_harness.client.dependencies import (
+    Provider,
     State,
     StateRequest,
-    get_agent,
-    get_listener,
-    get_task_server,
-    open_stream,
 )
 from mcp_harness.client.events import Connection
 from mcp_harness.client.gateway import TaskServer
@@ -33,33 +30,33 @@ def request_of(state: State) -> StateRequest:
     return StateRequest(scope)
 
 
-class TestGetAgent:
+class TestAgent:
     def test_returns_the_agent_the_lifespan_entered(self) -> None:
         state = app_state()
 
-        assert get_agent(request_of(state)) is state["agent"]
+        assert Provider.agent(request_of(state)) is state["agent"]
 
 
-class TestGetTaskServer:
+class TestTaskServer:
     def test_returns_the_server_the_lifespan_built(self) -> None:
         state = app_state()
 
-        assert get_task_server(request_of(state)) is state["server"]
+        assert Provider.task_server(request_of(state)) is state["server"]
 
 
-class TestGetListener:
+class TestListener:
     def test_returns_the_completions_the_lifespan_runs(self) -> None:
         state = app_state()
 
-        assert get_listener(request_of(state)) is state["listener"]
+        assert Provider.listener(request_of(state)) is state["listener"]
 
 
-class TestOpenStream:
+class TestStream:
     @pytest.mark.asyncio
     async def test_returns_the_completions_followed_from_now(self) -> None:
         scripted = ScriptedServer()
         async with started(scripted) as listener:
-            stream = await open_stream(listener)
+            stream = await Provider.stream(listener)
             completed = await scripted.complete("t")
 
             async with asyncio.timeout(EVENT_TIMEOUT), aclosing(stream):
