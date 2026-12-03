@@ -5,8 +5,8 @@ import pytest
 
 from mcp_harness.client.broadcast import Listener
 from mcp_harness.client.dependencies import (
-    StateRequest,
     State,
+    StateRequest,
     get_agent,
     get_listener,
     get_task_server,
