@@ -89,7 +89,7 @@ class Listener:
         subscription = await server.follow()
         self._server = server
         self._stopped = False
-        task = asyncio.create_task(self._listen(server, subscription))
+        task = asyncio.create_task(self._record_from(server, subscription))
         task.add_done_callback(self._listener_done)
         try:
             yield
@@ -97,10 +97,6 @@ class Listener:
             if task.cancel():
                 with suppress(asyncio.CancelledError):
                     await task
-
-    async def _listen(self, server: TaskServer, subscription: Subscription) -> None:
-        """Record every completion until the subscription ends."""
-        await self._record_from(server, subscription)
 
     async def _record_from(
         self, server: TaskServer, subscription: Subscription

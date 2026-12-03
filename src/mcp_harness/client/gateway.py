@@ -74,9 +74,6 @@ class TaskServer:
             self._open_on, connection
         )
         self._get: Callable[[str], Awaitable[Task]] = partial(self._get_on, connection)
-        self._subscribe: Callable[[], Awaitable[Subscription]] = partial(
-            self._subscribe_on, connection
-        )
         self._reopen: Callable[
             [str | None], Awaitable[AsyncGenerator[EventOccurrence]]
         ] = partial(self._reopen_on, connection)
@@ -95,7 +92,7 @@ class TaskServer:
 
         The subscription ends when the server is lost.
         """
-        return await self._subscribe()
+        return Subscription(await self._open())
 
     async def follow(self) -> Subscription:
         """Subscribe to task.completed from the server's current position.
@@ -134,12 +131,6 @@ class TaskServer:
         cls, connection: Connection[TransportT], task_id: str
     ) -> Task:
         return await connection.call(partial(cls._fetch, task_id))
-
-    @classmethod
-    async def _subscribe_on[TransportT: ClientTransport](
-        cls, connection: Connection[TransportT]
-    ) -> Subscription:
-        return Subscription(await connection.subscribe(cls._subscription))
 
     @classmethod
     async def _open_on[TransportT: ClientTransport](
