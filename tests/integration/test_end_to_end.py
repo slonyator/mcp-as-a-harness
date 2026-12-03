@@ -11,7 +11,7 @@ from fastmcp import FastMCP
 from logfire.testing import CaptureLogfire
 from pydantic import TypeAdapter
 
-from mcp_harness.client.api import create_app
+from mcp_harness.client.api import App
 from mcp_harness.contract import Task
 from mcp_harness.mcp_server import create_server
 from mcp_harness.mcp_server.timer import AUTONOMOUS_DESCRIPTION
@@ -90,7 +90,7 @@ async def event_agent(
 
 
 def client_app(server: FastMCP[None], scripted: CreateTaskModel) -> FastAPI:
-    return create_app(lambda: connect(server), server, scripted.model, attempts=1)
+    return App(lambda: connect(server), server, scripted.model, attempts=1).build()
 
 
 def completed(task_id: str, description: str) -> Task:

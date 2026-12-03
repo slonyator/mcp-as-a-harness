@@ -1,5 +1,11 @@
+import os
+import signal
+import socket
+import time
 from collections.abc import AsyncGenerator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from types import FrameType
 from typing import Annotated, Final
 
 import pytest
@@ -7,11 +13,16 @@ from fastmcp import FastMCP
 from logfire.testing import CaptureLogfire
 from pydantic import BaseModel, Field, JsonValue, TypeAdapter
 
-from mcp_harness.client.api import create_app
+from mcp_harness.client.api import App
 from mcp_harness.client.events import UnreachableError
 from mcp_harness.contract import Task
 from mcp_harness.mcp_server import create_server
-from tests.conftest import InMemoryClient, connect, tolerate_unclosed_push_stream
+from tests.conftest import (
+    EVENT_TIMEOUT,
+    InMemoryClient,
+    connect,
+    tolerate_unclosed_push_stream,
+)
 from tests.e2e.stack import free_port
 from tests.spans import logs
 from tests.support.asgi import serving
@@ -66,7 +77,21 @@ def summary(operation: Operation) -> Summary:
     return (operation.operation_id, operation.tags, content)
 
 
-class TestCreateApp:
+POLL_SECONDS: Final = 0.01
+
+
+def signal_once_listening(port: int, signum: signal.Signals) -> None:
+    """Send this process `signum` as soon as something accepts on `port`."""
+    deadline = time.monotonic() + EVENT_TIMEOUT
+    while time.monotonic() < deadline:
+        with socket.socket() as probe:
+            if probe.connect_ex(("127.0.0.1", port)) == 0:
+                break
+        time.sleep(POLL_SECONDS)
+    os.kill(os.getpid(), signum)
+
+
+class TestBuild:
     @pytest.mark.asyncio
     async def test_startup_connects_the_events_client_before_serving(self) -> None:
         events: list[str] = []
@@ -75,7 +100,7 @@ class TestCreateApp:
             events.append("events client connect")
             return connect(create_server())
 
-        app = create_app(events_connect, create_server(), "test", attempts=1)
+        app = App(events_connect, create_server(), "test", attempts=1).build()
         async with serving(app) as served:
             assert events == ["events client connect"]
             for text in ("first", "second"):
@@ -88,9 +113,9 @@ class TestCreateApp:
     ) -> None:
         scripted = ScriptedServer()
         stored = await scripted.complete("t")
-        app = create_app(
+        app = App(
             lambda: connect(scripted.mcp), scripted.mcp, "test", attempts=1
-        )
+        ).build()
         with tolerate_unclosed_push_stream():
             async with serving(app) as served:
                 async with served.events() as stream:
@@ -117,9 +142,9 @@ class TestCreateApp:
         server = create_server()
         scripted = CreateTaskModel()
         unreachable = f"http://127.0.0.1:{free_port()}/mcp"
-        app = create_app(
+        app = App(
             lambda: connect(server), unreachable, scripted.model, attempts=1
-        )
+        ).build()
         async with serving(app) as served:
             response = await served.post_task({"text": "text"})
         assert response.status_code == 503
@@ -135,7 +160,7 @@ class TestCreateApp:
             msg = "Client failed to connect: All connection attempts failed"
             raise RuntimeError(msg)
 
-        app = create_app(unreachable, recording_server(events), "test", attempts=2)
+        app = App(unreachable, recording_server(events), "test", attempts=2).build()
         with pytest.raises(UnreachableError, match="after 2 attempts"):
             async with serving(app):
                 pytest.fail("started unexpectedly")
@@ -145,7 +170,7 @@ class TestCreateApp:
     async def test_openapi_lists_the_task_and_event_operations(self) -> None:
         server = create_server()
         scripted = CreateTaskModel()
-        app = create_app(lambda: connect(server), server, scripted.model, attempts=1)
+        app = App(lambda: connect(server), server, scripted.model, attempts=1).build()
         async with serving(app) as served:
             response = await served.http.get("/openapi.json")
         assert response.status_code == 200
@@ -182,3 +207,33 @@ class TestCreateApp:
             "TaskStatus",
             "ValidationError",
         }
+
+
+class TestServe:
+    @pytest.mark.parametrize("signum", [signal.SIGTERM, signal.SIGINT])
+    def test_serve_returns_after_a_signal_stops_the_server(
+        self, signum: signal.Signals
+    ) -> None:
+        killed: list[int] = []
+
+        def would_kill(received: int, _frame: FrameType | None) -> None:
+            killed.append(received)
+
+        server = create_server()
+        app = App(lambda: connect(server), server, "test", attempts=1)
+        port = free_port()
+        previous = signal.signal(signal.SIGTERM, would_kill)
+        try:
+            with (
+                tolerate_unclosed_push_stream(),
+                ThreadPoolExecutor(max_workers=1) as pool,
+            ):
+                signalling = pool.submit(signal_once_listening, port, signum)
+                app.serve("127.0.0.1", port)
+                signalling.result(EVENT_TIMEOUT)
+            assert signal.getsignal(signal.SIGTERM) is would_kill
+        except KeyboardInterrupt:
+            pytest.fail("the interrupt escaped App.serve")
+        finally:
+            _ = signal.signal(signal.SIGTERM, previous)
+        assert killed == []

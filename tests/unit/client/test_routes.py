@@ -9,7 +9,7 @@ from pydantic import TypeAdapter, ValidationError
 from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
-from mcp_harness.client.api import create_app
+from mcp_harness.client.api import App
 from mcp_harness.client.gateway import UnreadableError
 from mcp_harness.contract import (
     COMPLETE_TASK,
@@ -50,7 +50,7 @@ class TestCreateTask:
     async def test_post_tasks_creates_a_pending_task_and_returns_its_id(self) -> None:
         server = create_server()
         scripted = CreateTaskModel()
-        app = create_app(lambda: connect(server), server, scripted.model, attempts=1)
+        app = App(lambda: connect(server), server, scripted.model, attempts=1).build()
         async with serving(app) as served, connect(server) as observer:
             response = await served.post_task({"text": "Summarize this text."})
             body = STRINGS.validate_json(response.content)
@@ -69,7 +69,7 @@ class TestCreateTask:
     ) -> None:
         server = create_server()
         scripted = CreateTaskModel()
-        app = create_app(lambda: connect(server), server, scripted.model, attempts=1)
+        app = App(lambda: connect(server), server, scripted.model, attempts=1).build()
         async with serving(app) as served:
             rejected = await served.post_task(payload)
             assert scripted.tool_names == []
@@ -82,7 +82,7 @@ class TestCreateTask:
     async def test_post_tasks_fails_when_the_model_creates_no_task(self) -> None:
         server = create_server()
         model = FunctionModel(only_talks)
-        app = create_app(lambda: connect(server), server, model, attempts=1)
+        app = App(lambda: connect(server), server, model, attempts=1).build()
         async with serving(app) as served:
             response = await served.post_task({"text": "Some text."})
         assert response.status_code == 502
@@ -96,7 +96,7 @@ class TestCreateTask:
     ) -> None:
         server = create_server()
         model = FunctionModel(only_talks)
-        app = create_app(lambda: connect(server), server, model, attempts=1)
+        app = App(lambda: connect(server), server, model, attempts=1).build()
         with logfire.instrument_fastapi(app):
             async with serving(app) as served:
                 response = await served.post_task({"text": "Some text."})
@@ -111,7 +111,7 @@ class TestReadTask:
     @pytest.mark.asyncio
     async def test_get_task_returns_the_task_from_the_mcp_server(self) -> None:
         server = create_server()
-        app = create_app(lambda: connect(server), server, "test", attempts=1)
+        app = App(lambda: connect(server), server, "test", attempts=1).build()
         async with serving(app) as served, connect(server) as other:
             arguments = create_task_arguments("Created elsewhere.")
             created = task_from_result(await other.call_tool(CREATE_TASK, arguments))
@@ -134,7 +134,7 @@ class TestReadTask:
         self, capfire: CaptureLogfire
     ) -> None:
         server = create_server()
-        app = create_app(lambda: connect(server), server, "test", attempts=1)
+        app = App(lambda: connect(server), server, "test", attempts=1).build()
         with logfire.instrument_fastapi(app):
             async with serving(app) as served:
                 response = await served.http.get("/tasks/nope")
@@ -159,7 +159,7 @@ class TestReadTask:
             return {"task_id": task_id}
 
         _ = server.add_tool(get_task)
-        app = create_app(lambda: connect(server), server, "test", attempts=1)
+        app = App(lambda: connect(server), server, "test", attempts=1).build()
         with logfire.instrument_fastapi(app):
             async with serving(app) as served:
                 with pytest.raises(UnreadableError) as raised:
@@ -181,7 +181,7 @@ class TestStreamCompletions:
         self,
     ) -> None:
         server = create_server()
-        app = create_app(lambda: connect(server), server, "test", attempts=1)
+        app = App(lambda: connect(server), server, "test", attempts=1).build()
         with tolerate_unclosed_push_stream():
             async with (
                 serving(app) as served,
@@ -207,7 +207,7 @@ class TestStreamCompletions:
             delivered.append((task.task_id, (await stream.next_event())["id"]))
 
         scripted = CreateTaskModel(before_tool_call=complete_elsewhere)
-        app = create_app(lambda: connect(server), server, scripted.model, attempts=1)
+        app = App(lambda: connect(server), server, scripted.model, attempts=1).build()
         with tolerate_unclosed_push_stream():
             async with (
                 serving(app) as served,
@@ -224,7 +224,7 @@ class TestStreamCompletions:
         self,
     ) -> None:
         server = create_server()
-        app = create_app(lambda: connect(server), server, "test", attempts=1)
+        app = App(lambda: connect(server), server, "test", attempts=1).build()
         with tolerate_unclosed_push_stream():
             async with (
                 serving(app) as served,
@@ -244,7 +244,7 @@ class TestStreamCompletions:
         self, capfire: CaptureLogfire
     ) -> None:
         server = create_server()
-        app = create_app(lambda: connect(server), server, "test", attempts=1)
+        app = App(lambda: connect(server), server, "test", attempts=1).build()
         with tolerate_unclosed_push_stream(), instrumented(app):
             async with serving(app) as served, connect(server) as worker:
                 async with served.events() as stream:

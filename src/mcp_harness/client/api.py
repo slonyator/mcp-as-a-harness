@@ -1,9 +1,15 @@
-"""FastAPI application factory for the client agent."""
+"""The client agent application: its FastAPI app and the server that runs it."""
 
+import contextlib
+import signal
+import socket
 from collections.abc import AsyncGenerator, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
-from dataclasses import dataclass, field
+from types import FrameType
+from typing import Final, final, override
 
+import logfire
+import uvicorn
 from fastapi import FastAPI, Request, status
 from fastapi.responses import JSONResponse
 from fastmcp import Client
@@ -19,12 +25,8 @@ from mcp_harness.client.routes import events_router, tasks_router
 from mcp_harness.client.spans import StreamLoss
 from mcp_harness.client.tasks import Agent
 
-
-@dataclass(frozen=True, slots=True)
-class CompletionWiring:
-    """The completions the app runs."""
-
-    listener: Listener = field(default_factory=Listener)
+SHUTDOWN_TIMEOUT_SECONDS: Final = 5
+"""The server ends the event streams itself; this bounds any other request."""
 
 
 def _completions_stopped(_request: Request, _error: Exception) -> JSONResponse:
@@ -37,46 +39,110 @@ def _mcp_unavailable(_request: Request, _error: Exception) -> JSONResponse:
     return JSONResponse(body, status.HTTP_503_SERVICE_UNAVAILABLE)
 
 
-def create_app[TransportT: ClientTransport](
-    connect: Callable[[], AbstractAsyncContextManager[Client[TransportT]]],
-    server: MCPToolsetClient,
-    model: Model[object] | str,
-    *,
-    attempts: int,
-    wiring: CompletionWiring | None = None,
-) -> FastAPI:
-    """Build the app; its lifespan connects the client, then enters the agent.
+def _already_handled(_signum: int, _frame: FrameType | None) -> None:
+    """Take the signal that uvicorn raises again once it has shut down."""
+
+
+@final
+class _Server(uvicorn.Server):
+    """A uvicorn server that ends the open event streams when it shuts down.
+
+    uvicorn waits for open requests before it tells the app to shut down, and an
+    event stream never finishes on its own. Left open, it would be cancelled
+    when the graceful timeout expires.
+    """
+
+    def __init__(self, config: uvicorn.Config, listener: Listener) -> None:
+        """Serve `config`; `listener` holds the app's open event streams."""
+        super().__init__(config)
+        self.listener = listener
+
+    @override
+    async def shutdown(self, sockets: list[socket.socket] | None = None) -> None:
+        """End the event streams, then shut down as uvicorn does."""
+        self.listener.close()
+        await super().shutdown(sockets)
+
+    @override
+    def run(self, sockets: list[socket.socket] | None = None) -> None:
+        """Serve until stopped, and return even when a signal stopped the server.
+
+        After shutting down, uvicorn raises that signal again. The default
+        action for SIGTERM would end the process before the caller could flush
+        telemetry; SIGINT would raise `KeyboardInterrupt`.
+        """
+        previous = signal.signal(signal.SIGTERM, _already_handled)
+        try:
+            with contextlib.suppress(KeyboardInterrupt):
+                super().run(sockets)
+        finally:
+            _ = signal.signal(signal.SIGTERM, previous)
+
+
+@final
+class App[TransportT: ClientTransport]:
+    """The client agent: builds its FastAPI app and serves it over HTTP.
 
     The client is replaced when the MCP server goes away and a request needs it.
-    The lifespan also runs the listener that records task completions.
-    `wiring` is the composition root's choice of `Listener`; closing them
-    ends the app's open event streams.
-
-    The listener subscribes before startup ends, so no later completion is
-    missed. It stops while the connection it uses is still open; one that
-    already failed was handled then, and is not awaited.
+    The app's lifespan also runs the listener that records task completions;
+    closing the listener ends the app's open event streams.
     """
-    app_wiring = wiring or CompletionWiring()
 
-    @asynccontextmanager
-    async def lifespan(_app: FastAPI) -> AsyncGenerator[AppState]:
-        agent = Agent(server, model)
-        with StreamLoss():
-            async with (
-                Connection(connect, attempts=attempts) as events,
-                agent,
-            ):
-                task_server = TaskServer(events)
-                async with app_wiring.listener.running(task_server):
-                    yield {
-                        "agent": agent,
-                        "server": task_server,
-                        "listener": app_wiring.listener,
-                    }
+    def __init__(
+        self,
+        connect: Callable[[], AbstractAsyncContextManager[Client[TransportT]]],
+        url: MCPToolsetClient,
+        model: Model[object] | str,
+        *,
+        attempts: int,
+        listener: Listener | None = None,
+    ) -> None:
+        """Connect with `connect`, up to `attempts` times, and run `model`."""
+        self.connect = connect
+        self.url = url
+        self.model = model
+        self.attempts = attempts
+        self.listener = listener or Listener()
 
-    app = FastAPI(title="MCP Harness client agent", lifespan=lifespan)
-    app.add_exception_handler(UnavailableError, _mcp_unavailable)
-    app.add_exception_handler(StoppedError, _completions_stopped)
-    app.include_router(tasks_router)
-    app.include_router(events_router)
-    return app
+    def build(self) -> FastAPI:
+        """Build the app; its lifespan connects the client, then enters the agent.
+
+        The listener subscribes before startup ends, so no later completion is
+        missed. It stops while the connection it uses is still open; one that
+        already failed was handled then, and is not awaited.
+        """
+
+        @asynccontextmanager
+        async def lifespan(_app: FastAPI) -> AsyncGenerator[AppState]:
+            agent = Agent(self.url, self.model)
+            with StreamLoss():
+                async with (
+                    Connection(self.connect, attempts=self.attempts) as connection,
+                    agent,
+                ):
+                    task_server = TaskServer(connection)
+                    async with self.listener.running(task_server):
+                        yield {
+                            "agent": agent,
+                            "server": task_server,
+                            "listener": self.listener,
+                        }
+
+        app = FastAPI(title="MCP Harness client agent", lifespan=lifespan)
+        app.add_exception_handler(UnavailableError, _mcp_unavailable)
+        app.add_exception_handler(StoppedError, _completions_stopped)
+        app.include_router(tasks_router)
+        app.include_router(events_router)
+        return app
+
+    def serve(self, host: str, port: int) -> None:
+        """Serve the instrumented app until stopped by a signal."""
+        app = self.build()
+        _ = logfire.instrument_fastapi(app)
+        config = uvicorn.Config(
+            app,
+            host=host,
+            port=port,
+            timeout_graceful_shutdown=SHUTDOWN_TIMEOUT_SECONDS,
+        )
+        _Server(config, self.listener).run()

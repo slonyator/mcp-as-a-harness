@@ -24,7 +24,7 @@ from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.trace import StatusCode
 from pydantic import TypeAdapter
 
-from mcp_harness.client.api import create_app
+from mcp_harness.client.api import App
 from mcp_harness.client.events import Connection
 from mcp_harness.client.tasks import Receipt
 from mcp_harness.contract import (
@@ -65,7 +65,7 @@ SUBMISSION: Final = TypeAdapter(Receipt)
 
 def app_for(mcp: RestartableMcpServer) -> FastAPI:
     connect = functools.partial(Connection.http, mcp.url)
-    return create_app(connect, mcp.url, "test", attempts=1)
+    return App(connect, mcp.url, "test", attempts=1).build()
 
 
 async def create_elsewhere(mcp: RestartableMcpServer, description: str) -> Task:
