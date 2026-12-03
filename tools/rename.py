@@ -27,9 +27,24 @@ def symbol_offset(source: str, name: str) -> int:
     return match.start("name")
 
 
+def dotted_name(file_part: str, symbol: str) -> str:
+    module = Path(file_part).relative_to("src").with_suffix("")
+    return ".".join((*module.parts, *([symbol] if symbol else [])))
+
+
+def rewrite_string_targets(root: Path, old: str, new: str) -> None:
+    pattern = re.compile(rf"([\"']){re.escape(old)}(?=[.\"'])")
+    for scope_dir in SCOPES:
+        for path in (root / scope_dir).rglob("*.py"):
+            text = path.read_text()
+            updated = pattern.sub(rf"\g<1>{new}", text)
+            if updated != text:
+                path.write_text(updated)
+
+
 def rename(root: Path, what: str, new_name: str) -> None:
     file_part, _, symbol = what.partition(":")
-    project = Project(str(root), ropefolder=None)
+    project = Project(str(root), ropefolder=None, source_folders=["src"])
     try:
         resource = project.get_file(file_part)
         offset = symbol_offset(resource.read(), symbol) if symbol else None
@@ -42,6 +57,9 @@ def rename(root: Path, what: str, new_name: str) -> None:
             new_name, resources=scope
         )
         project.do(changes)
+        old = dotted_name(file_part, symbol)
+        new = ".".join((*old.split(".")[:-1], new_name))
+        rewrite_string_targets(root, old, new)
     finally:
         project.close()
 
