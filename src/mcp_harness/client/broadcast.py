@@ -26,8 +26,8 @@ from mcp_harness.client.events import (
     UnavailableError,
 )
 from mcp_harness.client.gateway import (
-    TaskServer,
     Subscription,
+    TaskServer,
     UnreadableError,
 )
 from mcp_harness.contract import Task
@@ -107,9 +107,7 @@ class Listener:
                 with suppress(asyncio.CancelledError):
                     await task
 
-    async def _listen(
-        self, server: TaskServer, subscription: Subscription
-    ) -> None:
+    async def _listen(self, server: TaskServer, subscription: Subscription) -> None:
         """Record every completion, resuming from the cursor after a lost server."""
         while True:
             try:
@@ -119,9 +117,7 @@ class Listener:
             else:
                 return
 
-    async def _resume(
-        self, server: TaskServer, cursor: str | None
-    ) -> Subscription:
+    async def _resume(self, server: TaskServer, cursor: str | None) -> Subscription:
         """Subscribe again after `cursor`, however long the server stays away."""
         while True:
             try:

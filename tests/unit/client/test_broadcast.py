@@ -31,9 +31,7 @@ SETTLE_STEPS: Final = 20
 SUBSCRIPTION_ITERATION: Final = "fastmcp_events.EventSubscription.__aiter__"
 
 
-async def follow(
-    streams: AsyncExitStack, listener: Listener
-) -> AsyncGenerator[Task]:
+async def follow(streams: AsyncExitStack, listener: Listener) -> AsyncGenerator[Task]:
     return await streams.enter_async_context(aclosing(await listener.open()))
 
 

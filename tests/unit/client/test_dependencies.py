@@ -23,9 +23,7 @@ from tests.support.completions import ScriptedServer, started
 def app_state() -> AppState:
     return {
         "agent": Agent(create_server(), "test"),
-        "server": TaskServer(
-            Connection(lambda: connect(create_server()), attempts=1)
-        ),
+        "server": TaskServer(Connection(lambda: connect(create_server()), attempts=1)),
         "listener": Listener(),
     }
 

@@ -16,9 +16,9 @@ from mcp_harness.client.events import (
     ServerLostError,
 )
 from mcp_harness.client.gateway import (
-    TaskServer,
-    Subscription,
     NotFoundError,
+    Subscription,
+    TaskServer,
     UnreadableError,
 )
 from mcp_harness.contract import (
@@ -107,9 +107,7 @@ class TestGet:
     async def test_raises_the_servers_answer_for_an_unknown_task(self) -> None:
         server = create_server()
         async with Connection(lambda: connect(server), attempts=1) as events:
-            with pytest.raises(
-                NotFoundError, match="Unknown task_id: nope"
-            ) as raised:
+            with pytest.raises(NotFoundError, match="Unknown task_id: nope") as raised:
                 _ = await TaskServer(events).get("nope")
         assert isinstance(raised.value.__cause__, ToolError)
 
