@@ -44,7 +44,7 @@ test-telemetry:
 	sha="$$(git rev-parse HEAD)"; branch="$$(git rev-parse --abbrev-ref HEAD)"; \
 	echo "telemetry run $$run_id started $$(date -u +%FT%TZ) on $$branch"; \
 	status=0; \
-	env -u LOGFIRE_TOKEN LOGFIRE_ENVIRONMENT=test MCP_HARNESS_SEND_TELEMETRY=1 \
+	env -u LOGFIRE_TOKEN LOGFIRE_ENVIRONMENT=test MCP_HARNESS_SEND_TELEMETRY=1 TELEMETRY_RUN_ID="$$run_id" \
 	  OTEL_RESOURCE_ATTRIBUTES="test.run_id=$$run_id,vcs.ref.head.revision=$$sha,vcs.ref.head.name=$$branch" \
 	  uv run --locked --all-extras pytest $(TELEMETRY_TESTS) --no-cov --logfire \
 	  --logfire-service-name mcp-harness-tests || status=$$?; \
