@@ -10,9 +10,9 @@ from fastmcp.client.transports import ClientTransport
 from fastmcp.exceptions import ToolError
 from fastmcp_events import EventOccurrence, EventSubscription, models
 
-from mcp_harness.client.connection import (
+from mcp_harness.client.events import (
     PROTOCOL_ERROR,
-    EventsConnection,
+    Connection,
 )
 from mcp_harness.contract import (
     GET_TASK,
@@ -92,7 +92,7 @@ class McpCompletionSource:
     """Completion questions answered over the events connection."""
 
     def __init__[TransportT: ClientTransport](
-        self, connection: EventsConnection[TransportT]
+        self, connection: Connection[TransportT]
     ) -> None:
         """Ask through `connection`, which replaces a dead client."""
 
@@ -129,6 +129,6 @@ class McpCompletionSource:
         """Subscribe on a reconnected client after one bounded round of attempts.
 
         Raises:
-            McpUnavailableError: No client could connect.
+            UnavailableError: No client could connect.
         """
         return await self._resume(cursor)

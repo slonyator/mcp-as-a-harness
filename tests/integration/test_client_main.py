@@ -8,6 +8,7 @@ from pydantic import BaseModel, InstanceOf, TypeAdapter
 
 from mcp_harness.client import __main__ as entry
 from mcp_harness.client.api import CompletionWiring
+from mcp_harness.client.events import Connection
 from mcp_harness.client.serving import Server
 
 type Call = tuple[str | int | None, ...]
@@ -83,12 +84,12 @@ def record(monkeypatch: pytest.MonkeyPatch) -> list[Call]:
     def instrument_pydantic_ai() -> None:
         calls.append(("instrument pydantic-ai",))
 
-    def open_client(url: str) -> str:
+    def http(url: str) -> str:
         return f"client for {url}"
 
     monkeypatch.setattr("mcp_harness.telemetry.configure", configure)
     monkeypatch.setattr("logfire.instrument_pydantic_ai", instrument_pydantic_ai)
-    monkeypatch.setattr("mcp_harness.client.connection.open_client", open_client)
+    monkeypatch.setattr(Connection, "http", staticmethod(http))
     for name in VARIABLES:
         monkeypatch.delenv(name, raising=False)
     return calls

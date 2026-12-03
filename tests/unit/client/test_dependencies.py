@@ -5,7 +5,6 @@ import pytest
 
 from mcp_harness.client.agent import create_agent
 from mcp_harness.client.broadcast import Completions
-from mcp_harness.client.connection import EventsConnection, open_events_connection
 from mcp_harness.client.dependencies import (
     AppRequest,
     AppState,
@@ -14,6 +13,7 @@ from mcp_harness.client.dependencies import (
     get_source,
     open_stream,
 )
+from mcp_harness.client.events import Connection
 from mcp_harness.client.gateway import McpCompletionSource
 from mcp_harness.mcp_server import create_server
 from tests.conftest import EVENT_TIMEOUT, connect, tolerate_unclosed_push_stream
@@ -24,7 +24,7 @@ def app_state() -> AppState:
     return {
         "agent": create_agent(create_server(), "test"),
         "source": McpCompletionSource(
-            EventsConnection(lambda: connect(create_server()), attempts=1)
+            Connection(lambda: connect(create_server()), attempts=1)
         ),
         "completions": Completions(),
     }
@@ -63,9 +63,7 @@ class TestOpenStream:
         completions = Completions()
         with tolerate_unclosed_push_stream():
             async with (
-                open_events_connection(
-                    lambda: connect(scripted.mcp), attempts=1
-                ) as events,
+                Connection(lambda: connect(scripted.mcp), attempts=1) as events,
                 completions.running(McpCompletionSource(events)),
             ):
                 stream = await open_stream(completions)

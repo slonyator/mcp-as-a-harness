@@ -11,7 +11,7 @@ from mcp_harness.client.agent import (
     create_agent,
     handle_input,
 )
-from mcp_harness.client.connection import PROTOCOL_ERROR, open_client
+from mcp_harness.client.events import PROTOCOL_ERROR, Connection
 from mcp_harness.contract import (
     CREATE_TASK,
     GET_TASK,
@@ -173,7 +173,7 @@ class TestCreateAgent:
         scripted = CreateTaskModel()
         async with RestartableMcpServer() as mcp:
             agent = create_agent(mcp.url, scripted.model)
-            async with agent, open_client(mcp.url) as observer:
+            async with agent, Connection.http(mcp.url) as observer:
                 submission = await handle_input(agent, "Some text.")
                 task = task_from_result(
                     await observer.call_tool(

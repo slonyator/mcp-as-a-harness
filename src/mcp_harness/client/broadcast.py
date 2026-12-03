@@ -19,11 +19,11 @@ from functools import partial
 import anyio
 import logfire
 
-from mcp_harness.client.connection import (
+from mcp_harness.client.events import (
     RETRY_INTERVAL_SECONDS,
-    McpUnavailableError,
     ServerLostError,
     Sleep,
+    UnavailableError,
 )
 from mcp_harness.client.gateway import (
     McpCompletionSource,
@@ -126,7 +126,7 @@ class Completions:
         while True:
             try:
                 return await source.resume(cursor)
-            except McpUnavailableError:
+            except UnavailableError:
                 await self._sleep(RETRY_INTERVAL_SECONDS)
 
     async def _record_from(
@@ -146,7 +146,7 @@ class Completions:
         """
         try:
             task = await source.get_task(task_id)
-        except TaskReadError, McpUnavailableError:
+        except TaskReadError, UnavailableError:
             logfire.exception("task result failed {task_id}", task_id=task_id)
             self._result(task_id).set_result(None)
         else:

@@ -13,7 +13,7 @@ from mcp_harness.client.broadcast import (
     Completions,
     CompletionsStoppedError,
 )
-from mcp_harness.client.connection import open_events_connection
+from mcp_harness.client.events import Connection
 from mcp_harness.client.gateway import McpCompletionSource
 from mcp_harness.contract import Task
 from tests.conftest import EVENT_TIMEOUT, connect, tolerate_unclosed_push_stream
@@ -38,7 +38,7 @@ async def started(scripted: ScriptedServer) -> AsyncGenerator[Completions]:
     completions = Completions()
     with tolerate_unclosed_push_stream():
         async with (
-            open_events_connection(lambda: connect(scripted.mcp), attempts=1) as events,
+            Connection(lambda: connect(scripted.mcp), attempts=1) as events,
             completions.running(McpCompletionSource(events)),
         ):
             yield completions

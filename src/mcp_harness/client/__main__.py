@@ -8,7 +8,8 @@ import logfire
 import uvicorn
 
 from mcp_harness import telemetry
-from mcp_harness.client import api, connection
+from mcp_harness.client import api
+from mcp_harness.client.events import Connection
 from mcp_harness.client.serving import Server
 
 DEFAULT_MCP_URL: Final = "http://127.0.0.1:8000/mcp"
@@ -36,7 +37,7 @@ def main() -> None:
     )
     host = os.environ.get("MCP_HARNESS_CLIENT_HOST", DEFAULT_HOST)
     port = int(os.environ.get("MCP_HARNESS_CLIENT_PORT", str(DEFAULT_PORT)))
-    connect = functools.partial(connection.open_client, url)
+    connect = functools.partial(Connection.http, url)
     wiring = api.CompletionWiring()
     app = api.create_app(connect, url, model, attempts=attempts, wiring=wiring)
     _ = logfire.instrument_fastapi(app)

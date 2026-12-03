@@ -13,11 +13,8 @@ from pydantic_ai.models import Model
 
 from mcp_harness.client.agent import AgentUnavailableError, create_agent
 from mcp_harness.client.broadcast import Completions, CompletionsStoppedError
-from mcp_harness.client.connection import (
-    McpUnavailableError,
-    open_events_connection,
-)
 from mcp_harness.client.dependencies import AppState
+from mcp_harness.client.events import Connection, UnavailableError
 from mcp_harness.client.gateway import McpCompletionSource
 from mcp_harness.client.routes import events_router, tasks_router
 from mcp_harness.client.spans import StreamLoss
@@ -66,7 +63,7 @@ def create_app[TransportT: ClientTransport](
         agent = create_agent(server, model)
         with StreamLoss():
             async with (
-                open_events_connection(connect, attempts=attempts) as events,
+                Connection(connect, attempts=attempts) as events,
                 agent,
             ):
                 source = McpCompletionSource(events)
@@ -78,7 +75,7 @@ def create_app[TransportT: ClientTransport](
                     }
 
     app = FastAPI(title="MCP Harness client agent", lifespan=lifespan)
-    app.add_exception_handler(McpUnavailableError, _mcp_unavailable)
+    app.add_exception_handler(UnavailableError, _mcp_unavailable)
     app.add_exception_handler(AgentUnavailableError, _mcp_unavailable)
     app.add_exception_handler(CompletionsStoppedError, _completions_stopped)
     app.include_router(tasks_router)
