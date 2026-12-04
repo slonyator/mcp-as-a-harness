@@ -11,7 +11,7 @@ DEFAULT_MCP_URL: Final = "http://127.0.0.1:8000/mcp"
 DEFAULT_ATTEMPTS: Final = 20
 
 
-class SettingsError(ValueError):
+class InvalidError(ValueError):
     """The environment does not configure the event agent correctly."""
 
 
@@ -29,7 +29,7 @@ def _attempts(raw: str | None) -> int:
         return DEFAULT_ATTEMPTS
     if not raw.isdecimal() or int(raw) < 1:
         msg = f"{ATTEMPTS_VAR} must be a positive integer, got {raw!r}"
-        raise SettingsError(msg)
+        raise InvalidError(msg)
     return int(raw)
 
 
@@ -38,7 +38,7 @@ def load_settings(environ: Mapping[str, str]) -> Settings:
     model = environ.get(MODEL_VAR, "").strip()
     if not model:
         msg = f"{MODEL_VAR} is not set; set it to a model such as openai:<model>"
-        raise SettingsError(msg)
+        raise InvalidError(msg)
     return Settings(
         model=model,
         mcp_url=environ.get(MCP_URL_VAR, DEFAULT_MCP_URL),

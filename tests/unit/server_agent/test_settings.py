@@ -6,7 +6,7 @@ from mcp_harness.server_agent.settings import (
     DEFAULT_ATTEMPTS,
     DEFAULT_MCP_URL,
     Settings,
-    SettingsError,
+    InvalidError,
     load_settings,
 )
 
@@ -37,11 +37,11 @@ class TestLoadSettings:
     @pytest.mark.parametrize("value", [None, "", "   "])
     def test_missing_model_is_an_error(self, value: str | None) -> None:
         environ = {} if value is None else {"MCP_HARNESS_MODEL": value}
-        with pytest.raises(SettingsError, match="MCP_HARNESS_MODEL is not set"):
+        with pytest.raises(InvalidError, match="MCP_HARNESS_MODEL is not set"):
             _ = load_settings(environ)
 
     @pytest.mark.parametrize("value", ["0", "-1", "abc", "2.5", ""])
     def test_invalid_attempts_is_an_error(self, value: str) -> None:
         environ = {"MCP_HARNESS_MODEL": "test", "MCP_HARNESS_CONNECT_ATTEMPTS": value}
-        with pytest.raises(SettingsError, match="MCP_HARNESS_CONNECT_ATTEMPTS"):
+        with pytest.raises(InvalidError, match="MCP_HARNESS_CONNECT_ATTEMPTS"):
             _ = load_settings(environ)
