@@ -33,32 +33,7 @@ class Allowed(NamedTuple):
     reason: str
 
 
-_ALLOWLIST: dict[str, tuple[Allowed, ...]] = {
-    "src/mcp_harness/client/tasks.py": (
-        Allowed(
-            "Model[object]",
-            "the client type parameter defaults to Any; object keeps it strict",
-        ),
-        Allowed(
-            "result: object",
-            "the after_tool_execute hook protocol types the result as Any",
-        ),
-        Allowed(
-            "**_: object",
-            "the hook protocol passes keyword arguments this hook ignores",
-        ),
-        Allowed(
-            ") -> object:",
-            "the hook protocol returns Any, and the hook hands the result back",
-        ),
-    ),
-    "src/mcp_harness/client/api.py": (
-        Allowed(
-            "Model[object]",
-            "the client type parameter defaults to Any; object keeps it strict",
-        ),
-    ),
-}
+_ALLOWLIST: dict[str, tuple[Allowed, ...]] = {}
 
 
 @final
@@ -179,21 +154,19 @@ def test_no_bare_object_annotations(path: Path) -> None:
     )
 
 
-@pytest.mark.parametrize(
-    ("rel", "marker"),
-    [(rel, entry.marker) for rel, entries in _ALLOWLIST.items() for entry in entries],
-    ids=[
-        f"{rel}:{entry.marker}"
+def test_allowlist_markers_still_present() -> None:
+    stale = [
+        f"{rel}: {entry.marker!r}"
         for rel, entries in _ALLOWLIST.items()
         for entry in entries
-    ],
-)
-def test_allowlist_marker_still_present(rel: str, marker: str) -> None:
-    source = (REPO_ROOT / rel).read_text(encoding="utf-8")
-    violations = ObjectAnnotationChecker.check_source(source)
-    assert any(marker in line for _, line in violations), (
-        f"allowlist marker {marker!r} not found in {rel} — remove the stale entry"
-    )
+        if not any(
+            entry.marker in line
+            for _, line in ObjectAnnotationChecker.check_source(
+                (REPO_ROOT / rel).read_text(encoding="utf-8")
+            )
+        )
+    ]
+    assert not stale, f"Remove the stale allowlist entries: {stale}"
 
 
 def test_unallowed_violations_dedupes_same_line() -> None:
