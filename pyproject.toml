@@ -40,6 +40,7 @@ dev = [
     "pytest-asyncio==1.4.0",
     "pytest-cov==7.1.0",
     "pytest-mock==3.15.1",
+    "rope==1.16.0",
     "ruff==0.17.1",
     "tach==0.35.3",
     "ty==1.0.0",
@@ -71,7 +72,7 @@ check-typed-exception = true
 max-complexity = 5
 
 [tool.ruff.lint.per-file-ignores]
-"src/mcp_harness/client_agent/agent.py" = ["RUF029"]
+"src/mcp_harness/client/tasks.py" = ["RUF029"]
 "tests/**/*.py" = ["D", "S101", "S105", "TRY003", "EM101", "EM102", "PLR2004", "PLR0913", "RUF029"]
 
 [tool.ruff.lint.flake8-tidy-imports.banned-api]
@@ -81,8 +82,8 @@ max-complexity = 5
 
 [tool.mypy]
 plugins = ["pydantic.mypy"]
-files = ["src", "tests"]
-mypy_path = ["src"]
+files = ["src", "tests", "tools"]
+mypy_path = ["src", "stubs"]
 python_version = "3.14"
 strict = true
 disallow_any_expr = true
@@ -119,7 +120,7 @@ init_typed = true
 # FastAPI's route decorators return Callable[[DecoratedCallable], ...],
 # whose TypeVar is bound to Callable[..., Any]. Other modules stay strict.
 [[tool.mypy.overrides]]
-module = ["mcp_harness.client_agent.routes"]
+module = ["mcp_harness.client.routes"]
 disallow_any_expr = false
 
 # pytest's hook decorator returns Callable[[_F], _F], whose TypeVar is bound to
@@ -129,17 +130,18 @@ module = ["tests.trace_roots"]
 disallow_any_expr = false
 
 [tool.basedpyright]
-include = ["src", "tests"]
+include = ["src", "tests", "tools"]
 pythonVersion = "3.14"
 extraPaths = ["src"]
+stubPath = "stubs"
 typeCheckingMode = "all"
 enableTypeIgnoreComments = false
 failOnWarnings = true
 
 [tool.pyrefly]
-project-includes = ["src", "tests"]
+project-includes = ["src", "tests", "tools"]
 use-ignore-files = false
-search-path = ["src", "."]
+search-path = ["src", ".", "stubs"]
 python-version = "3.14"
 preset = "strict"
 check-unannotated-defs = true
@@ -201,11 +203,11 @@ strict-generic-narrowing = true
 return-type-inference = "always"
 
 [tool.ty.src]
-include = ["src", "tests"]
+include = ["src", "tests", "tools"]
 
 [tool.ty.environment]
 python-version = "3.14"
-extra-paths = ["src"]
+extra-paths = ["src", "stubs"]
 
 [tool.bandit]
 exclude_dirs = [".venv", "tests"]
@@ -220,7 +222,7 @@ max-module-lines = 1000
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["src"]
+pythonpath = ["src", "."]
 addopts = ["-q", "--tb=short"]
 strict = true
 empty_parameter_set_mark = "fail_at_collect"
@@ -231,7 +233,7 @@ filterwarnings = ["error"]
 
 [tool.coverage.run]
 branch = true
-source = ["src"]
+source = ["src", "tools"]
 relative_files = true
 
 [tool.coverage.report]

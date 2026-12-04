@@ -57,7 +57,7 @@ client agent without Compose, start the MCP server, export
 `MCP_HARNESS_MODEL` and the provider key, and run:
 
 ```sh
-uv run --locked --all-extras python -m mcp_harness.client_agent
+uv run --locked --all-extras python -m mcp_harness.client
 ```
 
 The process reads its environment, not `.env`.

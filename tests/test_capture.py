@@ -76,3 +76,31 @@ class TestSessionCapture:
         session = SessionCapture(send=False, service_name="capture-test")
 
         assert session.flush() is True
+
+
+class TestSentSummary:
+    def test_counts_the_traces_and_records_the_session_emitted(self) -> None:
+        session = SessionCapture(send=False, service_name="capture-test")
+
+        with logfire.span("first"):
+            logfire.info("inside first")
+        with logfire.span("second"):
+            pass
+
+        assert session.summary() == "sent 2 traces, 3 records"
+
+    def test_counts_nothing_before_anything_is_emitted(self) -> None:
+        session = SessionCapture(send=False, service_name="capture-test")
+
+        assert session.summary() == "sent 0 traces, 0 records"
+
+    def test_counts_the_plugin_instance_spans_too(self) -> None:
+        plugin = logfire.configure(
+            local=True, send_to_logfire=False, console=False
+        ).with_settings(custom_scope_suffix="pytest")
+        session = SessionCapture(send=False, service_name="capture-test", plugin=plugin)
+
+        with plugin.span("a test"):
+            pass
+
+        assert session.summary() == "sent 1 traces, 1 records"

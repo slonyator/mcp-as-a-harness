@@ -21,7 +21,10 @@ make test-telemetry
 make test-telemetry TELEMETRY_TESTS=tests/integration/test_end_to_end.py
 ```
 
-The target prints `telemetry run <id> started <UTC>` and `... finished <UTC>`.
+The target prints `telemetry run <id> started <UTC>`, then
+`telemetry run <id> sent <N> traces, <M> records` and `... finished <UTC>`.
+N and M are what the run exported, counted in the process; a run is not one
+trace per test, so the test count is no target.
 The run id is `<UTC yyyymmddThhmmssZ>-<short sha>`; the full sha and the branch
 ride on every record. It runs the integration tier by default; each test is one
 trace rooted at the test span, and every span and log it causes is nested under
@@ -29,7 +32,8 @@ it. A failed flush fails the target. It needs the ignored `.logfire/`
 credentials (`docs/logfire.md`). Only the integration tier is supported; a
 run of the whole suite did not finish in five minutes and is not investigated.
 
-Done when you hold the run id and a UTC window padded a minute either side.
+Done when you hold the run id, N and M, and a UTC window padded a minute
+either side.
 
 ## 2. Doctor
 
@@ -42,11 +46,13 @@ FROM records
 WHERE otel_resource_attributes->>'test.run_id' = '<run id>'
 ```
 
-Expect one trace per test plus the session trace. Records of a run share the
+Ingestion lags the run by one to twenty minutes. Re-query until `traces`
+equals N; a lower count is ingestion lag, not a result, and compares nothing.
+Only then use the other queries. Records of a run share the
 resource attributes `test.run_id`, `vcs.ref.head.revision` and
 `vcs.ref.head.name`; `deployment.environment.name` is `test`.
 
-Done when the count is above zero and the traces match the tests that ran.
+Done when `traces` equals N.
 
 ## 3. Drive
 

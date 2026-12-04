@@ -11,14 +11,12 @@ from fastmcp.exceptions import ToolError
 from fastmcp_events import EventOccurrence, EventSubscription, models
 from logfire.testing import CaptureLogfire
 
-from mcp_harness.client_agent.connection import (
+from mcp_harness.client.events import (
     PROTOCOL_ERROR,
-    ConnectionFailedError,
-    EventsConnection,
-    McpUnavailableError,
+    Connection,
     ServerLostError,
-    open_client,
-    open_events_connection,
+    UnavailableError,
+    UnreachableError,
 )
 from mcp_harness.contract import (
     COMPLETE_TASK,
@@ -35,7 +33,7 @@ from tests.conftest import (
     connect,
     tolerate_unclosed_push_stream,
 )
-from tests.support.client_agent import (
+from tests.support.client import (
     INFO,
     LOST,
     REOPENED,
@@ -178,7 +176,51 @@ class DyingOperation:
         return "done"
 
 
-class TestOpen:
+class TestHttp:
+    @pytest.mark.asyncio
+    @pytest.mark.filterwarnings("ignore:Found propagated context:RuntimeWarning")
+    async def test_connects_to_the_server_at_the_url_and_disconnects_on_exit(
+        self,
+    ) -> None:
+        async with RestartableMcpServer() as mcp, Connection.http(mcp.url) as client:
+            connected = client.is_connected()
+            names = await tool_names(client)
+        assert connected
+        assert names == TOOL_NAMES
+        assert not client.is_connected()
+
+
+class TestAclose:
+    @pytest.mark.parametrize("error", CONNECTION_FAILURES)
+    @pytest.mark.asyncio
+    async def test_events_connection_closes_a_dead_client_without_raising(
+        self, error: Exception, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        connector = Connector(monkeypatch, exit_error=error)
+        async with Connection(connector, attempts=1) as events:
+            connector.kill()
+            await events.aclose()
+        assert connector.calls == 1
+
+    @pytest.mark.asyncio
+    async def test_events_connection_close_stops_a_reconnect_in_progress(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        connector = Connector(monkeypatch, failing={2})
+        sleep = HeldSleep()
+        async with Connection(connector, attempts=3, sleep=sleep) as events:
+            connector.kill()
+            waiting = asyncio.create_task(events.call(ping))
+            async with asyncio.timeout(EVENT_TIMEOUT):
+                _ = await sleep.entered.wait()
+                await events.aclose()
+                sleep.release.set()
+                with pytest.raises(UnavailableError):
+                    await waiting
+        assert connector.calls == 2
+
+
+class TestCall:
     @pytest.mark.asyncio
     async def test_gives_up_after_the_configured_attempts(self) -> None:
         attempts: list[int] = []
@@ -187,10 +229,9 @@ class TestOpen:
         async def sleep(seconds: float) -> None:
             sleeps.append(seconds)
 
-        connection = EventsConnection(flaky(99, attempts), attempts=3, sleep=sleep)
-
-        with pytest.raises(ConnectionFailedError, match="after 3 attempts"):
-            await connection.open()
+        with pytest.raises(UnreachableError, match="after 3 attempts"):
+            async with Connection(flaky(99, attempts), attempts=3, sleep=sleep):
+                pytest.fail("connected unexpectedly")
         assert attempts == [1, 2, 3]
         assert sleeps == [1.0, 1.0]
 
@@ -202,12 +243,8 @@ class TestOpen:
         async def sleep(seconds: float) -> None:
             sleeps.append(seconds)
 
-        connection = EventsConnection(flaky(2, attempts), attempts=20, sleep=sleep)
-        await connection.open()
-        try:
-            tools = await connection.call(tool_names)
-        finally:
-            await connection.aclose()
+        async with Connection(flaky(2, attempts), attempts=20, sleep=sleep) as events:
+            tools = await events.call(tool_names)
         assert tools == TOOL_NAMES
         assert attempts == [1, 2, 3]
         assert sleeps == [1.0, 1.0]
@@ -227,20 +264,17 @@ class TestOpen:
             async with connect(create_server()) as client:
                 yield client
 
-        connection = EventsConnection(broken, attempts=3)
-
         with pytest.raises(ValueError, match="unexpected"):
-            await connection.open()
+            async with Connection(broken, attempts=3):
+                pytest.fail("connected unexpectedly")
         assert calls == [1]
 
-
-class TestOpenEventsConnection:
     @pytest.mark.asyncio
     async def test_yields_a_connected_connection_and_closes_it_on_exit(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         connector = Connector(monkeypatch)
-        async with open_events_connection(connector, attempts=1) as events:
+        async with Connection(connector, attempts=1) as events:
             names = await events.call(tool_names)
         assert names == TOOL_NAMES
         assert not connector.clients[0].is_connected()
@@ -252,7 +286,7 @@ class TestOpenEventsConnection:
         connector = Connector(monkeypatch)
 
         async def fail_inside() -> None:
-            async with open_events_connection(connector, attempts=1):
+            async with Connection(connector, attempts=1):
                 msg = "body failed"
                 raise ValueError(msg)
 
@@ -260,66 +294,6 @@ class TestOpenEventsConnection:
             await fail_inside()
         assert not connector.clients[0].is_connected()
 
-    @pytest.mark.asyncio
-    async def test_gives_up_when_no_attempt_connects(self) -> None:
-        attempts: list[int] = []
-
-        async def sleep(_seconds: float) -> None:
-            await asyncio.sleep(0)
-
-        with pytest.raises(ConnectionFailedError, match="after 2 attempts"):
-            async with open_events_connection(
-                flaky(99, attempts), attempts=2, sleep=sleep
-            ):
-                pytest.fail("connected unexpectedly")
-        assert attempts == [1, 2]
-
-
-class TestOpenClient:
-    @pytest.mark.asyncio
-    @pytest.mark.filterwarnings("ignore:Found propagated context:RuntimeWarning")
-    async def test_connects_to_the_server_at_the_url_and_disconnects_on_exit(
-        self,
-    ) -> None:
-        async with RestartableMcpServer() as mcp, open_client(mcp.url) as client:
-            connected = client.is_connected()
-            names = await tool_names(client)
-        assert connected
-        assert names == TOOL_NAMES
-        assert not client.is_connected()
-
-
-class TestAclose:
-    @pytest.mark.parametrize("error", CONNECTION_FAILURES)
-    @pytest.mark.asyncio
-    async def test_events_connection_closes_a_dead_client_without_raising(
-        self, error: Exception, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        connector = Connector(monkeypatch, exit_error=error)
-        async with open_events_connection(connector, attempts=1) as events:
-            connector.kill()
-            await events.aclose()
-        assert connector.calls == 1
-
-    @pytest.mark.asyncio
-    async def test_events_connection_close_stops_a_reconnect_in_progress(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        connector = Connector(monkeypatch, failing={2})
-        sleep = HeldSleep()
-        async with open_events_connection(connector, attempts=3, sleep=sleep) as events:
-            connector.kill()
-            waiting = asyncio.create_task(events.call(ping))
-            async with asyncio.timeout(EVENT_TIMEOUT):
-                _ = await sleep.entered.wait()
-                await events.aclose()
-                sleep.release.set()
-                with pytest.raises(McpUnavailableError):
-                    await waiting
-        assert connector.calls == 2
-
-
-class TestCall:
     @pytest.mark.asyncio
     async def test_events_connection_reconnects_a_dead_client(
         self, monkeypatch: pytest.MonkeyPatch, capfire: CaptureLogfire
@@ -330,7 +304,7 @@ class TestCall:
         async def sleep(seconds: float) -> None:
             sleeps.append(seconds)
 
-        async with open_events_connection(connector, attempts=5, sleep=sleep) as events:
+        async with Connection(connector, attempts=5, sleep=sleep) as events:
             connector.kill()
             names = await events.call(tool_names)
         assert names == TOOL_NAMES
@@ -348,13 +322,13 @@ class TestCall:
         async def sleep(seconds: float) -> None:
             sleeps.append(seconds)
 
-        async with open_events_connection(connector, attempts=3, sleep=sleep) as events:
+        async with Connection(connector, attempts=3, sleep=sleep) as events:
             connector.kill()
-            with pytest.raises(McpUnavailableError):
+            with pytest.raises(UnavailableError):
                 await events.call(ping)
             assert connector.calls == 1 + 3
             assert sleeps == [1.0, 1.0]
-            with pytest.raises(McpUnavailableError):
+            with pytest.raises(UnavailableError):
                 await events.call(ping)
             assert connector.calls == 1 + 3 + 3
         assert connection_logs(capfire) == [(LOST, WARN, None)]
@@ -364,7 +338,7 @@ class TestCall:
         self, monkeypatch: pytest.MonkeyPatch, capfire: CaptureLogfire
     ) -> None:
         connector = Connector(monkeypatch)
-        async with open_events_connection(connector, attempts=3) as events:
+        async with Connection(connector, attempts=3) as events:
             connector.kill()
             first, second = await asyncio.gather(
                 events.call(same_client), events.call(same_client)
@@ -382,13 +356,13 @@ class TestCall:
         async def sleep(_seconds: float) -> None:
             await asyncio.sleep(0)
 
-        async with open_events_connection(connector, attempts=3, sleep=sleep) as events:
+        async with Connection(connector, attempts=3, sleep=sleep) as events:
             connector.kill()
             first, second = await asyncio.gather(
                 events.call(ping), events.call(ping), return_exceptions=True
             )
         assert connector.calls == 1 + 3
-        assert isinstance(first, McpUnavailableError)
+        assert isinstance(first, UnavailableError)
         assert first is second
         assert connection_logs(capfire) == [(LOST, WARN, None)]
 
@@ -398,7 +372,7 @@ class TestCall:
     ) -> None:
         connector = Connector(monkeypatch, failing={2})
         sleep = HeldSleep()
-        async with open_events_connection(connector, attempts=3, sleep=sleep) as events:
+        async with Connection(connector, attempts=3, sleep=sleep) as events:
             connector.kill()
             leaving = asyncio.create_task(events.call(same_client))
             staying = asyncio.create_task(events.call(same_client))
@@ -418,7 +392,7 @@ class TestCall:
     ) -> None:
         connector = Connector(monkeypatch)
         operation = DyingOperation(connector, deaths=1)
-        async with open_events_connection(connector, attempts=1) as events:
+        async with Connection(connector, attempts=1) as events:
             result = await events.call(operation)
         assert result == "done"
         assert operation.clients == connector.clients
@@ -431,8 +405,8 @@ class TestCall:
     ) -> None:
         connector = Connector(monkeypatch)
         operation = DyingOperation(connector, deaths=2)
-        async with open_events_connection(connector, attempts=1) as events:
-            with pytest.raises(McpUnavailableError) as raised:
+        async with Connection(connector, attempts=1) as events:
+            with pytest.raises(UnavailableError) as raised:
                 _: str = await events.call(operation)
             assert len(operation.clients) == 2
             assert await events.call(operation) == "done"
@@ -460,7 +434,7 @@ class TestCall:
             runs.append(client)
             raise error
 
-        async with open_events_connection(connector, attempts=1) as events:
+        async with Connection(connector, attempts=1) as events:
             with pytest.raises(type(error)) as raised:
                 await events.call(fail)
         assert raised.value is error
@@ -481,7 +455,7 @@ class TestCall:
             msg = "Unknown task_id: x"
             raise ToolError(msg)
 
-        async with open_events_connection(connector, attempts=1) as events:
+        async with Connection(connector, attempts=1) as events:
             with pytest.raises(ToolError):
                 await events.call(answer_then_die)
         assert len(runs) == 1
@@ -505,7 +479,7 @@ class TestCall:
                 raise httpx2.ConnectError(msg)
             raise error
 
-        async with open_events_connection(connector, attempts=1) as events:
+        async with Connection(connector, attempts=1) as events:
             with pytest.raises(type(error)) as raised:
                 await events.call(die_then_fail)
         assert raised.value is error
@@ -516,7 +490,7 @@ class TestCall:
         self, monkeypatch: pytest.MonkeyPatch, capfire: CaptureLogfire
     ) -> None:
         connector = Connector(monkeypatch)
-        async with open_events_connection(connector, attempts=1) as events:
+        async with Connection(connector, attempts=1) as events:
 
             async def die_and_be_replaced(_client: InMemoryClient) -> None:
                 connector.kill()
@@ -525,7 +499,7 @@ class TestCall:
                 msg = "All connection attempts failed"
                 raise httpx2.ConnectError(msg)
 
-            with pytest.raises(McpUnavailableError):
+            with pytest.raises(UnavailableError):
                 await events.call(die_and_be_replaced)
         assert connector.calls == 3
         assert [message for message, _, _ in connection_logs(capfire)] == [
@@ -546,7 +520,7 @@ class TestCall:
         async def sleep(seconds: float) -> None:
             sleeps.append(seconds)
 
-        async with open_events_connection(connector, attempts=5, sleep=sleep) as events:
+        async with Connection(connector, attempts=5, sleep=sleep) as events:
             connector.kill()
             names = await events.call(tool_names)
         assert names == TOOL_NAMES
@@ -643,7 +617,7 @@ class TestSubscribe:
     ) -> None:
         connector = Connector(monkeypatch)
         async with (
-            open_events_connection(connector, attempts=1) as events,
+            Connection(connector, attempts=1) as events,
             connect(connector.server) as worker,
         ):
             occurrences = completed_ids(await events.subscribe(open_from_now))
@@ -663,7 +637,7 @@ class TestSubscribe:
         async def open_failing(_client: InMemoryClient) -> EndingStream:
             return EndingStream("c1", error=failure)
 
-        async with open_events_connection(connector, attempts=1) as events:
+        async with Connection(connector, attempts=1) as events:
             occurrences = completed_ids(await events.subscribe(open_failing))
             with pytest.raises(ValueError, match="malformed") as raised:
                 _ = await anext(occurrences)
@@ -678,7 +652,7 @@ class TestSubscribe:
         async def open_ending(_client: InMemoryClient) -> EndingStream:
             return EndingStream("c1")
 
-        async with open_events_connection(connector, attempts=1) as events:
+        async with Connection(connector, attempts=1) as events:
             occurrences = completed_ids(await events.subscribe(open_ending))
             remaining = [task_id async for task_id in occurrences]
         assert remaining == []
@@ -694,7 +668,7 @@ class TestSubscribe:
         async def open_failing(_client: InMemoryClient) -> EndingStream:
             return EndingStream("c1", on_end=connector.kill, error=failure)
 
-        async with open_events_connection(connector, attempts=1) as events:
+        async with Connection(connector, attempts=1) as events:
             occurrences = completed_ids(await events.subscribe(open_failing))
             with pytest.raises(ServerLostError) as raised:
                 _ = await anext(occurrences)
@@ -710,7 +684,7 @@ class TestSubscribe:
         async def open_ending(_client: InMemoryClient) -> EndingStream:
             return EndingStream("c1", on_end=connector.kill)
 
-        async with open_events_connection(connector, attempts=1) as events:
+        async with Connection(connector, attempts=1) as events:
             occurrences = completed_ids(await events.subscribe(open_ending))
             with pytest.raises(ServerLostError) as raised:
                 _ = await first(occurrences)
@@ -722,7 +696,7 @@ class TestSubscribe:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         connector = Connector(monkeypatch)
-        async with open_events_connection(connector, attempts=1) as events:
+        async with Connection(connector, attempts=1) as events:
             occurrences = completed_ids(await events.subscribe(open_completed))
             with tolerate_unclosed_push_stream():
                 waiting = asyncio.create_task(anext(occurrences))
@@ -748,7 +722,7 @@ class TestSubscribe:
             opened.append(client)
             return subscribe(client, TASK_COMPLETED)
 
-        async with open_events_connection(connector, attempts=3, sleep=sleep) as events:
+        async with Connection(connector, attempts=3, sleep=sleep) as events:
             connector.kill()
             subscribed = completed_ids(await events.subscribe(open_recorded))
             async with aclosing(subscribed):
@@ -768,9 +742,9 @@ class TestSubscribe:
         async def sleep(seconds: float) -> None:
             sleeps.append(seconds)
 
-        async with open_events_connection(connector, attempts=3, sleep=sleep) as events:
+        async with Connection(connector, attempts=3, sleep=sleep) as events:
             connector.kill()
-            with pytest.raises(McpUnavailableError):
+            with pytest.raises(UnavailableError):
                 _ = completed_ids(await events.subscribe(open_completed))
         assert connector.calls == 1 + 3
         assert sleeps == [1.0, 1.0]
@@ -785,7 +759,7 @@ class TestSubscribe:
             return DyingStream(connector, await open_from_now(client))
 
         async with (
-            open_events_connection(connector, attempts=1) as events,
+            Connection(connector, attempts=1) as events,
             connect(connector.server) as worker,
         ):
             occurrences = completed_ids(await events.subscribe(open_dying))

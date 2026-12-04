@@ -11,7 +11,7 @@ from fastmcp import FastMCP
 from logfire.testing import CaptureLogfire
 from pydantic import TypeAdapter
 
-from mcp_harness.client_agent.api import create_app
+from mcp_harness.client.api import App
 from mcp_harness.contract import Task
 from mcp_harness.mcp_server import create_server
 from mcp_harness.mcp_server.timer import AUTONOMOUS_DESCRIPTION
@@ -19,7 +19,7 @@ from mcp_harness.server_agent.consumer import consume
 from tests.conftest import EVENT_TIMEOUT, connect, tolerate_unclosed_push_stream
 from tests.spans import logs
 from tests.support.asgi import serving
-from tests.support.client_agent import REPLY, CreateTaskModel
+from tests.support.client import REPLY, CreateTaskModel
 from tests.support.server_agent import RESULT, RecordingModel, connect_agent
 
 pytestmark = pytest.mark.asyncio
@@ -90,7 +90,7 @@ async def event_agent(
 
 
 def client_app(server: FastMCP[None], scripted: CreateTaskModel) -> FastAPI:
-    return create_app(lambda: connect(server), server, scripted.model, attempts=1)
+    return App(lambda: connect(server), server, scripted.model, attempts=1).build()
 
 
 def completed(task_id: str, description: str) -> Task:

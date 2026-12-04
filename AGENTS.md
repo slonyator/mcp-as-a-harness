@@ -11,7 +11,7 @@ about to edit.
 | Area | What it covers | Guide |
 |---|---|---|
 | `src/mcp_harness/` | The package map, the shared modules and the dependency rule | `src/mcp_harness/AGENTS.md` |
-| `src/mcp_harness/client_agent/` | The HTTP service that turns user text into tasks and streams results | `src/mcp_harness/client_agent/AGENTS.md` |
+| `src/mcp_harness/client/` | The HTTP service that turns user text into tasks and streams results | `src/mcp_harness/client/AGENTS.md` |
 | `src/mcp_harness/mcp_server/` | The MCP server: tools, events, skill and the timer | `src/mcp_harness/mcp_server/AGENTS.md` |
 | `src/mcp_harness/server_agent/` | The event agent that processes created tasks | `src/mcp_harness/server_agent/AGENTS.md` |
 | `tests/` | Rules shared by every test tier, and the tier index (unit, repo-wide lint gates in `tests/lint/`, integration, e2e) | `tests/AGENTS.md` |
@@ -83,6 +83,7 @@ run `make check` before you push.
   index above or in `tests/AGENTS.md`. `tests/lint/test_guides.py` enforces it.
 - Guides, docstrings and PR text state what is true now. Never narrate what
   changed or earlier versions; that belongs in the commit message.
+- Renames of modules and symbols go through `make rename`, never `sed`.
 - Before adding anything: existing helper, then stdlib, then an installed
   dependency, then new code. Pin new dependencies exactly in `pyproject.toml`.
 - Stay inside the task. Report anything else as a follow-up.

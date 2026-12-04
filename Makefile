@@ -1,14 +1,14 @@
-python_dirs := $(wildcard src tests)
+python_dirs := $(wildcard src tests tools)
 
 .PHONY: check lint typecheck test
 check: lint typecheck test
 
 lint:
 ifneq ($(python_dirs),)
-	uv run --locked --all-extras ruff format --check src tests
-	uv run --locked --all-extras ruff check src tests
-	uv run --locked --all-extras bandit -c pyproject.toml -r src
-	uv run --locked --all-extras pylint src tests
+	uv run --locked --all-extras ruff format --check src tests tools
+	uv run --locked --all-extras ruff check src tests tools
+	uv run --locked --all-extras bandit -c pyproject.toml -r src tools
+	uv run --locked --all-extras pylint src tests tools
 	uv run --locked --all-extras tach check
 	uv run --locked --all-extras deptry src
 else
@@ -19,8 +19,8 @@ typecheck:
 ifneq ($(python_dirs),)
 	uv run --locked --all-extras mypy
 	uv run --locked --all-extras basedpyright
-	uv run --locked --all-extras pyrefly check -c pyproject.toml src tests
-	uv run --locked --all-extras ty check src tests
+	uv run --locked --all-extras pyrefly check -c pyproject.toml src tests tools
+	uv run --locked --all-extras ty check src tests tools
 else
 	@echo "Skipping typecheck: src and tests are absent."
 endif
@@ -44,12 +44,17 @@ test-telemetry:
 	sha="$$(git rev-parse HEAD)"; branch="$$(git rev-parse --abbrev-ref HEAD)"; \
 	echo "telemetry run $$run_id started $$(date -u +%FT%TZ) on $$branch"; \
 	status=0; \
-	env -u LOGFIRE_TOKEN LOGFIRE_ENVIRONMENT=test MCP_HARNESS_SEND_TELEMETRY=1 \
+	env -u LOGFIRE_TOKEN LOGFIRE_ENVIRONMENT=test MCP_HARNESS_SEND_TELEMETRY=1 TELEMETRY_RUN_ID="$$run_id" \
 	  OTEL_RESOURCE_ATTRIBUTES="test.run_id=$$run_id,vcs.ref.head.revision=$$sha,vcs.ref.head.name=$$branch" \
 	  uv run --locked --all-extras pytest $(TELEMETRY_TESTS) --no-cov --logfire \
 	  --logfire-service-name mcp-harness-tests || status=$$?; \
 	echo "telemetry run $$run_id finished $$(date -u +%FT%TZ)"; \
 	exit $$status
+
+.PHONY: rename
+rename:
+	@test -n "$(WHAT)" -a -n "$(TO)" || { echo "usage: make rename WHAT=<file.py[:Name]> TO=<new name>"; exit 2; }
+	uv run --locked --all-extras python tools/rename.py "$(WHAT)" "$(TO)"
 
 .PHONY: logfire-smoke
 LOGFIRE_SEND_TO_LOGFIRE ?= false

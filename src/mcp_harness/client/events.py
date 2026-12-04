@@ -1,4 +1,4 @@
-"""MCP connections with bounded retries, and replacing a dead events client."""
+"""The events connection: bounded retries, and replacing a dead client."""
 
 import asyncio
 from collections.abc import AsyncGenerator, Awaitable, Callable
@@ -9,7 +9,9 @@ from contextlib import (
     asynccontextmanager,
     suppress,
 )
-from typing import Final, Protocol, final
+from functools import partial
+from types import TracebackType
+from typing import Final, Protocol, Self, final
 
 import httpx2
 import logfire
@@ -41,16 +43,16 @@ A client raises these on connecting and on leaving its context.
 """
 
 
-class ConnectionFailedError(Exception):
+class UnreachableError(Exception):
     """The MCP server stayed unreachable for every allowed attempt."""
 
 
-class McpUnavailableError(Exception):
+class UnavailableError(Exception):
     """The MCP server stayed unreachable for every reconnect attempt."""
 
 
-class EventStream(Protocol):
-    """What `EventsConnection.subscribe` reads: occurrences and a resume cursor."""
+class Stream(Protocol):
+    """What `Connection.subscribe` reads: occurrences and a resume cursor."""
 
     @property
     def cursor(self) -> str | None:
@@ -76,58 +78,8 @@ class ServerLostError(Exception):
         self.cursor: str | None = cursor
 
 
-async def _settle[ResultT](task: asyncio.Task[ResultT]) -> None:
-    """Wait until `task` is done, without raising its error or cancelling it."""
-    _done, _pending = await asyncio.wait([task])
-
-
-@asynccontextmanager
-async def open_client(url: str) -> AsyncGenerator[HttpClient]:
-    """Connect a Streamable HTTP client with the Events extension."""
-    extensions = [EventsClientExtension()]
-    client = Client(StreamableHttpTransport(url), extensions=extensions)
-    async with client:
-        yield client
-
-
-async def _enter_with_retry[T](
-    stack: AsyncExitStack,
-    connect: Callable[[], AbstractAsyncContextManager[T]],
-    attempts: int,
-    sleep: Sleep,
-    retry_on: tuple[type[Exception], ...],
-) -> T:
-    """Enter `connect()` until it succeeds or `attempts` run out.
-
-    `suppress` also removes the `retry_on` errors from an exception group.
-    """
-    for attempt in range(1, attempts + 1):
-        with suppress(*retry_on):
-            return await stack.enter_async_context(connect())
-        if attempt < attempts:
-            await sleep(RETRY_INTERVAL_SECONDS)
-    msg = f"MCP server unreachable after {attempts} attempts"
-    raise ConnectionFailedError(msg)
-
-
-@asynccontextmanager
-async def _connect_with_retry[T](
-    connect: Callable[[], AbstractAsyncContextManager[T]],
-    *,
-    attempts: int,
-    sleep: Sleep = asyncio.sleep,
-    retry_on: tuple[type[Exception], ...],
-) -> AsyncGenerator[T]:
-    """Enter `connect()`, retrying every second up to `attempts` times.
-
-    An error that is not in `retry_on` propagates at once.
-    """
-    async with AsyncExitStack() as stack:
-        yield await _enter_with_retry(stack, connect, attempts, sleep, retry_on)
-
-
 @final
-class EventsConnection[TransportT: ClientTransport]:
+class Connection[TransportT: ClientTransport]:
     """The events client, replaced by a fresh one after its server went away.
 
     A client that lost its server never recovers, so the next call reconnects.
@@ -148,9 +100,28 @@ class EventsConnection[TransportT: ClientTransport]:
         self._client: Client[TransportT] | None = None
         self._reconnecting: asyncio.Task[Client[TransportT]] | None = None
 
-    async def open(self) -> None:
-        """Make the first connection; raise ConnectionFailedError if none works."""
-        self._client = await self._enter(self._connect, (RuntimeError,))
+    @staticmethod
+    @asynccontextmanager
+    async def http(url: str) -> AsyncGenerator[HttpClient]:
+        """Connect a Streamable HTTP client with the Events extension."""
+        extensions = [EventsClientExtension()]
+        client = Client(StreamableHttpTransport(url), extensions=extensions)
+        async with client:
+            yield client
+
+    async def __aenter__(self) -> Self:
+        """Make the first connection; raise UnreachableError if none works."""
+        self._client, _attempt = await self._enter(self._connect, (RuntimeError,))
+        return self
+
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
+        """Close the connection."""
+        await self.aclose()
 
     async def call[ResultT](
         self, operation: Callable[[Client[TransportT]], Awaitable[ResultT]]
@@ -162,7 +133,7 @@ class EventsConnection[TransportT: ClientTransport]:
         raised while the client stays connected.
 
         Raises:
-            McpUnavailableError: No client could connect, or the new one died too.
+            UnavailableError: No client could connect, or the new one died too.
         """
         client = await self._live_client()
         try:
@@ -176,7 +147,7 @@ class EventsConnection[TransportT: ClientTransport]:
 
     async def subscribe(
         self,
-        open_subscription: Callable[[Client[TransportT]], Awaitable[EventStream]],
+        open_subscription: Callable[[Client[TransportT]], Awaitable[Stream]],
     ) -> AsyncGenerator[EventOccurrence]:
         """Open a subscription on a connected client and return its occurrences.
 
@@ -186,22 +157,27 @@ class EventsConnection[TransportT: ClientTransport]:
         propagates.
 
         Raises:
-            McpUnavailableError: No client could connect, or the new one died too.
+            UnavailableError: No client could connect, or the new one died too.
             ServerLostError: Raised by the returned iteration when the client was
                 lost, whether the subscription ended or failed.
         """
         clients: list[Client[TransportT]] = []
-
-        async def opening(client: Client[TransportT]) -> EventStream:
-            clients.append(client)
-            return await open_subscription(client)
-
-        subscription = await self.call(opening)
+        subscription = await self.call(partial(self._open, open_subscription, clients))
         return self._occurrences(clients[-1], subscription)
 
     @staticmethod
+    async def _open(
+        open_subscription: Callable[[Client[TransportT]], Awaitable[Stream]],
+        clients: list[Client[TransportT]],
+        client: Client[TransportT],
+    ) -> Stream:
+        """Open the subscription on `client`, appended to `clients` first."""
+        clients.append(client)
+        return await open_subscription(client)
+
+    @staticmethod
     async def _occurrences(
-        client: Client[TransportT], subscription: EventStream
+        client: Client[TransportT], subscription: Stream
     ) -> AsyncGenerator[EventOccurrence]:
         """Yield the occurrences; end with `ServerLostError` if the client is lost.
 
@@ -223,7 +199,7 @@ class EventsConnection[TransportT: ClientTransport]:
         """Stop reconnecting and close the client, even one whose server is gone."""
         if self._reconnecting is not None:
             _ = self._reconnecting.cancel()
-            await _settle(self._reconnecting)
+            await self._settle(self._reconnecting)
         await self._close_client()
 
     async def _close_client(self) -> None:
@@ -249,17 +225,34 @@ class EventsConnection[TransportT: ClientTransport]:
                 raise
             if client is self._client:
                 await self._mark_lost()
-            raise McpUnavailableError from error
+            raise UnavailableError from error
+
+    @staticmethod
+    async def _settle[ResultT](task: asyncio.Task[ResultT]) -> None:
+        """Wait until `task` is done, without raising its error or cancelling it."""
+        _done, _pending = await asyncio.wait([task])
 
     async def _enter(
         self,
         connect: Callable[[], AbstractAsyncContextManager[Client[TransportT]]],
         retry_on: tuple[type[Exception], ...],
-    ) -> Client[TransportT]:
-        client = _connect_with_retry(
-            connect, attempts=self._attempts, sleep=self._sleep, retry_on=retry_on
-        )
-        return await self._stack.enter_async_context(client)
+    ) -> tuple[Client[TransportT], int]:
+        """Enter `connect()` until it succeeds; return the client and its attempt.
+
+        An error that is not in `retry_on` propagates at once. `suppress` also
+        removes the `retry_on` errors from an exception group.
+
+        Raises:
+            UnreachableError: Every allowed attempt failed.
+        """
+        for attempt in range(1, self._attempts + 1):
+            with suppress(*retry_on):
+                client = await self._stack.enter_async_context(connect())
+                return client, attempt
+            if attempt < self._attempts:
+                await self._sleep(RETRY_INTERVAL_SECONDS)
+        msg = f"MCP server unreachable after {self._attempts} attempts"
+        raise UnreachableError(msg)
 
     async def _live_client(self) -> Client[TransportT]:
         """The connected client, awaiting a reconnect when there is none.
@@ -274,26 +267,19 @@ class EventsConnection[TransportT: ClientTransport]:
         if reconnecting is None or reconnecting.done():
             reconnecting = asyncio.create_task(self._reconnect())
             self._reconnecting = reconnecting
-        await _settle(reconnecting)
+        await self._settle(reconnecting)
         if reconnecting.cancelled():
-            raise McpUnavailableError
+            raise UnavailableError
         return reconnecting.result()
 
     async def _reconnect(self) -> Client[TransportT]:
         """Open a new client; a restarting server can also answer with an error."""
         await self._mark_lost()
-        attempt = 0
-
-        def counted() -> AbstractAsyncContextManager[Client[TransportT]]:
-            nonlocal attempt
-            attempt += 1
-            return self._connect()
-
         retry_on = (RuntimeError, *CONNECTION_ERRORS)
         try:
-            self._client = await self._enter(counted, retry_on)
-        except ConnectionFailedError as error:
-            raise McpUnavailableError from error
+            self._client, attempt = await self._enter(self._connect, retry_on)
+        except UnreachableError as error:
+            raise UnavailableError from error
         logfire.info("MCP events connection reopened", attempt=attempt)
         return self._client
 
@@ -303,19 +289,3 @@ class EventsConnection[TransportT: ClientTransport]:
             return
         logfire.warning("MCP events connection lost")
         await self._close_client()
-
-
-@asynccontextmanager
-async def open_events_connection[TransportT: ClientTransport](
-    connect: Callable[[], AbstractAsyncContextManager[Client[TransportT]]],
-    *,
-    attempts: int,
-    sleep: Sleep = asyncio.sleep,
-) -> AsyncGenerator[EventsConnection[TransportT]]:
-    """Connect the events client and close it on exit."""
-    connection = EventsConnection(connect, attempts=attempts, sleep=sleep)
-    await connection.open()
-    try:
-        yield connection
-    finally:
-        await connection.aclose()

@@ -12,9 +12,10 @@ status. Every other status, such as another error code or an exception, is set
 as before. Only the spans of `events/stream` requests are looked at.
 """
 
-from collections.abc import Callable, Generator
-from contextlib import contextmanager
-from typing import Final, cast, final, override
+from collections.abc import Callable
+from functools import partial
+from types import TracebackType
+from typing import Final, Self, cast, final, override
 
 import logfire
 from opentelemetry.context import Context
@@ -31,11 +32,31 @@ _WARNING: Final = 13
 
 
 @final
-class _StreamLoss(SpanProcessor):
-    """Decide the outcome of every event stream span started while enabled."""
+class StreamLoss(SpanProcessor):
+    """Decide the outcome of every event stream span started in its scope.
+
+    Entering the scope adds this processor to the tracer provider. A provider
+    cannot drop a processor, so leaving the scope makes it stop doing anything.
+    """
 
     def __init__(self) -> None:
+        """Start enabled, outside any scope."""
         self.enabled = True
+
+    def __enter__(self) -> Self:
+        """Add this processor to the tracer provider."""
+        provider = logfire.DEFAULT_LOGFIRE_INSTANCE.config.get_tracer_provider()
+        provider.add_span_processor(self)
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
+        """Stop deciding outcomes."""
+        self.enabled = False
 
     @override
     def on_start(self, span: Span, parent_context: Context | None = None) -> None:
@@ -47,27 +68,18 @@ class _StreamLoss(SpanProcessor):
         if not (self.enabled and span.name.startswith(_STREAM_SPAN_PREFIX)):
             return
         set_status = cast("SetStatus", span.set_status)
-
-        def decide(status: Status | StatusCode, description: str | None = None) -> None:
-            if (span.attributes or {}).get(_RESPONSE_CODE) == _CONNECTION_CLOSED:
-                span.set_attribute(_LEVEL_NUM, _WARNING)
-            else:
-                set_status(status, description)
-
+        decide = partial(self._decide, span, set_status)
         cast("dict[str, SetStatus]", vars(span))["set_status"] = decide
 
-
-@contextmanager
-def expected_stream_loss() -> Generator[None]:
-    """Record event stream spans started in this scope by their outcome.
-
-    A provider cannot drop a processor, so leaving the scope makes this one
-    stop doing anything.
-    """
-    processor = _StreamLoss()
-    provider = logfire.DEFAULT_LOGFIRE_INSTANCE.config.get_tracer_provider()
-    provider.add_span_processor(processor)
-    try:
-        yield
-    finally:
-        processor.enabled = False
+    @staticmethod
+    def _decide(
+        span: Span,
+        set_status: SetStatus,
+        status: Status | StatusCode,
+        description: str | None = None,
+    ) -> None:
+        """Mark a closed connection as a warning; set any other status as before."""
+        if (span.attributes or {}).get(_RESPONSE_CODE) == _CONNECTION_CLOSED:
+            span.set_attribute(_LEVEL_NUM, _WARNING)
+        else:
+            set_status(status, description)

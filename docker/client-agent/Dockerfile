@@ -23,4 +23,4 @@ ENV PATH="/app/.venv/bin:${PATH}" \
 
 EXPOSE 8001
 
-CMD ["python", "-m", "mcp_harness.client_agent"]
+CMD ["python", "-m", "mcp_harness.client"]
