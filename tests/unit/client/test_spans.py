@@ -4,9 +4,8 @@ from opentelemetry import trace
 from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.trace import StatusCode
 
-from mcp_harness.client.events import PROTOCOL_ERROR
 from mcp_harness.client.spans import StreamLoss
-from mcp_harness.contract import TASK_COMPLETED, subscribe
+from mcp_harness.contract import PROTOCOL_ERROR, TASK_COMPLETED, subscribe
 from mcp_harness.mcp_server import create_server
 from tests.conftest import collect, connect, listen, tolerate_unclosed_push_stream
 from tests.support.client import ERROR, WARN, create_and_complete

@@ -3,12 +3,12 @@
 import asyncio
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
+from functools import partial
 
 import pytest
-from fastmcp import Client
 from fastmcp.client.transports import FastMCPTransport
 from fastmcp.skills import SkillsClientExtension
-from fastmcp_events import EventsClientExtension
+from fastmcp_events import EventsClientExtension, EventSubscription
 from logfire.testing import CaptureLogfire
 from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.util.types import AttributeValue
@@ -17,14 +17,18 @@ from mcp_harness.contract import (
     CREATE_TASK,
     GET_TASK,
     TASK_COMPLETED,
+    Session,
     Task,
+    UnavailableError,
+    connection,
     create_task_arguments,
     get_task_arguments,
+    subscribe,
     task_from_result,
 )
 from mcp_harness.mcp_server import create_server
 from mcp_harness.server_agent import events
-from mcp_harness.server_agent.events import Listener, ServerLostError
+from mcp_harness.server_agent.events import Listener
 from tests.conftest import (
     EVENT_TIMEOUT,
     InMemoryClient,
@@ -32,15 +36,13 @@ from tests.conftest import (
     tolerate_unclosed_push_stream,
 )
 from tests.spans import logs
+from tests.support.http_server import RestartableMcpServer
 from tests.support.server_agent import (
     RESULT,
-    FakeOpener,
-    FakeStream,
-    OpenedEnoughError,
     RecordingModel,
     connect_agent,
-    created_occurrences,
 )
+from tests.support.streams import Ending, Failing
 
 
 def attribute(span: ReadableSpan, key: str) -> AttributeValue | None:
@@ -70,12 +72,12 @@ async def completed_after(client: InMemoryClient, *descriptions: str) -> list[st
 
 @asynccontextmanager
 async def running(model: RecordingModel) -> AsyncGenerator[InMemoryClient]:
-    """Run a listener once its subscription is active; stop it afterwards."""
-    extensions = [EventsClientExtension(), SkillsClientExtension()]
-    client = Client(FastMCPTransport(create_server()), extensions=extensions)
+    """Run a listener once its feed is open; stop it afterwards."""
+    server = create_server()
+    session = Session(partial(connect_agent, server), attempts=1)
     with tolerate_unclosed_push_stream():
-        async with client:
-            listener = Listener(client, model.agent())
+        async with session, connect_agent(server) as client:
+            listener = Listener(session, model.agent())
             task = asyncio.create_task(listener.run())
             async with asyncio.timeout(EVENT_TIMEOUT):
                 _ = await listener.ready.wait()
@@ -141,44 +143,50 @@ class TestRun:
         assert attribute(log, "event_type") == "task.created"
         assert attribute(log, "task_id") is None
 
-    @pytest.mark.parametrize("error", [None, RuntimeError("stream dropped")])
+    @pytest.mark.parametrize("stream", [Ending, Failing])
     @pytest.mark.asyncio
-    async def test_dropped_stream_resumes_from_cursor(
+    async def test_dropped_stream_resumes_from_the_cursor(
         self,
         capfire: CaptureLogfire,
         monkeypatch: pytest.MonkeyPatch,
-        error: RuntimeError | None,
+        stream: type[Ending[FastMCPTransport]],
     ) -> None:
+        dropped: list[Ending[FastMCPTransport]] = []
+
+        def drop_first(
+            client: InMemoryClient, event_type: str, *, cursor: str | None
+        ) -> EventSubscription | Ending[FastMCPTransport]:
+            if dropped:
+                return subscribe(client, event_type, cursor=cursor)
+            dropped.append(stream(client, event_type, cursor=cursor))
+            return dropped[0]
+
         model = RecordingModel()
-        monkeypatch.setattr(events, "RESUBSCRIBE_DELAY_SECONDS", 0)
-        async with connect_agent(create_server()) as client:
-            before, after = await created_occurrences(client, ["Before.", "After."])
-            opener = FakeOpener(
-                [
-                    FakeStream([before], end_cursor="c-1", error=error),
-                    FakeStream([after], end_cursor="c-2"),
-                ]
-            )
-            monkeypatch.setattr(events, "subscribe", opener)
-            with pytest.raises(OpenedEnoughError):
-                await Listener(client, model.agent()).run()
-            tasks = [await fetch_task(client, o.event_id) for o in (before, after)]
-        assert opener.cursors == [None, "c-1", "c-2"]
-        assert [task.status for task in tasks] == ["completed", "completed"]
-        resubscribed = logs(capfire, "resubscribing to {event_type} from {cursor}")
-        assert [attribute(span, "cursor") for span in resubscribed] == ["c-1", "c-2"]
-        expected_failures = 0 if error is None else 1
+        monkeypatch.setattr(connection, "subscribe", drop_first)
+        monkeypatch.setattr(events, "RETRY_INTERVAL_SECONDS", 0)
+        async with running(model) as client:
+            [done] = await completed_after(client, "After.")
+        [resubscribed] = logs(capfire, "resubscribing to {event_type} from {cursor}")
+        assert model.prompts == ["After."]
+        assert done
+        assert attribute(resubscribed, "cursor") == dropped[0].cursor
+        expected_failures = 1 if stream is Failing else 0
         assert (
             len(logs(capfire, "event stream failed {event_type}")) == expected_failures
         )
 
     @pytest.mark.asyncio
-    async def test_stream_end_without_session_raises(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        client = Client(FastMCPTransport(create_server()))
-        opener = FakeOpener([FakeStream()])
-        monkeypatch.setattr(events, "subscribe", opener)
-        with pytest.raises(ServerLostError):
-            await Listener(client, RecordingModel().agent()).run()
-        assert opener.cursors == [None]
+    @pytest.mark.filterwarnings("ignore:Found propagated context:RuntimeWarning")
+    async def test_raises_when_the_server_is_gone_for_good(self) -> None:
+        with tolerate_unclosed_push_stream():
+            async with RestartableMcpServer() as mcp:
+                extensions = [EventsClientExtension(), SkillsClientExtension()]
+                connect = partial(Session.http, mcp.url, *extensions)
+                async with Session(connect, attempts=1) as session:
+                    listener = Listener(session, RecordingModel().agent())
+                    running_listener = asyncio.create_task(listener.run())
+                    async with asyncio.timeout(EVENT_TIMEOUT):
+                        _ = await listener.ready.wait()
+                    await mcp.stop()
+                    with pytest.raises(UnavailableError):
+                        await asyncio.wait_for(running_listener, EVENT_TIMEOUT)

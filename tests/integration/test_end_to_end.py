@@ -3,6 +3,7 @@
 import asyncio
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
+from functools import partial
 from typing import Final
 
 import pytest
@@ -12,7 +13,7 @@ from logfire.testing import CaptureLogfire
 from pydantic import TypeAdapter
 
 from mcp_harness.client.api import App
-from mcp_harness.contract import Task
+from mcp_harness.contract import Session, Task
 from mcp_harness.mcp_server import create_server
 from mcp_harness.mcp_server.timer import AUTONOMOUS_DESCRIPTION
 from mcp_harness.server_agent.events import Listener
@@ -76,8 +77,8 @@ async def event_agent(
     server: FastMCP[None], model: RecordingModel
 ) -> AsyncGenerator[None]:
     """Run the event agent against `server` for the length of the block."""
-    async with connect_agent(server) as agent_client:
-        listener = Listener(agent_client, model.agent())
+    async with Session(partial(connect_agent, server), attempts=1) as session:
+        listener = Listener(session, model.agent())
         running = asyncio.create_task(listener.run())
         async with asyncio.timeout(EVENT_TIMEOUT):
             _ = await listener.ready.wait()

@@ -2,7 +2,7 @@ import asyncio
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import AbstractAsyncContextManager, aclosing
 from functools import partial
-from typing import Final, final, override
+from typing import Final, final
 
 import pytest
 from fastmcp import Client
@@ -32,6 +32,7 @@ from tests.support.client import (
     wait_for_logs,
 )
 from tests.support.http_server import RestartableMcpServer
+from tests.support.streams import Ending, Failing
 
 type HttpClient = Client[StreamableHttpTransport]
 
@@ -329,30 +330,6 @@ class TestAclose:
                         await waiting
 
 
-class Scripted:
-    """A stream that ends at once, as one does when its server closes it."""
-
-    def __init__(
-        self, _client: HttpClient, _event_type: str, *, cursor: str | None
-    ) -> None:
-        self.cursor: str | None = cursor
-
-    async def __aiter__(self) -> AsyncGenerator[EventOccurrence]:
-        for occurrence in tuple[EventOccurrence, ...]():
-            yield occurrence
-
-
-class Failing(Scripted):
-    """A stream that fails at once."""
-
-    @override
-    async def __aiter__(self) -> AsyncGenerator[EventOccurrence]:
-        for occurrence in tuple[EventOccurrence, ...]():
-            yield occurrence
-        msg = "stream dropped"
-        raise RuntimeError(msg)
-
-
 class TestFollow:
     @pytest.mark.asyncio
     async def test_delivers_only_events_after_the_call(self) -> None:
@@ -462,7 +439,7 @@ class TestFollow:
     async def test_ends_when_its_stream_ends_while_the_client_is_connected(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.setattr(connection, "subscribe", Scripted)
+        monkeypatch.setattr(connection, "subscribe", Ending)
         async with RestartableMcpServer() as mcp, session_on(mcp) as session:
             feed = await session.follow(TASK_COMPLETED)
             await drain(aiter(feed))
@@ -484,7 +461,7 @@ class TestFollow:
 
         def failing_after_loss(
             client: HttpClient, event_type: str, *, cursor: str | None
-        ) -> Failing:
+        ) -> Failing[StreamableHttpTransport]:
             monkeypatch.setattr(client, "is_connected", disconnected)
             return Failing(client, event_type, cursor=cursor)
 

@@ -92,7 +92,7 @@ Copy `.env.example` to `.env` (git-ignored). Never commit keys.
 | `MCP_HARNESS_MODEL` | PydanticAI model string, such as `openai:<model>` or `anthropic:<model>`. `test` runs offline with placeholder output. |
 | `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` | Key for the chosen provider. |
 | `LOGFIRE_TOKEN` | Optional. Sends traces to Logfire when set. |
-| `MCP_HARNESS_CONNECT_ATTEMPTS` | Connection attempts, 1 s apart: at startup, and for each reconnect of the client agent. Default 20. Leave unset rather than empty. |
+| `MCP_HARNESS_CONNECT_ATTEMPTS` | Connection attempts, 1 s apart: at startup, and for each reconnect after the MCP server was lost. Default 20. Leave unset rather than empty. |
 | `MCP_HARNESS_AUTONOMOUS_DELAY_SECONDS` | Timer delay. Default 30. |
 | `MCP_HARNESS_MCP_URL` | Set by Compose to `http://mcp-server:8000/mcp`. |
 | `MCP_HARNESS_CLIENT_HOST` | Client API bind address. Default `127.0.0.1`; set by Compose to `0.0.0.0`. |
