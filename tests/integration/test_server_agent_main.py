@@ -1,17 +1,29 @@
 """The event agent's entry point."""
 
+import asyncio
 import importlib.util
 from typing import final
 
 import pytest
-from fastmcp import Client
+from fastmcp import Client, FastMCP
 from fastmcp.client.transports import FastMCPTransport
+from fastmcp.skills import SkillsClientExtension
+from fastmcp_events import EventsClientExtension
+from logfire.testing import CaptureLogfire
 
+from mcp_harness.contract import CREATE_TASK, TASK_COMPLETED, create_task_arguments
 from mcp_harness.mcp_server import create_server
 from mcp_harness.server_agent import __main__ as entry
 from mcp_harness.server_agent.startup import ConnectionFailedError
 from mcp_harness.server_agent.tasks import Agent
-from tests.conftest import InMemoryClient
+from tests.conftest import (
+    EVENT_TIMEOUT,
+    InMemoryClient,
+    listen,
+    tolerate_unclosed_push_stream,
+)
+from tests.support.client import wait_for_logs
+from tests.support.server_agent import RecordingModel, connect_agent
 
 type Step = tuple[str, ...]
 
@@ -121,27 +133,36 @@ def test_http_client_targets_url() -> None:
 
 
 @pytest.mark.asyncio
-async def test_serve_consumes_on_connected_client(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnraisableExceptionWarning")
+async def test_serve_listens_on_a_connected_client(
+    monkeypatch: pytest.MonkeyPatch, capfire: CaptureLogfire
 ) -> None:
+    server = create_server()
+    model = RecordingModel()
     urls: list[str] = []
-    consumed: list[tuple[InMemoryClient, Agent]] = []
-    agent = Agent("test")
-
-    async def consume(client: InMemoryClient, task_agent: Agent) -> None:
-        assert client.is_connected()
-        consumed.append((client, task_agent))
 
     def http_client(url: str) -> InMemoryClient:
         urls.append(url)
-        return connect_client()
+        return connect_client(server)
 
     monkeypatch.setattr(entry, "http_client", http_client)
-    monkeypatch.setattr(entry, "consume", consume)
-    await entry.serve("http://x:8000/mcp", agent, 1)
+    with tolerate_unclosed_push_stream():
+        serving = asyncio.create_task(
+            entry.serve("http://x:8000/mcp", model.agent(), 1)
+        )
+        async with connect_agent(server) as client:
+            await wait_for_logs(capfire, "subscribed to {event_type}", 1)
+            completed = await listen(client, TASK_COMPLETED)
+            _ = await client.call_tool(CREATE_TASK, create_task_arguments("Serve."))
+            [done] = await asyncio.wait_for(completed, EVENT_TIMEOUT)
+        _ = serving.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await serving
     assert urls == ["http://x:8000/mcp"]
-    assert [pair[1] for pair in consumed] == [agent]
+    assert model.prompts == ["Serve."]
+    assert done.event_id
 
 
-def connect_client() -> InMemoryClient:
-    return Client(FastMCPTransport(create_server()))
+def connect_client(server: FastMCP[None]) -> InMemoryClient:
+    extensions = [EventsClientExtension(), SkillsClientExtension()]
+    return Client(FastMCPTransport(server), extensions=extensions)

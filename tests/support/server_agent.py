@@ -97,7 +97,7 @@ async def created_occurrences(
 
 @final
 class FakeStream:
-    """An EventStream that yields given occurrences, then ends or raises."""
+    """An event subscription that yields given occurrences, then ends or raises."""
 
     def __init__(
         self,
@@ -119,7 +119,7 @@ class FakeStream:
         """Activate, yield each occurrence, then end, raise or block.
 
         Yields once first, like a real stream waiting for its active frame, so
-        the consumer's readiness watcher sees an inactive stream.
+        the listener's readiness watcher sees an inactive stream.
         """
         await asyncio.sleep(0)
         self.cursor = self.cursor or "c-active"
@@ -145,7 +145,9 @@ class FakeOpener:
         self.cursors: list[str | None] = []
         self._streams = list(streams)
 
-    def __call__(self, cursor: str | None) -> FakeStream:
+    def __call__(
+        self, _client: InMemoryClient, _event_type: str, *, cursor: str | None = None
+    ) -> FakeStream:
         """Record `cursor` and return the next stream."""
         self.cursors.append(cursor)
         if not self._streams:

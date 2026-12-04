@@ -12,7 +12,7 @@ from fastmcp_events import EventsClientExtension
 from pydantic_ai.exceptions import UserError
 
 from mcp_harness import telemetry
-from mcp_harness.server_agent.consumer import consume
+from mcp_harness.server_agent.events import Listener
 from mcp_harness.server_agent.settings import SettingsError, load_settings
 from mcp_harness.server_agent.startup import ConnectionFailedError, run_connected
 from mcp_harness.server_agent.tasks import Agent
@@ -25,7 +25,7 @@ def http_client(url: str) -> Client[StreamableHttpTransport]:
 
 
 async def _consume(client: Client[StreamableHttpTransport], agent: Agent) -> None:
-    await consume(client, agent)
+    await Listener(client, agent).run()
 
 
 async def serve(url: str, agent: Agent, attempts: int) -> None:
