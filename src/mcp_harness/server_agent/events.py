@@ -2,29 +2,15 @@
 
 import asyncio
 from functools import partial
-from typing import Final, NoReturn, final
+from typing import NoReturn, final
 
 import logfire
 from fastmcp import Client
 from fastmcp.client.transports import ClientTransport
-from fastmcp.exceptions import FastMCPError
 from fastmcp_events import EventOccurrence
 
-from mcp_harness.contract import (
-    RETRY_INTERVAL_SECONDS,
-    TASK_CREATED,
-    Feed,
-    Session,
-    task_created_from,
-)
+from mcp_harness.contract import RETRY_INTERVAL_SECONDS, TASK_CREATED, Feed, Session
 from mcp_harness.server_agent.tasks import Agent
-
-TASK_ERRORS: Final = (RuntimeError, ValueError, FastMCPError)
-"""Failures of one task.
-
-Agent and model errors are RuntimeErrors, invalid data and skills are
-ValueErrors, and failed tool calls raise ToolError.
-"""
 
 
 @final
@@ -60,23 +46,11 @@ class Listener[TransportT: ClientTransport]:
             )
             await asyncio.sleep(RETRY_INTERVAL_SECONDS)
 
-    async def _process_logged(self, occurrence: EventOccurrence) -> None:
-        try:
-            task_id = task_created_from(occurrence).task_id
-            logfire.info(
-                "event received {event_type} {task_id}",
-                event_type=TASK_CREATED,
-                task_id=task_id,
-            )
-            await self._session.call(partial(self._process, task_id))
-        except TASK_ERRORS:
-            logfire.exception("task failed {task_id}", task_id=occurrence.event_id)
-
     async def _process[ClientT: ClientTransport](
-        self, task_id: str, client: Client[ClientT]
+        self, occurrence: EventOccurrence, client: Client[ClientT]
     ) -> None:
-        await self._agent.process(client, task_id)
+        await self._agent.process(client, occurrence)
 
     async def _drain(self, feed: Feed[TransportT]) -> None:
         async for occurrence in feed:
-            await self._process_logged(occurrence)
+            await self._session.call(partial(self._process, occurrence))
