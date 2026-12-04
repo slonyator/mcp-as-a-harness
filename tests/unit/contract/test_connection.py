@@ -1,6 +1,6 @@
 import asyncio
 from collections.abc import AsyncGenerator, Awaitable, Callable
-from contextlib import AbstractAsyncContextManager, aclosing
+from contextlib import AbstractAsyncContextManager, aclosing, suppress
 from functools import partial
 from typing import Final, final
 
@@ -36,7 +36,7 @@ from tests.support.client import (
     wait_for_logs,
 )
 from tests.support.http_server import RestartableMcpServer
-from tests.support.streams import Ending, Failing
+from tests.support.streams import Ending, Failing, Rejecting
 
 type HttpClient = Client[StreamableHttpTransport]
 
@@ -527,6 +527,20 @@ class TestFollow:
             else:
                 await drain(aiter(feed))
 
+    @pytest.mark.parametrize("on_loss", ["end", "resume", "retry"])
+    @pytest.mark.asyncio
+    async def test_raises_a_protocol_error_of_its_stream_on_a_connected_client(
+        self, monkeypatch: pytest.MonkeyPatch, on_loss: Loss
+    ) -> None:
+        monkeypatch.setattr(connection, "subscribe", Rejecting)
+        async with RestartableMcpServer() as mcp, session_on(mcp) as session:
+            feed = await session.follow(TASK_COMPLETED, on_loss=on_loss)
+            with pytest.raises(
+                connection.PROTOCOL_ERROR, match="events/stream rejected"
+            ):
+                async with asyncio.timeout(EVENT_TIMEOUT):
+                    await drain(aiter(feed))
+
     @pytest.mark.asyncio
     async def test_ends_when_its_stream_fails_with_a_lost_client(
         self, monkeypatch: pytest.MonkeyPatch, capfire: CaptureLogfire
@@ -543,6 +557,30 @@ class TestFollow:
             feed = await session.follow(TASK_COMPLETED, on_loss="end")
             await drain(aiter(feed))
         assert connection_logs(capfire) == [(LOST, WARN, None)]
+
+
+class TestWaitActive:
+    @pytest.mark.asyncio
+    async def test_returns_once_the_server_has_activated_the_stream(self) -> None:
+        with tolerate_unclosed_push_stream():
+            async with RestartableMcpServer() as mcp, session_on(mcp) as session:
+                feed = await session.follow(TASK_COMPLETED)
+                occurrences = aiter(feed)
+                waiting = asyncio.create_task(next_id(occurrences))
+                async with asyncio.timeout(EVENT_TIMEOUT):
+                    await feed.wait_active()
+                _ = waiting.cancel()
+                with suppress(asyncio.CancelledError):
+                    await waiting
+                await close(occurrences)
+
+    @pytest.mark.asyncio
+    async def test_waits_while_the_stream_is_not_iterated(self) -> None:
+        async with RestartableMcpServer() as mcp, session_on(mcp) as session:
+            feed = await session.follow(TASK_COMPLETED)
+            with pytest.raises(TimeoutError):
+                async with asyncio.timeout(POLL_SECONDS):
+                    await feed.wait_active()
 
 
 class TestCursor:

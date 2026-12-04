@@ -1,11 +1,16 @@
 """Event streams that end or fail at once, standing in for a subscription."""
 
+import asyncio
 from collections.abc import AsyncGenerator
 from typing import final, override
 
 from fastmcp import Client
 from fastmcp.client.transports import ClientTransport
 from fastmcp_events import EventOccurrence
+from mcp import MCPError
+from mcp.types import INVALID_REQUEST
+
+from mcp_harness.contract import Unconfirmed
 
 
 class Ending[TransportT: ClientTransport]:
@@ -36,3 +41,40 @@ class Failing[TransportT: ClientTransport](Ending[TransportT]):
             yield occurrence
         msg = "stream dropped"
         raise RuntimeError(msg)
+
+
+@final
+class Rejecting[TransportT: ClientTransport](Ending[TransportT]):
+    """A stream the server answers with a protocol error."""
+
+    @override
+    async def __aiter__(self) -> AsyncGenerator[EventOccurrence]:
+        for occurrence in tuple[EventOccurrence, ...]():
+            yield occurrence
+        raise MCPError(INVALID_REQUEST, "events/stream rejected")
+
+
+@final
+class Gated[TransportT: ClientTransport](Ending[TransportT]):
+    """A stream the server activates only when `gate` is set, then holds open."""
+
+    def __init__(
+        self,
+        client: Client[TransportT],
+        event_type: str,
+        *,
+        cursor: str | None,
+    ) -> None:
+        super().__init__(client, event_type, cursor=cursor)
+        self.cursor = Unconfirmed(cursor or "")
+        self.gate = asyncio.Event()
+        self.started = asyncio.Event()
+
+    @override
+    async def __aiter__(self) -> AsyncGenerator[EventOccurrence]:
+        for occurrence in tuple[EventOccurrence, ...]():
+            yield occurrence
+        self.started.set()
+        _ = await self.gate.wait()
+        self.cursor = "active"
+        _ = await asyncio.Event().wait()

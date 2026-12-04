@@ -22,9 +22,10 @@ from fastmcp_events import EventOccurrence, EventSubscription, models
 from mcp import MCPError
 from mcp.client.extension import ClientExtension
 
-from mcp_harness.contract.tasks import subscribe
+from mcp_harness.contract.tasks import Unconfirmed, subscribe
 
 RETRY_INTERVAL_SECONDS: Final = 1.0
+ACTIVATION_POLL_SECONDS: Final = 0.01
 
 PROTOCOL_ERROR: Final[type[Exception]] = MCPError
 """What a request raises for an error response, a timeout or a closed connection.
@@ -38,9 +39,9 @@ type Loss = Literal["end", "resume", "retry"]
 
 `end` ends the iteration. `resume` continues from the cursor on a new session and
 raises `UnavailableError` when none can be had; it also continues when a stream
-ends or fails on a connected client. `retry` continues from the cursor on a new
-session, one round every `RETRY_INTERVAL_SECONDS`, for as long as the server stays
-away.
+ends or raises a `RuntimeError` on a connected client. `retry` continues from the
+cursor on a new session, one round every `RETRY_INTERVAL_SECONDS`, for as long as
+the server stays away.
 """
 
 CLOSED_MESSAGE: Final = "Connection closed"
@@ -68,10 +69,11 @@ class Feed[TransportT: ClientTransport]:
 
     Iterating again after `UnavailableError` continues from `cursor`. A feed that
     ends on loss stays bound to the client that gave its position and ends
-    when that client is gone before its first subscription. Only
-    for `resume`, a stream that ends or fails while its client is connected is
-    a loss too, continued after one `RETRY_INTERVAL_SECONDS` pause. Otherwise
-    the iteration ends when such a stream ends and raises what it raised.
+    when that client is gone before its first subscription. Only for `resume`,
+    a stream that ends or raises a `RuntimeError` while its client is connected
+    is a loss too, continued after one `RETRY_INTERVAL_SECONDS` pause.
+    Otherwise the iteration ends when such a stream ends and raises what it
+    raised.
     """
 
     def __init__(
@@ -88,6 +90,17 @@ class Feed[TransportT: ClientTransport]:
         self._sleep = sleep
         self._cursor = cursor
         self._on_loss: Loss = on_loss
+        self._subscription: EventSubscription | None = None
+
+    async def wait_active(self) -> None:
+        """Wait until the server has activated a stream of this feed."""
+        while True:
+            subscription = self._subscription
+            if subscription is not None and not isinstance(
+                subscription.cursor, Unconfirmed | None
+            ):
+                return
+            await asyncio.sleep(ACTIVATION_POLL_SECONDS)
 
     @property
     def cursor(self) -> str | None:
@@ -105,6 +118,7 @@ class Feed[TransportT: ClientTransport]:
             if opened is None:
                 return
             client, subscription = opened
+            self._subscription = subscription
             async with aclosing(self._drained(client, subscription)) as drained:
                 async for occurrence in drained:
                     yield occurrence
@@ -138,7 +152,12 @@ class Feed[TransportT: ClientTransport]:
     async def _drained(
         self, client: Client[TransportT], subscription: EventSubscription
     ) -> AsyncGenerator[EventOccurrence]:
-        """Yield the subscription's occurrences; a failure of a live client raises."""
+        """Yield the subscription's occurrences; a failure of a live client raises.
+
+        Only a `RuntimeError` of the stream, which includes a backlog overflow, is
+        a drop to resume from; a protocol error is the server's answer and ends
+        the iteration with it.
+        """
         try:
             async with aclosing(aiter(subscription)) as occurrences:
                 async for occurrence in occurrences:
@@ -146,7 +165,7 @@ class Feed[TransportT: ClientTransport]:
         except Exception as error:
             if await self._lost(client, error):
                 return
-            if self._on_loss != "resume":
+            if self._on_loss != "resume" or not isinstance(error, RuntimeError):
                 raise
             logfire.exception(
                 "event stream failed {event_type}", event_type=subscription.name

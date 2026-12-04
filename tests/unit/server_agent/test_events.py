@@ -41,7 +41,7 @@ from tests.support.server_agent import (
     RecordingModel,
     connect_agent,
 )
-from tests.support.streams import Ending, Failing
+from tests.support.streams import Ending, Failing, Gated, Rejecting
 
 
 def attribute(span: ReadableSpan, key: str) -> AttributeValue | None:
@@ -141,6 +141,59 @@ class TestRun:
         assert attribute(log, "logfire.msg") == "subscribed to task.created"
         assert attribute(log, "event_type") == "task.created"
         assert attribute(log, "task_id") is None
+
+    @pytest.mark.asyncio
+    async def test_ready_waits_for_the_server_to_activate_the_stream(
+        self, capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        gated: list[Gated[FastMCPTransport]] = []
+        created = asyncio.Event()
+
+        def hold(
+            client: InMemoryClient, event_type: str, *, cursor: str | None
+        ) -> Gated[FastMCPTransport]:
+            gated.append(Gated(client, event_type, cursor=cursor))
+            created.set()
+            return gated[0]
+
+        monkeypatch.setattr(connection, "subscribe", hold)
+        server = create_server()
+        with tolerate_unclosed_push_stream():
+            async with Session(partial(connect_agent, server), attempts=1) as session:
+                listener = Listener(session, RecordingModel().agent())
+                task = asyncio.create_task(listener.run())
+                async with asyncio.timeout(EVENT_TIMEOUT):
+                    _ = await created.wait()
+                    _ = await gated[0].started.wait()
+                await asyncio.sleep(0)
+                before = (
+                    listener.ready.is_set(),
+                    len(logs(capfire, "subscribed to {event_type}")),
+                )
+                gated[0].gate.set()
+                async with asyncio.timeout(EVENT_TIMEOUT):
+                    _ = await listener.ready.wait()
+                _ = task.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await task
+        assert before == (False, 0)
+        assert len(logs(capfire, "subscribed to {event_type}")) == 1
+
+    @pytest.mark.asyncio
+    async def test_a_rejected_stream_is_never_announced_and_ends_the_listener(
+        self, capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(connection, "subscribe", Rejecting)
+        server = create_server()
+        async with Session(partial(connect_agent, server), attempts=1) as session:
+            listener = Listener(session, RecordingModel().agent())
+            with pytest.raises(
+                connection.PROTOCOL_ERROR, match="events/stream rejected"
+            ):
+                async with asyncio.timeout(EVENT_TIMEOUT):
+                    await listener.run()
+        assert not listener.ready.is_set()
+        assert logs(capfire, "subscribed to {event_type}") == []
 
     @pytest.mark.parametrize("stream", [Ending, Failing])
     @pytest.mark.asyncio
