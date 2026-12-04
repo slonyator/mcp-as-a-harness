@@ -7,20 +7,13 @@ from typing import Final, NoReturn, final
 import logfire
 from fastmcp import Client
 from fastmcp.client.transports import ClientTransport
-from fastmcp.exceptions import FastMCPError
-from fastmcp_events import EventOccurrence, EventSubscription
+from fastmcp_events import EventSubscription
 
-from mcp_harness.contract import TASK_CREATED, subscribe, task_created_from
+from mcp_harness.contract import TASK_CREATED, subscribe
 from mcp_harness.server_agent.tasks import Agent
 
 ACTIVATION_POLL_SECONDS: Final = 0.01
 RESUBSCRIBE_DELAY_SECONDS: Final = 1.0
-TASK_ERRORS: Final = (RuntimeError, ValueError, FastMCPError)
-"""Failures of one task.
-
-Agent and model errors are RuntimeErrors, invalid data and skills are
-ValueErrors, and failed tool calls raise ToolError.
-"""
 
 
 class ServerLostError(RuntimeError):
@@ -67,23 +60,11 @@ class Listener[TransportT: ClientTransport]:
                 return
             await asyncio.sleep(ACTIVATION_POLL_SECONDS)
 
-    async def _process_logged(self, occurrence: EventOccurrence) -> None:
-        try:
-            task_id = task_created_from(occurrence).task_id
-            logfire.info(
-                "event received {event_type} {task_id}",
-                event_type=TASK_CREATED,
-                task_id=task_id,
-            )
-            await self._agent.process(self._client, task_id)
-        except TASK_ERRORS:
-            logfire.exception("task failed {task_id}", task_id=occurrence.event_id)
-
     async def _drain(self, stream: EventSubscription) -> None:
         watcher = asyncio.create_task(self._announce_when_active(stream))
         try:
             async with aclosing(aiter(stream)) as occurrences:
                 async for occurrence in occurrences:
-                    await self._process_logged(occurrence)
+                    await self._agent.process(self._client, occurrence)
         finally:
             _ = watcher.cancel()
