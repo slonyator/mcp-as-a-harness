@@ -10,6 +10,7 @@ from fastmcp.client.transports import ClientTransport, StreamableHttpTransport
 from fastmcp.exceptions import ToolError
 from fastmcp_events import EventOccurrence, EventsClientExtension, EventSubscription
 from logfire.testing import CaptureLogfire
+from mcp import MCPError
 from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.util.types import AttributeValue
 
@@ -36,7 +37,7 @@ from tests.support.client import (
     wait_for_logs,
 )
 from tests.support.http_server import RestartableMcpServer
-from tests.support.streams import Ending, Failing
+from tests.support.streams import Ending, Failing, Rejecting
 
 type HttpClient = Client[StreamableHttpTransport]
 
@@ -513,6 +514,18 @@ class TestFollow:
                     await drain(aiter(feed))
             else:
                 await drain(aiter(feed))
+
+    @pytest.mark.parametrize("on_loss", ["end", "resume", "retry"])
+    @pytest.mark.asyncio
+    async def test_raises_a_protocol_error_of_its_stream_on_a_connected_client(
+        self, monkeypatch: pytest.MonkeyPatch, on_loss: Loss
+    ) -> None:
+        monkeypatch.setattr(connection, "subscribe", Rejecting)
+        async with RestartableMcpServer() as mcp, session_on(mcp) as session:
+            feed = await session.follow(TASK_COMPLETED, on_loss=on_loss)
+            with pytest.raises(MCPError, match="events/stream rejected"):
+                async with asyncio.timeout(EVENT_TIMEOUT):
+                    await drain(aiter(feed))
 
     @pytest.mark.asyncio
     async def test_ends_when_its_stream_fails_with_a_lost_client(

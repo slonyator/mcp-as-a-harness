@@ -6,6 +6,8 @@ from typing import final, override
 from fastmcp import Client
 from fastmcp.client.transports import ClientTransport
 from fastmcp_events import EventOccurrence
+from mcp import MCPError
+from mcp.types import INVALID_REQUEST
 
 
 class Ending[TransportT: ClientTransport]:
@@ -36,3 +38,14 @@ class Failing[TransportT: ClientTransport](Ending[TransportT]):
             yield occurrence
         msg = "stream dropped"
         raise RuntimeError(msg)
+
+
+@final
+class Rejecting[TransportT: ClientTransport](Ending[TransportT]):
+    """A stream the server answers with a protocol error."""
+
+    @override
+    async def __aiter__(self) -> AsyncGenerator[EventOccurrence]:
+        for occurrence in tuple[EventOccurrence, ...]():
+            yield occurrence
+        raise MCPError(INVALID_REQUEST, "events/stream rejected")

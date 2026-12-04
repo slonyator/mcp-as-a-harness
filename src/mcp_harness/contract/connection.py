@@ -38,7 +38,7 @@ type Loss = Literal["end", "resume", "retry"]
 
 `end` ends the iteration. `resume` continues from the cursor on a new session and
 raises `UnavailableError` when none can be had; it also continues when a stream
-ends or fails on a connected client. `retry` continues from the cursor on a new
+ends or raises a `RuntimeError` on a connected client. `retry` continues from the cursor on a new
 session, one round every `RETRY_INTERVAL_SECONDS`, for as long as the server stays
 away.
 """
@@ -132,7 +132,12 @@ class Feed[TransportT: ClientTransport]:
     async def _drained(
         self, client: Client[TransportT], subscription: EventSubscription
     ) -> AsyncGenerator[EventOccurrence]:
-        """Yield the subscription's occurrences; a failure of a live client raises."""
+        """Yield the subscription's occurrences; a failure of a live client raises.
+
+        Only a `RuntimeError` of the stream, which includes a backlog overflow, is
+        a drop to resume from; a protocol error is the server's answer and ends
+        the iteration with it.
+        """
         try:
             async with aclosing(aiter(subscription)) as occurrences:
                 async for occurrence in occurrences:
@@ -140,7 +145,7 @@ class Feed[TransportT: ClientTransport]:
         except Exception as error:
             if await self._lost(client, error):
                 return
-            if self._on_loss != "resume":
+            if self._on_loss != "resume" or not isinstance(error, RuntimeError):
                 raise
             logfire.exception(
                 "event stream failed {event_type}", event_type=subscription.name
