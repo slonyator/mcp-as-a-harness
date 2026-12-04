@@ -435,6 +435,19 @@ class TestFollow:
                     await draining
 
     @pytest.mark.asyncio
+    async def test_ends_when_its_server_is_lost_before_the_first_subscription(
+        self, capfire: CaptureLogfire
+    ) -> None:
+        with tolerate_unclosed_push_stream():
+            async with RestartableMcpServer() as mcp, session_on(mcp) as session:
+                feed = await session.follow(TASK_COMPLETED, on_loss="end")
+                await stop_under_open_feed(session, mcp)
+                await mcp.start()
+                async with asyncio.timeout(EVENT_TIMEOUT):
+                    await drain(aiter(feed))
+        assert REOPENED not in {name for name, _, _ in connection_logs(capfire)}
+
+    @pytest.mark.asyncio
     async def test_continues_from_a_given_cursor(self) -> None:
         with tolerate_unclosed_push_stream():
             async with (
@@ -550,3 +563,23 @@ class TestCursor:
         assert received == done.task_id
         assert start is not None
         assert feed.cursor not in {None, start}
+
+    @pytest.mark.asyncio
+    async def test_is_at_the_last_occurrence_as_soon_as_the_feed_is_closed(
+        self,
+    ) -> None:
+        with tolerate_unclosed_push_stream():
+            async with (
+                RestartableMcpServer() as mcp,
+                session_on(mcp) as session,
+                worker(mcp) as other,
+            ):
+                feed = await session.follow(TASK_COMPLETED)
+                start = feed.cursor
+                occurrences = aiter(feed)
+                _ = await create_and_complete(other, "One.")
+                _ = await next_id(occurrences)
+                await close(occurrences)
+                closed_at = feed.cursor
+        assert start is not None
+        assert closed_at not in {None, start}
