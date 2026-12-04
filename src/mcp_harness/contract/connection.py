@@ -38,9 +38,9 @@ type Loss = Literal["end", "resume", "retry"]
 
 `end` ends the iteration. `resume` continues from the cursor on a new session and
 raises `UnavailableError` when none can be had; it also continues when a stream
-ends or raises a `RuntimeError` on a connected client. `retry` continues from the cursor on a new
-session, one round every `RETRY_INTERVAL_SECONDS`, for as long as the server stays
-away.
+ends or raises a `RuntimeError` on a connected client. `retry` continues from the
+cursor on a new session, one round every `RETRY_INTERVAL_SECONDS`, for as long as
+the server stays away.
 """
 
 CLOSED_MESSAGE: Final = "Connection closed"
@@ -74,18 +74,27 @@ class Feed[TransportT: ClientTransport]:
 
     def __init__(
         self,
-        open_from: Callable[[str | None], Awaitable[Opened[TransportT]]],
+        open_from: Callable[[str | None, asyncio.Event], Awaitable[Opened[TransportT]]],
         lost: Callable[[Client[TransportT], Exception | None], Awaitable[bool]],
         sleep: Sleep,
         cursor: str | None,
         on_loss: Loss,
     ) -> None:
-        """Follow from `cursor`, subscribing with `open_from`."""
+        """Follow from `cursor`, subscribing with `open_from`.
+
+        `open_from` gets an event that the subscription sets once the server has
+        activated its stream.
+        """
         self._open_from = open_from
         self._lost = lost
         self._sleep = sleep
         self._cursor = cursor
         self._on_loss: Loss = on_loss
+        self._active = asyncio.Event()
+
+    async def wait_active(self) -> None:
+        """Wait until the server has activated a stream of this feed."""
+        _ = await self._active.wait()
 
     @property
     def cursor(self) -> str | None:
@@ -122,7 +131,7 @@ class Feed[TransportT: ClientTransport]:
     async def _opened(self) -> Opened[TransportT] | None:
         """The next subscription; None after a pause when `on_loss` is `retry`."""
         try:
-            return await self._open_from(self._cursor)
+            return await self._open_from(self._cursor, self._active)
         except UnavailableError:
             if self._on_loss != "retry":
                 raise
@@ -263,15 +272,22 @@ class Session[TransportT: ClientTransport]:
             partial(self._open, event_type), self._lost, self._sleep, cursor, on_loss
         )
 
-    async def _open(self, event_type: str, cursor: str | None) -> Opened[TransportT]:
-        return await self.call(partial(self._subscribed, event_type, cursor))
+    async def _open(
+        self, event_type: str, cursor: str | None, active: asyncio.Event
+    ) -> Opened[TransportT]:
+        return await self.call(partial(self._subscribed, event_type, cursor, active))
 
     @staticmethod
     async def _subscribed(
-        event_type: str, cursor: str | None, client: Client[TransportT]
+        event_type: str,
+        cursor: str | None,
+        active: asyncio.Event,
+        client: Client[TransportT],
     ) -> Opened[TransportT]:
         """Subscribe on `client`; nothing is sent until the stream is iterated."""
-        return (client, subscribe(client, event_type, cursor=cursor))
+        subscription = subscribe(client, event_type, cursor=cursor)
+        subscription.on_active = active.set
+        return (client, subscription)
 
     @staticmethod
     async def _position(event_type: str, client: Client[TransportT]) -> str | None:

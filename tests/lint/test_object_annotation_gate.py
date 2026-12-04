@@ -33,7 +33,14 @@ class Allowed(NamedTuple):
     reason: str
 
 
-_ALLOWLIST: dict[str, tuple[Allowed, ...]] = {}
+_ALLOWLIST: dict[str, tuple[Allowed, ...]] = {
+    "src/mcp_harness/contract/tasks.py": (
+        Allowed(
+            "def __setattr__(self, name: str, value: object) -> None:",
+            "The override keeps the base signature of object.__setattr__.",
+        ),
+    ),
+}
 
 
 @final
