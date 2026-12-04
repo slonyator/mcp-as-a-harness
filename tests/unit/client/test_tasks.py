@@ -5,11 +5,13 @@ import pytest
 from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
-from mcp_harness.client.events import PROTOCOL_ERROR, Connection, UnavailableError
 from mcp_harness.client.tasks import Agent, NoTaskCreatedError
 from mcp_harness.contract import (
     CREATE_TASK,
     GET_TASK,
+    PROTOCOL_ERROR,
+    Session,
+    UnavailableError,
     get_task_arguments,
     task_from_result,
 )
@@ -166,7 +168,7 @@ class TestCreate:
         scripted = CreateTaskModel()
         async with RestartableMcpServer() as mcp:
             agent = Agent(mcp.url, scripted.model)
-            async with agent, Connection.http(mcp.url) as observer:
+            async with agent, Session.http(mcp.url) as observer:
                 submission = await agent.create("Some text.")
                 task = task_from_result(
                     await observer.call_tool(

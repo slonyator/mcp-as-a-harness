@@ -18,6 +18,7 @@ import pytest
 from fastapi import FastAPI
 from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
 from fastmcp.tools import ToolResult
+from fastmcp_events import EventsClientExtension
 from logfire.testing import CaptureLogfire
 from mcp_types import CallToolRequestParams
 from opentelemetry.sdk.trace import ReadableSpan
@@ -25,11 +26,11 @@ from opentelemetry.trace import StatusCode
 from pydantic import TypeAdapter
 
 from mcp_harness.client.api import App
-from mcp_harness.client.events import Connection
 from mcp_harness.client.tasks import Receipt
 from mcp_harness.contract import (
     CREATE_TASK,
     GET_TASK,
+    Session,
     Task,
     create_task_arguments,
     task_from_result,
@@ -64,13 +65,13 @@ SUBMISSION: Final = TypeAdapter(Receipt)
 
 
 def app_for(mcp: RestartableMcpServer) -> FastAPI:
-    connect = functools.partial(Connection.http, mcp.url)
+    connect = functools.partial(Session.http, mcp.url, EventsClientExtension())
     return App(connect, mcp.url, "test", attempts=1).build()
 
 
 async def create_elsewhere(mcp: RestartableMcpServer, description: str) -> Task:
     """Create a task through a client of its own."""
-    async with Connection.http(mcp.url) as client:
+    async with Session.http(mcp.url) as client:
         arguments = create_task_arguments(description)
         return task_from_result(await client.call_tool(CREATE_TASK, arguments))
 
@@ -112,7 +113,7 @@ async def test_every_completion_after_an_outage_is_logged_once(
         async with RestartableMcpServer() as mcp, serving(app_for(mcp)) as served:
             await stop_under_an_open_stream(mcp, served, capfire)
             await mcp.start()
-            async with Connection.http(mcp.url) as worker:
+            async with Session.http(mcp.url) as worker:
                 first = await create_and_complete(worker, "Right after.")
                 await wait_for_logs(capfire, "task result {task_id}", 1)
                 async with served.events(graceful=True) as stream:
@@ -218,7 +219,7 @@ async def test_an_event_stream_ends_when_reading_a_task_finds_the_server_gone(
             RestartableMcpServer() as mcp,
             serving(app_for(mcp)) as served,
             served.events(graceful=True) as stream,
-            Connection.http(mcp.url) as worker,
+            Session.http(mcp.url) as worker,
         ):
             await mcp.stop()
             await mcp.start(server.http_app(path="/mcp"))
@@ -285,7 +286,7 @@ async def test_a_server_restart_leaves_no_error_level_record(
             await mcp.start()
             await wait_for_logs(capfire, REOPENED, 1)
             async with served.events(graceful=True) as stream:
-                async with Connection.http(mcp.url) as worker:
+                async with Session.http(mcp.url) as worker:
                     task = await create_and_complete(worker, "After the restart.")
                 event = await stream.next_event()
     assert stream.status == 200

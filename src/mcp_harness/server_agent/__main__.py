@@ -5,14 +5,14 @@ import os
 from functools import partial
 
 import logfire
-from fastmcp import Client
-from fastmcp.client.transports import StreamableHttpTransport
+from fastmcp.skills import SkillsClientExtension
+from fastmcp_events import EventsClientExtension
 from pydantic_ai.exceptions import UserError
 
 from mcp_harness import telemetry
+from mcp_harness.contract import Session, UnavailableError
 from mcp_harness.server_agent.events import Listener
 from mcp_harness.server_agent.settings import InvalidError, Settings
-from mcp_harness.server_agent.startup import Connection, UnreachableError
 from mcp_harness.server_agent.tasks import Agent
 
 
@@ -26,16 +26,19 @@ def main() -> None:
     except (InvalidError, UserError) as error:
         raise SystemExit(str(error)) from error
 
-    async def listen(client: Client[StreamableHttpTransport]) -> None:
-        await Listener(client, agent).run()
+    extensions = [EventsClientExtension(), SkillsClientExtension()]
+    session = Session(
+        partial(Session.http, settings.mcp_url, *extensions),
+        attempts=settings.connect_attempts,
+    )
+
+    async def listen() -> None:
+        async with session:
+            await Listener(session, agent).run()
 
     try:
-        connection = Connection(
-            partial(Connection.http, settings.mcp_url),
-            attempts=settings.connect_attempts,
-        )
-        asyncio.run(connection.run(listen))
-    except UnreachableError as error:
+        asyncio.run(listen())
+    except UnavailableError as error:
         raise SystemExit(str(error)) from error
 
 

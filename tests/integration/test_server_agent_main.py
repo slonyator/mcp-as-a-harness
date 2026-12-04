@@ -2,6 +2,8 @@
 
 import asyncio
 import importlib.util
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
 from functools import partial
 from typing import final
 
@@ -11,12 +13,18 @@ from fastmcp.client.transports import FastMCPTransport
 from fastmcp.skills import SkillsClientExtension
 from fastmcp_events import EventsClientExtension
 from logfire.testing import CaptureLogfire
+from mcp.client.extension import ClientExtension
 
-from mcp_harness.contract import CREATE_TASK, TASK_COMPLETED, create_task_arguments
+from mcp_harness.contract import (
+    CREATE_TASK,
+    TASK_COMPLETED,
+    Session,
+    connection,
+    create_task_arguments,
+)
 from mcp_harness.mcp_server import create_server
 from mcp_harness.server_agent import __main__ as entry
 from mcp_harness.server_agent.events import Listener
-from mcp_harness.server_agent.startup import Connection
 from tests.conftest import (
     EVENT_TIMEOUT,
     InMemoryClient,
@@ -44,9 +52,15 @@ class Entry:
     def instrument_pydantic_ai(self) -> None:
         self.steps.append(("instrument",))
 
-    def http(self, url: str) -> InMemoryClient:
+    @asynccontextmanager
+    async def http(
+        self, url: str, *_extensions: ClientExtension
+    ) -> AsyncGenerator[InMemoryClient]:
         self.steps.append(("connect", url))
-        return Client(FastMCPTransport(self.server))
+        extensions = [EventsClientExtension(), SkillsClientExtension()]
+        client = Client(FastMCPTransport(self.server), extensions=extensions)
+        async with client:
+            yield client
 
     async def listen(self) -> None:
         self.steps.append(("listen",))
@@ -58,8 +72,8 @@ def record(
     fakes = Entry(server or create_server())
     monkeypatch.setattr("mcp_harness.telemetry.configure", fakes.configure)
     monkeypatch.setattr("logfire.instrument_pydantic_ai", fakes.instrument_pydantic_ai)
-    monkeypatch.setattr(Connection, "http", staticmethod(fakes.http))
-    monkeypatch.setattr(Connection, "RETRY_DELAY_SECONDS", 0.0)
+    monkeypatch.setattr(Session, "http", staticmethod(fakes.http))
+    monkeypatch.setattr(connection, "RETRY_INTERVAL_SECONDS", 0.0)
     monkeypatch.setattr(Listener, "run", fakes.listen)
     for name in ("MCP_HARNESS_MCP_URL", "MCP_HARNESS_CONNECT_ATTEMPTS"):
         monkeypatch.delenv(name, raising=False)
@@ -144,17 +158,20 @@ async def test_connection_runs_the_listener_on_a_connected_client(
     model = RecordingModel()
     urls: list[str] = []
 
-    def http(url: str) -> InMemoryClient:
+    @asynccontextmanager
+    async def http(url: str) -> AsyncGenerator[InMemoryClient]:
         urls.append(url)
-        return connect_client(server)
+        async with connect_agent(server) as client:
+            yield client
 
-    async def process(client: InMemoryClient) -> None:
-        assert client.is_connected()
-        await Listener(client, model.agent()).run()
+    session = Session(partial(http, "http://x:8000/mcp"), attempts=1)
 
-    connection = Connection(partial(http, "http://x:8000/mcp"), attempts=1)
+    async def serve() -> None:
+        async with session:
+            await Listener(session, model.agent()).run()
+
     with tolerate_unclosed_push_stream():
-        running = asyncio.create_task(connection.run(process))
+        running = asyncio.create_task(serve())
         async with connect_agent(server) as client:
             await wait_for_logs(capfire, "subscribed to {event_type}", 1)
             completed = await listen(client, TASK_COMPLETED)
@@ -166,8 +183,3 @@ async def test_connection_runs_the_listener_on_a_connected_client(
     assert urls == ["http://x:8000/mcp"]
     assert model.prompts == ["Serve."]
     assert done.event_id
-
-
-def connect_client(server: FastMCP[None]) -> InMemoryClient:
-    extensions = [EventsClientExtension(), SkillsClientExtension()]
-    return Client(FastMCPTransport(server), extensions=extensions)

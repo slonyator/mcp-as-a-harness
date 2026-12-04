@@ -116,7 +116,7 @@ _SOURCE_FILES = python_files(*SCANNED_TREES)
 
 
 def test_source_files_resolved() -> None:
-    assert REPO_ROOT / "src" / "mcp_harness" / "contract.py" in _SOURCE_FILES
+    assert REPO_ROOT / "src" / "mcp_harness" / "contract" / "tasks.py" in _SOURCE_FILES
 
 
 def _unallowed_violations(

@@ -41,7 +41,9 @@ def test_guide_files_lists_root_then_nested(repo: FakeRepo) -> None:
 
 
 def test_python_files_resolves_real_trees() -> None:
-    assert REPO_ROOT / "src" / "mcp_harness" / "contract.py" in python_files("src")
+    assert REPO_ROOT / "src" / "mcp_harness" / "contract" / "tasks.py" in python_files(
+        "src"
+    )
 
 
 def test_violation_checker_collects_from_source() -> None:

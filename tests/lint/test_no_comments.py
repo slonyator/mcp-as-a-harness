@@ -43,7 +43,7 @@ _PYTHON_FILES = python_files(*SCANNED_TREES)
 
 
 def test_python_files_resolved() -> None:
-    assert REPO_ROOT / "src" / "mcp_harness" / "contract.py" in _PYTHON_FILES
+    assert REPO_ROOT / "src" / "mcp_harness" / "contract" / "tasks.py" in _PYTHON_FILES
 
 
 @pytest.mark.parametrize(

@@ -19,13 +19,12 @@ from functools import partial
 import anyio
 import logfire
 
-from mcp_harness.client.events import UnavailableError
 from mcp_harness.client.gateway import (
     Subscription,
     TaskServer,
     UnreadableError,
 )
-from mcp_harness.contract import Task
+from mcp_harness.contract import Task, UnavailableError
 
 
 class StoppedError(Exception):

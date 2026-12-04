@@ -9,9 +9,9 @@ from mcp_harness.client.dependencies import (
     State,
     StateRequest,
 )
-from mcp_harness.client.events import Connection
 from mcp_harness.client.gateway import TaskServer
 from mcp_harness.client.tasks import Agent
+from mcp_harness.contract import Session
 from mcp_harness.mcp_server import create_server
 from tests.conftest import EVENT_TIMEOUT, connect
 from tests.support.completions import ScriptedServer, started
@@ -20,7 +20,7 @@ from tests.support.completions import ScriptedServer, started
 def app_state() -> State:
     return {
         "agent": Agent(create_server(), "test"),
-        "server": TaskServer(Connection(lambda: connect(create_server()), attempts=1)),
+        "server": TaskServer(Session(lambda: connect(create_server()), attempts=1)),
         "listener": Listener(),
     }
 

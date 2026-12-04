@@ -19,11 +19,11 @@ from pydantic_ai.models import Model
 
 from mcp_harness.client.broadcast import Listener, StoppedError
 from mcp_harness.client.dependencies import State
-from mcp_harness.client.events import Connection, UnavailableError
 from mcp_harness.client.gateway import TaskServer
 from mcp_harness.client.routes import Events, Tasks
 from mcp_harness.client.spans import StreamLoss
 from mcp_harness.client.tasks import Agent
+from mcp_harness.contract import Session, UnavailableError
 
 SHUTDOWN_TIMEOUT_SECONDS: Final = 5
 """The server ends the event streams itself; this bounds any other request."""
@@ -125,10 +125,10 @@ class App[TransportT: ClientTransport]:
         agent = self.agent()
         with StreamLoss():
             async with (
-                Connection(self.connect, attempts=self.attempts) as connection,
+                Session(self.connect, attempts=self.attempts) as session,
                 agent,
             ):
-                task_server = TaskServer(connection)
+                task_server = TaskServer(session)
                 async with self.listener.running(task_server):
                     yield {
                         "agent": agent,
