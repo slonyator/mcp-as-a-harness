@@ -18,6 +18,7 @@ import pytest
 from fastapi import FastAPI
 from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
 from fastmcp.tools import ToolResult
+from fastmcp_events import EventsClientExtension
 from logfire.testing import CaptureLogfire
 from mcp_types import CallToolRequestParams
 from opentelemetry.sdk.trace import ReadableSpan
@@ -25,11 +26,11 @@ from opentelemetry.trace import StatusCode
 from pydantic import TypeAdapter
 
 from mcp_harness.client.api import App
-from mcp_harness.client.events import Connection
 from mcp_harness.client.tasks import Receipt
 from mcp_harness.contract import (
     CREATE_TASK,
     GET_TASK,
+    Session,
     Task,
     create_task_arguments,
     task_from_result,
@@ -60,17 +61,20 @@ pytestmark = [
 ]
 
 
+RESPONSE_CODE: Final = "rpc.response.status_code"
+SERVER_GONE: Final = "-32000"
+SERVER_CANCELLED: Final = "-32603"
 SUBMISSION: Final = TypeAdapter(Receipt)
 
 
 def app_for(mcp: RestartableMcpServer) -> FastAPI:
-    connect = functools.partial(Connection.http, mcp.url)
+    connect = functools.partial(Session.http, mcp.url, EventsClientExtension())
     return App(connect, mcp.url, "test", attempts=1).build()
 
 
 async def create_elsewhere(mcp: RestartableMcpServer, description: str) -> Task:
     """Create a task through a client of its own."""
-    async with Connection.http(mcp.url) as client:
+    async with Session.http(mcp.url) as client:
         arguments = create_task_arguments(description)
         return task_from_result(await client.call_tool(CREATE_TASK, arguments))
 
@@ -112,7 +116,7 @@ async def test_every_completion_after_an_outage_is_logged_once(
         async with RestartableMcpServer() as mcp, serving(app_for(mcp)) as served:
             await stop_under_an_open_stream(mcp, served, capfire)
             await mcp.start()
-            async with Connection.http(mcp.url) as worker:
+            async with Session.http(mcp.url) as worker:
                 first = await create_and_complete(worker, "Right after.")
                 await wait_for_logs(capfire, "task result {task_id}", 1)
                 async with served.events(graceful=True) as stream:
@@ -218,7 +222,7 @@ async def test_an_event_stream_ends_when_reading_a_task_finds_the_server_gone(
             RestartableMcpServer() as mcp,
             serving(app_for(mcp)) as served,
             served.events(graceful=True) as stream,
-            Connection.http(mcp.url) as worker,
+            Session.http(mcp.url) as worker,
         ):
             await mcp.stop()
             await mcp.start(server.http_app(path="/mcp"))
@@ -231,6 +235,8 @@ async def test_an_event_stream_ends_when_reading_a_task_finds_the_server_gone(
     assert logged_task_ids(capfire, "task result failed {task_id}") == [task.task_id]
     assert logged_task_ids(capfire, "task result {task_id}") == []
     assert logs(capfire, "completion listener failed") == []
+    [code] = failed_get_task_codes(capfire)
+    assert code in {SERVER_GONE, SERVER_CANCELLED}
 
 
 async def test_a_server_that_answers_with_an_http_error_gets_503_then_recovers(
@@ -285,7 +291,7 @@ async def test_a_server_restart_leaves_no_error_level_record(
             await mcp.start()
             await wait_for_logs(capfire, REOPENED, 1)
             async with served.events(graceful=True) as stream:
-                async with Connection.http(mcp.url) as worker:
+                async with Session.http(mcp.url) as worker:
                     task = await create_and_complete(worker, "After the restart.")
                 event = await stream.next_event()
     assert stream.status == 200
@@ -303,6 +309,25 @@ async def test_a_server_restart_leaves_no_error_level_record(
         and ((span.attributes or {}).get("rpc.response.status_code") == "-32000")
     ]
     assert lost == [WARN, WARN]
+
+
+def failed_get_task_codes(capfire: CaptureLogfire) -> list[str | None]:
+    """The response codes of the finished `get_task` calls that ended as errors.
+
+    A read that is in flight when the server goes ends in one of two ways, by
+    which of two things the server's shutdown does first: it closes the
+    connection (`SERVER_GONE`), or it cancels the held request, which the
+    server answers with an internal error (`SERVER_CANCELLED`) before the
+    connection closes. Both are the server gone, and the call is an error
+    either way.
+    """
+    return [
+        str((span.attributes or {}).get(RESPONSE_CODE))
+        for span in capfire.exporter.exported_spans
+        if span.name == "tools/call get_task"
+        and (span.attributes or {}).get("logfire.span_type") != "pending_span"
+        and is_error(span)
+    ]
 
 
 async def test_a_post_during_an_outage_gets_503(capfire: CaptureLogfire) -> None:

@@ -1,30 +1,23 @@
 """Everything the client agent asks the MCP server about completions."""
 
-import asyncio
 from collections.abc import AsyncGenerator, Awaitable, Callable
-from contextlib import aclosing, suppress
+from contextlib import aclosing
 from functools import partial
-from typing import final
+from typing import Protocol, final
 
 from fastmcp import Client
 from fastmcp.client.transports import ClientTransport
 from fastmcp.exceptions import ToolError
-from fastmcp_events import EventOccurrence, EventSubscription, models
+from fastmcp_events import EventOccurrence
 
-from mcp_harness.client.events import (
-    PROTOCOL_ERROR,
-    RETRY_INTERVAL_SECONDS,
-    Connection,
-    ServerLostError,
-    Sleep,
-    UnavailableError,
-)
 from mcp_harness.contract import (
     GET_TASK,
+    PROTOCOL_ERROR,
     TASK_COMPLETED,
+    Loss,
+    Session,
     Task,
     get_task_arguments,
-    subscribe,
     task_completed_from,
     task_from_result,
 )
@@ -38,45 +31,45 @@ class NotFoundError(UnreadableError):
     """The server could not find the requested task."""
 
 
+class Occurrences(Protocol):
+    """What a subscription reads: occurrences, as a closable generator."""
+
+    def __aiter__(self) -> AsyncGenerator[EventOccurrence]:
+        """Iterate the occurrences as they arrive."""
+        ...
+
+
 @final
 class Subscription:
     """The IDs of completed tasks as they arrive.
 
-    Iteration ends when the MCP server is lost. A subscription from
-    `TaskServer.follow` resumes instead.
+    A subscription from `TaskServer.subscribe` ends when the MCP server is lost.
+    One from `TaskServer.follow` resumes instead.
     """
 
-    def __init__(self, occurrences: AsyncGenerator[EventOccurrence]) -> None:
+    def __init__(self, occurrences: Occurrences) -> None:
         """Read the task IDs from `occurrences`."""
         self._occurrences = occurrences
 
     async def __aiter__(self) -> AsyncGenerator[str]:
-        """Yield each task ID; a lost server ends the iteration."""
-        async with aclosing(self._occurrences):
-            with suppress(ServerLostError):
-                async for occurrence in self._occurrences:
-                    yield task_completed_from(occurrence).task_id
+        """Yield each task ID."""
+        async with aclosing(aiter(self._occurrences)) as occurrences:
+            async for occurrence in occurrences:
+                yield task_completed_from(occurrence).task_id
 
 
 @final
 class TaskServer:
-    """Completion questions answered over the events connection."""
+    """Completion questions answered over the MCP session."""
 
     def __init__[TransportT: ClientTransport](
-        self, connection: Connection[TransportT], *, sleep: Sleep = asyncio.sleep
+        self, session: Session[TransportT]
     ) -> None:
-        """Ask through `connection`, which replaces a dead client.
-
-        `sleep` paces `follow`'s attempts to resume while the server is away.
-        """
-        self._sleep: Sleep = sleep
-        self._open: Callable[[], Awaitable[AsyncGenerator[EventOccurrence]]] = partial(
-            self._open_on, connection
+        """Ask through `session`, which replaces a lost client."""
+        self._get: Callable[[str], Awaitable[Task]] = partial(self._get_on, session)
+        self._feed: Callable[[Loss], Awaitable[Occurrences]] = partial(
+            self._feed_on, session
         )
-        self._get: Callable[[str], Awaitable[Task]] = partial(self._get_on, connection)
-        self._reopen: Callable[
-            [str | None], Awaitable[AsyncGenerator[EventOccurrence]]
-        ] = partial(self._reopen_on, connection)
 
     async def get(self, task_id: str) -> Task:
         """Call get_task on the server."""
@@ -92,57 +85,28 @@ class TaskServer:
 
         The subscription ends when the server is lost.
         """
-        return Subscription(await self._open())
+        return Subscription(await self._feed("end"))
 
     async def follow(self) -> Subscription:
         """Subscribe to task.completed from the server's current position.
 
         The subscription survives the loss of the server: it resumes from where
-        the lost one stopped, waiting `RETRY_INTERVAL_SECONDS` between attempts
-        for as long as the server stays away. A failure while the client is
-        connected propagates, and a clean end while it is connected ends it.
+        the lost one stopped, trying again every interval for as long as the
+        server stays away. A failure while the client is connected propagates.
         """
-        return Subscription(self._followed(await self._open()))
-
-    async def _followed(
-        self, occurrences: AsyncGenerator[EventOccurrence]
-    ) -> AsyncGenerator[EventOccurrence]:
-        """Yield the occurrences, resuming from the cursor after a lost server."""
-        while True:
-            try:
-                async with aclosing(occurrences):
-                    async for occurrence in occurrences:
-                        yield occurrence
-            except ServerLostError as lost:
-                occurrences = await self._reopened(lost.cursor)
-            else:
-                return
-
-    async def _reopened(self, cursor: str | None) -> AsyncGenerator[EventOccurrence]:
-        """Subscribe again after `cursor`, however long the server stays away."""
-        while True:
-            try:
-                return await self._reopen(cursor)
-            except UnavailableError:
-                await self._sleep(RETRY_INTERVAL_SECONDS)
+        return Subscription(await self._feed("retry"))
 
     @classmethod
     async def _get_on[TransportT: ClientTransport](
-        cls, connection: Connection[TransportT], task_id: str
+        cls, session: Session[TransportT], task_id: str
     ) -> Task:
-        return await connection.call(partial(cls._fetch, task_id))
+        return await session.call(partial(cls._fetch, task_id))
 
-    @classmethod
-    async def _open_on[TransportT: ClientTransport](
-        cls, connection: Connection[TransportT]
-    ) -> AsyncGenerator[EventOccurrence]:
-        return await connection.subscribe(cls._subscription)
-
-    @classmethod
-    async def _reopen_on[TransportT: ClientTransport](
-        cls, connection: Connection[TransportT], cursor: str | None
-    ) -> AsyncGenerator[EventOccurrence]:
-        return await connection.subscribe(partial(cls._resumed, cursor))
+    @staticmethod
+    async def _feed_on[TransportT: ClientTransport](
+        session: Session[TransportT], on_loss: Loss
+    ) -> Occurrences:
+        return await session.follow(TASK_COMPLETED, on_loss=on_loss)
 
     @staticmethod
     async def _fetch[TransportT: ClientTransport](
@@ -150,32 +114,3 @@ class TaskServer:
     ) -> Task:
         arguments = get_task_arguments(task_id)
         return task_from_result(await client.call_tool(GET_TASK, arguments))
-
-    @staticmethod
-    async def _subscription[TransportT: ClientTransport](
-        client: Client[TransportT],
-    ) -> EventSubscription:
-        """Subscribe to task.completed from the server's current position.
-
-        A push subscription opens its stream only once it is iterated. Taking the
-        cursor first means no completion in between is missed.
-
-        Polling without a cursor returns no events, only the current position.
-        `poll_events_mcp` takes an unparameterized `Client`, which strict type
-        checking rejects, so this sends the same request through the session.
-        """
-        request = models.PollEventsRequest(
-            params=models.PollEventsParams(name=TASK_COMPLETED)
-        )
-        position = await client.session.send_request(request, models.PollEventsResult)
-        return subscribe(client, TASK_COMPLETED, cursor=position.cursor)
-
-    @staticmethod
-    def _resumed[TransportT: ClientTransport](
-        cursor: str | None, client: Client[TransportT]
-    ) -> Awaitable[EventSubscription]:
-        """Subscribe from `cursor` as an awaitable, which the connection opens.
-
-        Subscribing has nothing to wait for, so the awaitable resolves at once.
-        """
-        return asyncio.sleep(0, subscribe(client, TASK_COMPLETED, cursor=cursor))

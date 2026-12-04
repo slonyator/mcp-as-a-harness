@@ -10,9 +10,9 @@ import time
 
 import pytest
 
-from mcp_harness.client.events import Connection
 from mcp_harness.contract import (
     GET_TASK,
+    Session,
     Task,
     get_task_arguments,
     task_from_result,
@@ -45,7 +45,7 @@ def streamed(stack: Stack) -> Streamed:
 
 
 async def _get_task(stack: Stack, task_id: str) -> Task:
-    async with Connection.http(stack.url) as client:
+    async with Session.http(stack.url) as client:
         return task_from_result(
             await client.call_tool(GET_TASK, get_task_arguments(task_id))
         )

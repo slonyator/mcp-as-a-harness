@@ -5,47 +5,40 @@ import os
 from functools import partial
 
 import logfire
-from fastmcp import Client
-from fastmcp.client.transports import StreamableHttpTransport
 from fastmcp.skills import SkillsClientExtension
 from fastmcp_events import EventsClientExtension
 from pydantic_ai.exceptions import UserError
 
 from mcp_harness import telemetry
-from mcp_harness.server_agent.consumer import TaskAgent, build_agent, consume
-from mcp_harness.server_agent.settings import SettingsError, load_settings
-from mcp_harness.server_agent.startup import ConnectionFailedError, run_connected
-
-
-def http_client(url: str) -> Client[StreamableHttpTransport]:
-    """Build an HTTP MCP client with the Events and Skills extensions."""
-    extensions = [EventsClientExtension(), SkillsClientExtension()]
-    return Client(StreamableHttpTransport(url), extensions=extensions)
-
-
-async def _consume(client: Client[StreamableHttpTransport], agent: TaskAgent) -> None:
-    await consume(client, agent)
-
-
-async def serve(url: str, agent: TaskAgent, attempts: int) -> None:
-    """Connect to the MCP server and consume task.created forever."""
-    await run_connected(
-        partial(http_client, url), partial(_consume, agent=agent), attempts=attempts
-    )
+from mcp_harness.contract import Session, UnavailableError
+from mcp_harness.server_agent.events import Listener
+from mcp_harness.server_agent.settings import InvalidError, Settings
+from mcp_harness.server_agent.tasks import Agent
 
 
 def main() -> None:
-    """Configure telemetry, validate the environment and run the consumer."""
+    """Configure telemetry, validate the environment and run the listener."""
     telemetry.configure("server-agent")
     logfire.instrument_pydantic_ai()
     try:
-        settings = load_settings(os.environ)
-        agent = build_agent(settings.model)
-    except (SettingsError, UserError) as error:
+        settings = Settings.load(os.environ)
+        agent = Agent(settings.model)
+    except (InvalidError, UserError) as error:
         raise SystemExit(str(error)) from error
+
+    extensions = [EventsClientExtension(), SkillsClientExtension()]
+    session = Session(
+        partial(Session.http, settings.mcp_url, *extensions),
+        attempts=settings.connect_attempts,
+    )
+
+    async def listen() -> None:
+        async with session:
+            await Listener(session, agent).run()
+
     try:
-        asyncio.run(serve(settings.mcp_url, agent, settings.connect_attempts))
-    except ConnectionFailedError as error:
+        asyncio.run(listen())
+    except UnavailableError as error:
         raise SystemExit(str(error)) from error
 
 

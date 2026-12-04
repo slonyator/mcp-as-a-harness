@@ -40,8 +40,8 @@ e2e:
 TELEMETRY_TESTS ?= tests/integration
 
 test-telemetry:
-	@run_id="$$(date -u +%Y%m%dT%H%M%SZ)-$$(git rev-parse --short HEAD)"; \
-	sha="$$(git rev-parse HEAD)"; branch="$$(git rev-parse --abbrev-ref HEAD)"; \
+	@sha="$$(git rev-parse HEAD)"; branch="$$(git rev-parse --abbrev-ref HEAD)"; \
+	run_id="$$(uv run --locked python -m tests.run_id "$$branch" "$$(git rev-parse --short HEAD)")"; \
 	echo "telemetry run $$run_id started $$(date -u +%FT%TZ) on $$branch"; \
 	status=0; \
 	env -u LOGFIRE_TOKEN LOGFIRE_ENVIRONMENT=test MCP_HARNESS_SEND_TELEMETRY=1 TELEMETRY_RUN_ID="$$run_id" \

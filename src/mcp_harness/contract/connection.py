@@ -1,0 +1,419 @@
+"""One MCP session that is replaced when it is lost."""
+
+import asyncio
+from collections.abc import AsyncGenerator, Awaitable, Callable
+from contextlib import (
+    AbstractAsyncContextManager,
+    AsyncExitStack,
+    aclosing,
+    asynccontextmanager,
+    suppress,
+)
+from functools import partial
+from types import TracebackType
+from typing import Final, Literal, Self, final
+
+import httpx2
+import logfire
+from fastmcp import Client
+from fastmcp.client.transports import ClientTransport, StreamableHttpTransport
+from fastmcp.exceptions import ToolError
+from fastmcp_events import EventOccurrence, EventSubscription, models
+from mcp import MCPError
+from mcp.client.extension import ClientExtension
+
+from mcp_harness.contract.tasks import Unconfirmed, subscribe
+
+RETRY_INTERVAL_SECONDS: Final = 1.0
+ACTIVATION_POLL_SECONDS: Final = 0.01
+
+PROTOCOL_ERROR: Final[type[Exception]] = MCPError
+"""What a request raises for an error response, a timeout or a closed connection.
+
+The MCP SDK's protocol error, as a type the strict modules can name.
+"""
+
+type Sleep = Callable[[float], Awaitable[None]]
+type Loss = Literal["end", "resume", "retry"]
+"""What following an event does when its server is lost.
+
+`end` ends the iteration. `resume` continues from the cursor on a new session and
+raises `UnavailableError` when none can be had; it also continues when a stream
+ends or raises a `RuntimeError` on a connected client. `retry` continues from the
+cursor on a new session, one round every `RETRY_INTERVAL_SECONDS`, for as long as
+the server stays away.
+"""
+
+CLOSED_MESSAGE: Final = "Connection closed"
+"""What the SDK answers a request that was open when its connection closed."""
+
+LOST_ERRORS: Final = (
+    RuntimeError,
+    httpx2.TransportError,
+    httpx2.HTTPStatusError,
+    PROTOCOL_ERROR,
+)
+"""What a client raises when it connects to, or leaves, a server that is gone."""
+
+
+class UnavailableError(Exception):
+    """The MCP server stayed unreachable for every allowed attempt."""
+
+
+type Opened[TransportT: ClientTransport] = tuple[Client[TransportT], EventSubscription]
+
+
+@final
+class Feed[TransportT: ClientTransport]:
+    """The occurrences of one event type, continuing from a cursor after a loss.
+
+    Iterating again after `UnavailableError` continues from `cursor`. A feed that
+    ends on loss stays bound to the client that gave its position and ends
+    when that client is gone before its first subscription. Only for `resume`,
+    a stream that ends or raises a `RuntimeError` while its client is connected
+    is a loss too, continued after one `RETRY_INTERVAL_SECONDS` pause.
+    Otherwise the iteration ends when such a stream ends and raises what it
+    raised.
+    """
+
+    def __init__(
+        self,
+        open_from: Callable[[str | None], Awaitable[Opened[TransportT] | None]],
+        lost: Callable[[Client[TransportT], Exception | None], Awaitable[bool]],
+        sleep: Sleep,
+        cursor: str | None,
+        on_loss: Loss,
+    ) -> None:
+        """Follow from `cursor`, subscribing with `open_from`."""
+        self._open_from = open_from
+        self._lost = lost
+        self._sleep = sleep
+        self._cursor = cursor
+        self._on_loss: Loss = on_loss
+        self._subscription: EventSubscription | None = None
+
+    async def wait_active(self) -> None:
+        """Wait until the server has activated a stream of this feed."""
+        while True:
+            subscription = self._subscription
+            if subscription is not None and not isinstance(
+                subscription.cursor, Unconfirmed | None
+            ):
+                return
+            await asyncio.sleep(ACTIVATION_POLL_SECONDS)
+
+    @property
+    def cursor(self) -> str | None:
+        """Where a new stream continues: at or before the last occurrence."""
+        return self._cursor
+
+    async def __aiter__(self) -> AsyncGenerator[EventOccurrence]:
+        """Yield the occurrences as they arrive.
+
+        Raises:
+            UnavailableError: The server was lost and `on_loss` is `resume`.
+        """
+        while True:
+            opened = await self._opened()
+            if opened is None:
+                return
+            client, subscription = opened
+            self._subscription = subscription
+            async with aclosing(self._drained(client, subscription)) as drained:
+                async for occurrence in drained:
+                    yield occurrence
+            if not await self._continues(client, subscription):
+                return
+
+    async def _continues(
+        self, client: Client[TransportT], subscription: EventSubscription
+    ) -> bool:
+        """Whether to subscribe again after the stream ended on `client`."""
+        if await self._lost(client, None):
+            return self._on_loss != "end"
+        if self._on_loss != "resume":
+            return False
+        await self._resubscribe(subscription)
+        return True
+
+    async def _opened(self) -> Opened[TransportT] | None:
+        """The next subscription; None when there is none to be had.
+
+        A pause and another round follow each failure when `on_loss` is `retry`.
+        """
+        while True:
+            try:
+                return await self._open_from(self._cursor)
+            except UnavailableError:
+                if self._on_loss != "retry":
+                    raise
+            await self._sleep(RETRY_INTERVAL_SECONDS)
+
+    async def _drained(
+        self, client: Client[TransportT], subscription: EventSubscription
+    ) -> AsyncGenerator[EventOccurrence]:
+        """Yield the subscription's occurrences; a failure of a live client raises.
+
+        Only a `RuntimeError` of the stream, which includes a backlog overflow, is
+        a drop to resume from; a protocol error is the server's answer and ends
+        the iteration with it.
+        """
+        try:
+            async with aclosing(aiter(subscription)) as occurrences:
+                async for occurrence in occurrences:
+                    yield occurrence
+        except Exception as error:
+            if await self._lost(client, error):
+                return
+            if self._on_loss != "resume" or not isinstance(error, RuntimeError):
+                raise
+            logfire.exception(
+                "event stream failed {event_type}", event_type=subscription.name
+            )
+        finally:
+            self._cursor = subscription.cursor or self._cursor
+
+    async def _resubscribe(self, subscription: EventSubscription) -> None:
+        """Pause, then let the loop subscribe again from the cursor."""
+        logfire.warning(
+            "resubscribing to {event_type} from {cursor}",
+            event_type=subscription.name,
+            cursor=self._cursor,
+        )
+        await self._sleep(RETRY_INTERVAL_SECONDS)
+
+
+@final
+class Session[TransportT: ClientTransport]:
+    """The client of one MCP server, replaced by a fresh one after it was lost.
+
+    A client that lost its server never recovers, so the next call reconnects.
+    """
+
+    def __init__(
+        self,
+        connect: Callable[[], AbstractAsyncContextManager[Client[TransportT]]],
+        *,
+        attempts: int,
+        sleep: Sleep = asyncio.sleep,
+    ) -> None:
+        """Connect with `connect`, trying up to `attempts` times each round."""
+        self._connect = connect
+        self._attempts = attempts
+        self._sleep = sleep
+        self._stack = AsyncExitStack()
+        self._client: Client[TransportT] | None = None
+        self._reconnecting: asyncio.Task[Client[TransportT]] | None = None
+
+    @staticmethod
+    @asynccontextmanager
+    async def http(
+        url: str, *extensions: ClientExtension
+    ) -> AsyncGenerator[Client[StreamableHttpTransport]]:
+        """Connect a Streamable HTTP client with `extensions`."""
+        client = Client(StreamableHttpTransport(url), extensions=extensions)
+        async with client:
+            yield client
+
+    async def __aenter__(self) -> Self:
+        """Make the first connection.
+
+        Raises:
+            UnavailableError: No attempt connected.
+        """
+        self._client, _attempt = await self._enter()
+        return self
+
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
+        """Close the session."""
+        await self.aclose()
+
+    async def aclose(self) -> None:
+        """Stop reconnecting and close the client, even one whose server is gone."""
+        if self._reconnecting is not None:
+            _ = self._reconnecting.cancel()
+            await self._settle(self._reconnecting)
+        await self._close_client()
+
+    async def call[ResultT](
+        self, operation: Callable[[Client[TransportT]], Awaitable[ResultT]]
+    ) -> ResultT:
+        """Run `operation` on a connected client, replacing a lost one first.
+
+        An operation that loses its client runs once more on a new one. A
+        `ToolError` is the server's answer and passes through, as does any error
+        raised while the client stays connected.
+
+        Raises:
+            UnavailableError: No client could connect, or the new one was lost too.
+        """
+        client = await self._live_client()
+        try:
+            return await operation(client)
+        except ToolError:
+            raise
+        except Exception as error:
+            if not await self._lost(client, error):
+                raise
+        return await self._rerun(operation)
+
+    async def follow(
+        self,
+        event_type: str,
+        *,
+        on_loss: Loss = "resume",
+        cursor: str | None = None,
+    ) -> Feed[TransportT]:
+        """Follow `event_type` from `cursor`, by default from the server's position now.
+
+        The position is taken before this returns, so no event after the call is
+        missed even if the iteration starts later.
+
+        Raises:
+            UnavailableError: No client could connect, or the new one was lost too.
+        """
+        if cursor is None:
+            cursor = await self.call(partial(self._position, event_type))
+        bound = self._client if on_loss == "end" else None
+        return Feed(
+            partial(self._open, event_type, bound),
+            self._lost,
+            self._sleep,
+            cursor,
+            on_loss,
+        )
+
+    async def _open(
+        self,
+        event_type: str,
+        bound: Client[TransportT] | None,
+        cursor: str | None,
+    ) -> Opened[TransportT] | None:
+        if bound is not None and (
+            bound is not self._client or not bound.is_connected()
+        ):
+            return None
+        return await self.call(partial(self._subscribed, event_type, cursor))
+
+    @staticmethod
+    async def _subscribed(
+        event_type: str, cursor: str | None, client: Client[TransportT]
+    ) -> Opened[TransportT]:
+        """Subscribe on `client`; nothing is sent until the stream is iterated."""
+        return (client, subscribe(client, event_type, cursor=cursor))
+
+    @staticmethod
+    async def _position(event_type: str, client: Client[TransportT]) -> str | None:
+        """The server's position in `event_type` now.
+
+        Polling without a cursor returns no events, only the position.
+        `poll_events_mcp` takes an unparameterized `Client`, which strict type
+        checking rejects, so this sends the same request through the session.
+        """
+        request = models.PollEventsRequest(
+            params=models.PollEventsParams(name=event_type)
+        )
+        position = await client.session.send_request(request, models.PollEventsResult)
+        return position.cursor
+
+    async def _rerun[ResultT](
+        self, operation: Callable[[Client[TransportT]], Awaitable[ResultT]]
+    ) -> ResultT:
+        client = await self._live_client()
+        try:
+            return await operation(client)
+        except ToolError:
+            raise
+        except Exception as error:
+            if not await self._lost(client, error):
+                raise
+            raise UnavailableError from error
+
+    @staticmethod
+    def _closed(error: Exception | None) -> bool:
+        return isinstance(error, PROTOCOL_ERROR) and str(error) == CLOSED_MESSAGE
+
+    async def _lost(self, client: Client[TransportT], error: Exception | None) -> bool:
+        """Whether `client` has lost its server, given the `error` it raised.
+
+        A request that fails because the connection closed is a loss even when
+        the client has not noticed it yet; the client is then closed.
+        """
+        lost = not client.is_connected() or self._closed(error)
+        if lost and client is self._client:
+            await self._mark_lost()
+        return lost
+
+    @staticmethod
+    async def _settle[ResultT](task: asyncio.Task[ResultT]) -> None:
+        """Wait until `task` is done, without raising its error or cancelling it."""
+        _done, _pending = await asyncio.wait([task])
+
+    async def _close_client(self) -> None:
+        """Close the client, whose server may be gone.
+
+        `suppress` also removes these errors from an exception group.
+        """
+        stack, self._stack = self._stack, AsyncExitStack()
+        self._client = None
+        with suppress(*LOST_ERRORS):
+            await stack.aclose()
+
+    async def _enter(self) -> tuple[Client[TransportT], int]:
+        """Connect until it succeeds; return the client and its attempt.
+
+        `suppress` also removes the connection errors from an exception group.
+
+        Raises:
+            UnavailableError: Every allowed attempt failed.
+        """
+        for attempt in range(1, self._attempts + 1):
+            with suppress(*LOST_ERRORS):
+                client = await self._stack.enter_async_context(self._connect())
+                return client, attempt
+            logfire.warning(
+                "connection attempt {attempt} of {attempts} failed",
+                attempt=attempt,
+                attempts=self._attempts,
+            )
+            if attempt < self._attempts:
+                await self._sleep(RETRY_INTERVAL_SECONDS)
+        msg = f"could not connect to the MCP server after {self._attempts} attempts"
+        raise UnavailableError(msg)
+
+    async def _live_client(self) -> Client[TransportT]:
+        """The connected client, awaiting a reconnect when there is none.
+
+        One reconnect runs per outage episode, whoever notices it first. A
+        cancelled caller stops waiting; the reconnect goes on for the others.
+        A reconnect cancelled meanwhile means the session was closed.
+        """
+        if self._client is not None and self._client.is_connected():
+            return self._client
+        reconnecting = self._reconnecting
+        if reconnecting is None or reconnecting.done():
+            reconnecting = asyncio.create_task(self._reconnect())
+            self._reconnecting = reconnecting
+        await self._settle(reconnecting)
+        if reconnecting.cancelled():
+            raise UnavailableError
+        return reconnecting.result()
+
+    async def _reconnect(self) -> Client[TransportT]:
+        """Open a new client in place of the lost one."""
+        await self._mark_lost()
+        self._client, attempt = await self._enter()
+        logfire.info("MCP events connection reopened", attempt=attempt)
+        return self._client
+
+    async def _mark_lost(self) -> None:
+        """Log the loss and close the client, once until the next reconnect."""
+        if self._client is None:
+            return
+        logfire.warning("MCP events connection lost")
+        await self._close_client()

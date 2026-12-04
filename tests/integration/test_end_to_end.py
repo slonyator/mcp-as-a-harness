@@ -3,6 +3,7 @@
 import asyncio
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
+from functools import partial
 from typing import Final
 
 import pytest
@@ -12,10 +13,10 @@ from logfire.testing import CaptureLogfire
 from pydantic import TypeAdapter
 
 from mcp_harness.client.api import App
-from mcp_harness.contract import Task
+from mcp_harness.contract import Session, Task
 from mcp_harness.mcp_server import create_server
 from mcp_harness.mcp_server.timer import AUTONOMOUS_DESCRIPTION
-from mcp_harness.server_agent.consumer import consume
+from mcp_harness.server_agent.events import Listener
 from tests.conftest import EVENT_TIMEOUT, connect, tolerate_unclosed_push_stream
 from tests.spans import logs
 from tests.support.asgi import serving
@@ -76,17 +77,15 @@ async def event_agent(
     server: FastMCP[None], model: RecordingModel
 ) -> AsyncGenerator[None]:
     """Run the event agent against `server` for the length of the block."""
-    ready = asyncio.Event()
-    async with connect_agent(server) as agent_client:
-        consumer = asyncio.create_task(
-            consume(agent_client, model.agent(), ready=ready)
-        )
+    async with Session(partial(connect_agent, server), attempts=1) as session:
+        listener = Listener(session, model.agent())
+        running = asyncio.create_task(listener.run())
         async with asyncio.timeout(EVENT_TIMEOUT):
-            _ = await ready.wait()
+            _ = await listener.ready.wait()
         yield
-        _ = consumer.cancel()
+        _ = running.cancel()
         with pytest.raises(asyncio.CancelledError):
-            await consumer
+            await running
 
 
 def client_app(server: FastMCP[None], scripted: CreateTaskModel) -> FastAPI:

@@ -9,7 +9,9 @@ handles the loss by reconnecting, so it should show a warning.
 The decision is made on that outcome, when the SDK sets the status: for the
 `CONNECTION_CLOSED` code the span gets the warning level and keeps its unset
 status. Every other status, such as another error code or an exception, is set
-as before. Only the spans of `events/stream` requests are looked at.
+as before. Only the spans of `events/stream` requests are looked at, found by the
+`mcp.method.name` attribute the SDK sets when it starts the span, not by the
+span's name.
 """
 
 from collections.abc import Callable
@@ -23,7 +25,8 @@ from opentelemetry.sdk.trace import Span, SpanProcessor
 from opentelemetry.trace import Status, StatusCode
 
 type SetStatus = Callable[[Status | StatusCode, str | None], None]
-_STREAM_SPAN_PREFIX: Final = "MCP send events/stream"
+_METHOD: Final = "mcp.method.name"
+_STREAM_METHOD: Final = "events/stream"
 _RESPONSE_CODE: Final = "rpc.response.status_code"
 _CONNECTION_CLOSED: Final = "-32000"
 """The JSON-RPC code of a connection that closed with the request still open."""
@@ -65,7 +68,9 @@ class StreamLoss(SpanProcessor):
         The span is this one request's own; replacing the method on it leaves
         every other span, and the SDK's class, as they are.
         """
-        if not (self.enabled and span.name.startswith(_STREAM_SPAN_PREFIX)):
+        if not (
+            self.enabled and (span.attributes or {}).get(_METHOD) == _STREAM_METHOD
+        ):
             return
         set_status = cast("SetStatus", span.set_status)
         decide = partial(self._decide, span, set_status)

@@ -1,6 +1,5 @@
 import asyncio
-from collections.abc import AsyncGenerator
-from contextlib import aclosing, asynccontextmanager
+from contextlib import aclosing
 from typing import final, override
 
 import pytest
@@ -12,7 +11,6 @@ from fastmcp_events import EventsExtension
 from mcp_types import CallToolRequestParams
 from pydantic import BaseModel, JsonValue
 
-from mcp_harness.client.events import RETRY_INTERVAL_SECONDS, Connection
 from mcp_harness.client.gateway import (
     NotFoundError,
     Subscription,
@@ -23,13 +21,13 @@ from mcp_harness.contract import (
     CREATE_TASK,
     GET_TASK,
     TASK_COMPLETED,
+    Session,
     create_task_arguments,
     task_from_result,
 )
 from mcp_harness.mcp_server import create_server
 from tests.conftest import (
     EVENT_TIMEOUT,
-    InMemoryClient,
     connect,
     tolerate_unclosed_push_stream,
 )
@@ -72,61 +70,6 @@ def malformed_server() -> tuple[FastMCP[None], EventsExtension]:
 
 
 @final
-class Outage:
-    """A server that refuses connections until `away_for` pauses have passed.
-
-    The pause that ends the outage also completes a task, so that task
-    completes while the server is away.
-    """
-
-    def __init__(
-        self, server: FastMCP[None], worker: InMemoryClient, *, away_for: int
-    ) -> None:
-        self.server = server
-        self.worker = worker
-        self.away_for = away_for
-        self.down = False
-        self.sleeps: list[float] = []
-        self.missed: str | None = None
-
-    @asynccontextmanager
-    async def connect(self) -> AsyncGenerator[InMemoryClient]:
-        if self.down:
-            msg = "Client failed to connect: All connection attempts failed"
-            raise RuntimeError(msg)
-        async with connect(self.server) as client:
-            yield client
-
-    async def sleep(self, seconds: float) -> None:
-        self.sleeps.append(seconds)
-        if len(self.sleeps) == self.away_for:
-            missed = await create_and_complete(self.worker, "Missed.")
-            self.missed = missed.task_id
-            self.down = False
-
-
-async def follow_through_outage(away_for: int) -> tuple[list[str], Outage]:
-    server = create_server()
-    async with connect(server) as worker:
-        outage = Outage(server, worker, away_for=away_for)
-        async with Connection(outage.connect, attempts=1) as events:
-            following = await TaskServer(events, sleep=outage.sleep).follow()
-            _ = await create_and_complete(worker, "First.")
-            received: list[str] = []
-            with tolerate_unclosed_push_stream():
-                async with (
-                    aclosing(aiter(following)) as task_ids,
-                    asyncio.timeout(EVENT_TIMEOUT),
-                ):
-                    received.append(await anext(task_ids))
-                    outage.down = True
-                    await events.aclose()
-                    while outage.missed is None or received[-1] != outage.missed:
-                        received.append(await anext(task_ids))
-    return (received, outage)
-
-
-@final
 class InvalidResult(Middleware):
     """Answer get_task with content that breaks the tool's schema."""
 
@@ -147,7 +90,7 @@ class TestGet:
     async def test_returns_the_task_as_stored_on_the_server(self) -> None:
         server = create_server()
         async with (
-            Connection(lambda: connect(server), attempts=1) as events,
+            Session(lambda: connect(server), attempts=1) as events,
             connect(server) as worker,
         ):
             created = task_from_result(
@@ -160,7 +103,7 @@ class TestGet:
     @pytest.mark.asyncio
     async def test_raises_the_servers_answer_for_an_unknown_task(self) -> None:
         server = create_server()
-        async with Connection(lambda: connect(server), attempts=1) as events:
+        async with Session(lambda: connect(server), attempts=1) as events:
             with pytest.raises(NotFoundError, match="Unknown task_id: nope") as raised:
                 _ = await TaskServer(events).get("nope")
         assert isinstance(raised.value.__cause__, ToolError)
@@ -171,7 +114,7 @@ class TestGet:
     ) -> None:
         server = create_server()
         server.add_middleware(InvalidResult())
-        async with Connection(lambda: connect(server), attempts=1) as events:
+        async with Session(lambda: connect(server), attempts=1) as events:
             with pytest.raises(UnreadableError) as raised:
                 _ = await TaskServer(events).get("any")
         assert isinstance(raised.value.__cause__, RuntimeError)
@@ -180,33 +123,37 @@ class TestGet:
 class TestSubscribe:
     @pytest.mark.asyncio
     async def test_delivers_only_completions_after_the_call(self) -> None:
-        server = create_server()
-        async with (
-            Connection(lambda: connect(server), attempts=1) as events,
-            connect(server) as worker,
-        ):
-            _ = await create_and_complete(worker, "Before.")
-            subscription = await TaskServer(events).subscribe()
-            after = await create_and_complete(worker, "After.")
+        with tolerate_unclosed_push_stream():
+            server = create_server()
+            async with (
+                Session(lambda: connect(server), attempts=1) as events,
+                connect(server) as worker,
+            ):
+                _ = await create_and_complete(worker, "Before.")
+                subscription = await TaskServer(events).subscribe()
+                after = await create_and_complete(worker, "After.")
 
-            assert await take_through(subscription, after.task_id) == [after.task_id]
+                assert await take_through(subscription, after.task_id) == [
+                    after.task_id
+                ]
 
     @pytest.mark.asyncio
     async def test_raises_a_failure_of_its_stream_while_the_server_is_there(
         self,
     ) -> None:
-        server, emitter = malformed_server()
-        async with Connection(lambda: connect(server), attempts=1) as events:
-            subscription = await TaskServer(events).subscribe()
-            await emitter.emit(Malformed(other=1), event_id="x")
+        with tolerate_unclosed_push_stream():
+            server, emitter = malformed_server()
+            async with Session(lambda: connect(server), attempts=1) as events:
+                subscription = await TaskServer(events).subscribe()
+                await emitter.emit(Malformed(other=1), event_id="x")
 
-            with pytest.raises(ValueError, match="task_id"):
-                _ = await drain(subscription)
+                with pytest.raises(ValueError, match="task_id"):
+                    _ = await drain(subscription)
 
     @pytest.mark.asyncio
     async def test_ends_cleanly_when_the_server_goes_away(self) -> None:
         server = create_server()
-        async with Connection(lambda: connect(server), attempts=1) as events:
+        async with Session(lambda: connect(server), attempts=1) as events:
             subscription = await TaskServer(events).subscribe()
             with tolerate_unclosed_push_stream():
                 draining = asyncio.create_task(drain(subscription))
@@ -219,30 +166,14 @@ class TestSubscribe:
 
 class TestFollow:
     @pytest.mark.asyncio
-    async def test_continues_after_a_server_loss_without_missing_a_completion(
-        self,
-    ) -> None:
-        received, outage = await follow_through_outage(away_for=1)
-
-        assert outage.missed is not None
-        assert received[-1] == outage.missed
-
-    @pytest.mark.asyncio
-    async def test_retries_paced_by_the_sleep_while_the_server_stays_away(
-        self,
-    ) -> None:
-        _received, outage = await follow_through_outage(away_for=3)
-
-        assert outage.sleeps == [RETRY_INTERVAL_SECONDS] * 3
-
-    @pytest.mark.asyncio
     async def test_raises_a_failure_of_its_stream_while_the_client_is_connected(
         self,
     ) -> None:
-        server, emitter = malformed_server()
-        async with Connection(lambda: connect(server), attempts=1) as events:
-            following = await TaskServer(events).follow()
-            await emitter.emit(Malformed(other=1), event_id="x")
+        with tolerate_unclosed_push_stream():
+            server, emitter = malformed_server()
+            async with Session(lambda: connect(server), attempts=1) as events:
+                following = await TaskServer(events).follow()
+                await emitter.emit(Malformed(other=1), event_id="x")
 
-            with pytest.raises(ValueError, match="task_id"):
-                _ = await drain(following)
+                with pytest.raises(ValueError, match="task_id"):
+                    _ = await drain(following)

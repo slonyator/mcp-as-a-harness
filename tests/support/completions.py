@@ -12,9 +12,8 @@ from fastmcp_events import EventsExtension
 from pydantic import BaseModel, ConfigDict, JsonValue, TypeAdapter
 
 from mcp_harness.client.broadcast import Listener
-from mcp_harness.client.events import Connection
 from mcp_harness.client.gateway import TaskServer
-from mcp_harness.contract import TASK_COMPLETED, Task, TaskResult
+from mcp_harness.contract import TASK_COMPLETED, Session, Task, TaskResult
 from tests.conftest import connect, tolerate_unclosed_push_stream
 
 PAYLOAD: Final = TypeAdapter(dict[str, JsonValue])
@@ -111,7 +110,7 @@ async def started(scripted: ScriptedServer) -> AsyncGenerator[Listener]:
     listener = Listener()
     with tolerate_unclosed_push_stream():
         async with (
-            Connection(lambda: connect(scripted.mcp), attempts=1) as events,
-            listener.running(TaskServer(events)),
+            Session(lambda: connect(scripted.mcp), attempts=1) as session,
+            listener.running(TaskServer(session)),
         ):
             yield listener

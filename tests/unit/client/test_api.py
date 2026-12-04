@@ -14,8 +14,7 @@ from logfire.testing import CaptureLogfire
 from pydantic import BaseModel, Field, JsonValue, TypeAdapter
 
 from mcp_harness.client.api import App
-from mcp_harness.client.events import UnreachableError
-from mcp_harness.contract import Task
+from mcp_harness.contract import Task, UnavailableError
 from mcp_harness.mcp_server import create_server
 from tests.conftest import (
     EVENT_TIMEOUT,
@@ -166,7 +165,7 @@ class TestBuild:
             raise RuntimeError(msg)
 
         app = App(unreachable, recording_server(events), "test", attempts=2).build()
-        with pytest.raises(UnreachableError, match="after 2 attempts"):
+        with pytest.raises(UnavailableError, match="after 2 attempts"):
             async with serving(app):
                 pytest.fail("started unexpectedly")
         assert events == ["events client connect", "events client connect"]

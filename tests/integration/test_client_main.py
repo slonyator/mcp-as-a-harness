@@ -6,11 +6,12 @@ import pytest
 import uvicorn
 from fastapi import FastAPI
 from fastmcp.client.transports import ClientTransport
+from mcp.client.extension import ClientExtension
 from pydantic import BaseModel, InstanceOf, TypeAdapter
 
 from mcp_harness.client import __main__ as entry
 from mcp_harness.client.api import App
-from mcp_harness.client.events import Connection
+from mcp_harness.contract import Session
 
 type Call = tuple[str | int | None, ...]
 MODEL = "openai:gpt-test"
@@ -92,12 +93,12 @@ def record(monkeypatch: pytest.MonkeyPatch) -> list[Call]:
     def instrument_pydantic_ai() -> None:
         calls.append(("instrument pydantic-ai",))
 
-    def http(url: str) -> str:
+    def http(url: str, *_extensions: ClientExtension) -> str:
         return f"client for {url}"
 
     monkeypatch.setattr("mcp_harness.telemetry.configure", configure)
     monkeypatch.setattr("logfire.instrument_pydantic_ai", instrument_pydantic_ai)
-    monkeypatch.setattr(Connection, "http", staticmethod(http))
+    monkeypatch.setattr(Session, "http", staticmethod(http))
     for name in VARIABLES:
         monkeypatch.delenv(name, raising=False)
     return calls
