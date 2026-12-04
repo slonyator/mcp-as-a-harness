@@ -9,7 +9,7 @@ from fastmcp import Client
 from fastmcp.client.transports import ClientTransport
 from fastmcp_events import EventOccurrence
 
-from mcp_harness.contract import RETRY_INTERVAL_SECONDS, TASK_CREATED, Feed, Session
+from mcp_harness.contract import TASK_CREATED, Session, UnavailableError
 from mcp_harness.server_agent.tasks import Agent
 
 
@@ -32,25 +32,11 @@ class Listener[TransportT: ClientTransport]:
         feed = await self._session.follow(TASK_CREATED, on_loss="resume")
         logfire.info("subscribed to {event_type}", event_type=TASK_CREATED)
         self.ready.set()
-        while True:
-            try:
-                await self._drain(feed)
-            except RuntimeError:
-                logfire.exception(
-                    "event stream failed {event_type}", event_type=TASK_CREATED
-                )
-            logfire.warning(
-                "resubscribing to {event_type} from {cursor}",
-                event_type=TASK_CREATED,
-                cursor=feed.cursor,
-            )
-            await asyncio.sleep(RETRY_INTERVAL_SECONDS)
+        async for occurrence in feed:
+            await self._session.call(partial(self._process, occurrence))
+        raise UnavailableError
 
     async def _process[ClientT: ClientTransport](
         self, occurrence: EventOccurrence, client: Client[ClientT]
     ) -> None:
         await self._agent.process(client, occurrence)
-
-    async def _drain(self, feed: Feed[TransportT]) -> None:
-        async for occurrence in feed:
-            await self._session.call(partial(self._process, occurrence))

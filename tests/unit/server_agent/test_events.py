@@ -27,7 +27,6 @@ from mcp_harness.contract import (
     task_from_result,
 )
 from mcp_harness.mcp_server import create_server
-from mcp_harness.server_agent import events
 from mcp_harness.server_agent.events import Listener
 from tests.conftest import (
     EVENT_TIMEOUT,
@@ -163,7 +162,7 @@ class TestRun:
 
         model = RecordingModel()
         monkeypatch.setattr(connection, "subscribe", drop_first)
-        monkeypatch.setattr(events, "RETRY_INTERVAL_SECONDS", 0)
+        monkeypatch.setattr(connection, "RETRY_INTERVAL_SECONDS", 0)
         async with running(model) as client:
             [done] = await completed_after(client, "After.")
         [resubscribed] = logs(capfire, "resubscribing to {event_type} from {cursor}")
