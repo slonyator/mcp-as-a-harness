@@ -5,33 +5,12 @@ import os
 from functools import partial
 
 import logfire
-from fastmcp import Client
-from fastmcp.client.transports import StreamableHttpTransport
-from fastmcp.skills import SkillsClientExtension
-from fastmcp_events import EventsClientExtension
 from pydantic_ai.exceptions import UserError
 
 from mcp_harness import telemetry
-from mcp_harness.server_agent.consumer import TaskAgent, build_agent, consume
+from mcp_harness.server_agent.consumer import build_agent, consume
 from mcp_harness.server_agent.settings import InvalidError, Settings
-from mcp_harness.server_agent.startup import ConnectionFailedError, run_connected
-
-
-def http_client(url: str) -> Client[StreamableHttpTransport]:
-    """Build an HTTP MCP client with the Events and Skills extensions."""
-    extensions = [EventsClientExtension(), SkillsClientExtension()]
-    return Client(StreamableHttpTransport(url), extensions=extensions)
-
-
-async def _consume(client: Client[StreamableHttpTransport], agent: TaskAgent) -> None:
-    await consume(client, agent)
-
-
-async def serve(url: str, agent: TaskAgent, attempts: int) -> None:
-    """Connect to the MCP server and consume task.created forever."""
-    await run_connected(
-        partial(http_client, url), partial(_consume, agent=agent), attempts=attempts
-    )
+from mcp_harness.server_agent.startup import Connection, UnreachableError
 
 
 def main() -> None:
@@ -44,8 +23,12 @@ def main() -> None:
     except (InvalidError, UserError) as error:
         raise SystemExit(str(error)) from error
     try:
-        asyncio.run(serve(settings.mcp_url, agent, settings.connect_attempts))
-    except ConnectionFailedError as error:
+        connection = Connection(
+            partial(Connection.http, settings.mcp_url),
+            attempts=settings.connect_attempts,
+        )
+        asyncio.run(connection.run(partial(consume, agent=agent)))
+    except UnreachableError as error:
         raise SystemExit(str(error)) from error
 
 

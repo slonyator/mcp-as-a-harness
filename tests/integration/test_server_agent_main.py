@@ -4,26 +4,27 @@ import importlib.util
 from typing import final
 
 import pytest
-from fastmcp import Client
+from fastmcp import Client, FastMCP
 from fastmcp.client.transports import FastMCPTransport
 
 from mcp_harness.mcp_server import create_server
 from mcp_harness.server_agent import __main__ as entry
-from mcp_harness.server_agent.consumer import TaskAgent, build_agent
-from mcp_harness.server_agent.startup import ConnectionFailedError
+from mcp_harness.server_agent.consumer import TaskAgent
+from mcp_harness.server_agent.startup import Connection
 from tests.conftest import InMemoryClient
+from tests.support.unreachable import down_server
 
 type Step = tuple[str, ...]
 
 
 @final
 class Entry:
-    """Typed fakes for the entry point's collaborators, recording each step."""
+    """Records each step of the entry point; connects to `server`."""
 
-    def __init__(self, failure: Exception | None) -> None:
+    def __init__(self, server: FastMCP[None]) -> None:
         self.steps: list[Step] = []
+        self.server = server
         self.agents: list[TaskAgent] = []
-        self.failure = failure
 
     def configure(self, service_name: str) -> None:
         self.steps.append(("configure", service_name))
@@ -31,20 +32,25 @@ class Entry:
     def instrument_pydantic_ai(self) -> None:
         self.steps.append(("instrument",))
 
-    async def serve(self, url: str, agent: TaskAgent, attempts: int) -> None:
+    def http(self, url: str) -> InMemoryClient:
+        self.steps.append(("connect", url))
+        return Client(FastMCPTransport(self.server))
+
+    async def consume(self, client: InMemoryClient, *, agent: TaskAgent) -> None:
+        assert client.is_connected()
         self.agents.append(agent)
-        self.steps.append(("serve", url, str(attempts)))
-        if self.failure is not None:
-            raise self.failure
+        self.steps.append(("consume",))
 
 
 def record(
-    monkeypatch: pytest.MonkeyPatch, failure: Exception | None = None
+    monkeypatch: pytest.MonkeyPatch, server: FastMCP[None] | None = None
 ) -> list[Step]:
-    fakes = Entry(failure)
+    fakes = Entry(server or create_server())
     monkeypatch.setattr("mcp_harness.telemetry.configure", fakes.configure)
     monkeypatch.setattr("logfire.instrument_pydantic_ai", fakes.instrument_pydantic_ai)
-    monkeypatch.setattr(entry, "serve", fakes.serve)
+    monkeypatch.setattr(Connection, "http", staticmethod(fakes.http))
+    monkeypatch.setattr(Connection, "RETRY_DELAY_SECONDS", 0.0)
+    monkeypatch.setattr(entry, "consume", fakes.consume)
     for name in ("MCP_HARNESS_MCP_URL", "MCP_HARNESS_CONNECT_ATTEMPTS"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("MCP_HARNESS_MODEL", "test")
@@ -59,7 +65,8 @@ def test_main_configures_before_instrumenting_and_serving(
     assert steps == [
         ("configure", "server-agent"),
         ("instrument",),
-        ("serve", "http://127.0.0.1:8000/mcp", "20"),
+        ("connect", "http://127.0.0.1:8000/mcp"),
+        ("consume",),
     ]
 
 
@@ -68,7 +75,7 @@ def test_main_passes_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("MCP_HARNESS_MCP_URL", "http://mcp-server:8000/mcp")
     monkeypatch.setenv("MCP_HARNESS_CONNECT_ATTEMPTS", "3")
     entry.main()
-    assert steps[-1] == ("serve", "http://mcp-server:8000/mcp", "3")
+    assert steps[-2:] == [("connect", "http://mcp-server:8000/mcp"), ("consume",)]
 
 
 def test_missing_model_exits_with_message(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -93,11 +100,15 @@ def test_missing_provider_key_exits_with_message(
 
 
 def test_exhausted_retries_exit_non_zero(monkeypatch: pytest.MonkeyPatch) -> None:
-    failure = ConnectionFailedError("could not connect after 3 attempts")
-    _ = record(monkeypatch, failure)
+    down = down_server()
+    steps = record(monkeypatch, down)
+    monkeypatch.setenv("MCP_HARNESS_CONNECT_ATTEMPTS", "3")
     with pytest.raises(SystemExit) as exit_info:
         entry.main()
-    assert exit_info.value.code == "could not connect after 3 attempts"
+    assert (
+        exit_info.value.code == "could not connect to the MCP server after 3 attempts"
+    )
+    assert [step[0] for step in steps].count("connect") == 3
 
 
 def test_script_entry_calls_main(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -112,36 +123,3 @@ def test_script_entry_calls_main(monkeypatch: pytest.MonkeyPatch) -> None:
     with pytest.raises(SystemExit, match="MCP_HARNESS_MODEL"):
         as_script.loader.exec_module(importlib.util.module_from_spec(as_script))
     assert steps == [("configure", "server-agent"), ("instrument",)]
-
-
-def test_http_client_targets_url() -> None:
-    client = entry.http_client("http://mcp-server:8000/mcp")
-    assert client.transport.url == "http://mcp-server:8000/mcp"
-    assert not client.is_connected()
-
-
-@pytest.mark.asyncio
-async def test_serve_consumes_on_connected_client(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    urls: list[str] = []
-    consumed: list[tuple[InMemoryClient, TaskAgent]] = []
-    agent = build_agent("test")
-
-    async def consume(client: InMemoryClient, task_agent: TaskAgent) -> None:
-        assert client.is_connected()
-        consumed.append((client, task_agent))
-
-    def http_client(url: str) -> InMemoryClient:
-        urls.append(url)
-        return connect_client()
-
-    monkeypatch.setattr(entry, "http_client", http_client)
-    monkeypatch.setattr(entry, "consume", consume)
-    await entry.serve("http://x:8000/mcp", agent, 1)
-    assert urls == ["http://x:8000/mcp"]
-    assert [pair[1] for pair in consumed] == [agent]
-
-
-def connect_client() -> InMemoryClient:
-    return Client(FastMCPTransport(create_server()))
