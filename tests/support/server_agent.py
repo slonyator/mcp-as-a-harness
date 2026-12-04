@@ -10,7 +10,6 @@ from fastmcp.client.transports import FastMCPTransport
 from fastmcp.skills import SkillsClientExtension
 from fastmcp_events import EventOccurrence, EventsClientExtension
 from pydantic import JsonValue, TypeAdapter
-from pydantic_ai import Agent
 from pydantic_ai.messages import (
     ModelMessage,
     ModelResponse,
@@ -23,7 +22,7 @@ from mcp_harness.contract import (
     TaskResult,
     create_task_arguments,
 )
-from mcp_harness.server_agent.consumer import TaskAgent
+from mcp_harness.server_agent.tasks import Agent
 from tests.conftest import EVENT_TIMEOUT, InMemoryClient, listen
 
 
@@ -71,9 +70,9 @@ class RecordingModel:
         response: dict[str, JsonValue] = {"parts": parts}
         return RESPONSE.validate_python(response)
 
-    def agent(self) -> TaskAgent:
+    def agent(self) -> Agent:
         """An agent whose model is this recorder."""
-        return Agent(FunctionModel(self), output_type=TaskResult)
+        return Agent(FunctionModel(self))
 
 
 def user_prompts(messages: Sequence[ModelMessage]) -> list[str]:
@@ -98,7 +97,7 @@ async def created_occurrences(
 
 @final
 class FakeStream:
-    """An EventStream that yields given occurrences, then ends or raises."""
+    """An event subscription that yields given occurrences, then ends or raises."""
 
     def __init__(
         self,
@@ -120,7 +119,7 @@ class FakeStream:
         """Activate, yield each occurrence, then end, raise or block.
 
         Yields once first, like a real stream waiting for its active frame, so
-        the consumer's readiness watcher sees an inactive stream.
+        the listener's readiness watcher sees an inactive stream.
         """
         await asyncio.sleep(0)
         self.cursor = self.cursor or "c-active"
@@ -146,7 +145,9 @@ class FakeOpener:
         self.cursors: list[str | None] = []
         self._streams = list(streams)
 
-    def __call__(self, cursor: str | None) -> FakeStream:
+    def __call__(
+        self, _client: InMemoryClient, _event_type: str, *, cursor: str | None = None
+    ) -> FakeStream:
         """Record `cursor` and return the next stream."""
         self.cursors.append(cursor)
         if not self._streams:
