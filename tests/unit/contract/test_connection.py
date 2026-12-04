@@ -8,7 +8,7 @@ import pytest
 from fastmcp import Client
 from fastmcp.client.transports import ClientTransport, StreamableHttpTransport
 from fastmcp.exceptions import ToolError
-from fastmcp_events import EventOccurrence, EventsClientExtension
+from fastmcp_events import EventOccurrence, EventsClientExtension, EventSubscription
 from logfire.testing import CaptureLogfire
 from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.util.types import AttributeValue
@@ -20,9 +20,10 @@ from mcp_harness.contract import (
     TASK_COMPLETED,
     connection,
     get_task_arguments,
+    subscribe,
     task_completed_from,
 )
-from mcp_harness.contract.connection import Session, UnavailableError
+from mcp_harness.contract.connection import Loss, Session, UnavailableError
 from tests.conftest import EVENT_TIMEOUT, tolerate_unclosed_push_stream
 from tests.spans import logs
 from tests.support.client import (
@@ -449,23 +450,68 @@ class TestFollow:
                 await close(occurrences)
         assert received == missed.task_id
 
+    @pytest.mark.parametrize("stream", [Ending, Failing])
     @pytest.mark.asyncio
-    async def test_ends_when_its_stream_ends_while_the_client_is_connected(
-        self, monkeypatch: pytest.MonkeyPatch
+    async def test_resumes_from_the_cursor_when_its_stream_drops_while_connected(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        capfire: CaptureLogfire,
+        stream: type[Ending[StreamableHttpTransport]],
     ) -> None:
-        monkeypatch.setattr(connection, "subscribe", Ending)
-        async with RestartableMcpServer() as mcp, session_on(mcp) as session:
-            feed = await session.follow(TASK_COMPLETED)
-            await drain(aiter(feed))
+        dropped: list[Ending[StreamableHttpTransport]] = []
 
+        def drop_first(
+            client: HttpClient, event_type: str, *, cursor: str | None
+        ) -> EventSubscription | Ending[StreamableHttpTransport]:
+            if dropped:
+                return subscribe(client, event_type, cursor=cursor)
+            dropped.append(stream(client, event_type, cursor=cursor))
+            return dropped[0]
+
+        monkeypatch.setattr(connection, "subscribe", drop_first)
+        pauses: list[float] = []
+
+        async def pause(seconds: float) -> None:
+            pauses.append(seconds)
+
+        with tolerate_unclosed_push_stream():
+            async with (
+                RestartableMcpServer() as mcp,
+                session_on(mcp, sleep=pause) as session,
+                worker(mcp) as other,
+            ):
+                feed = await session.follow(TASK_COMPLETED)
+                occurrences = aiter(feed)
+                waiting = asyncio.create_task(next_id(occurrences))
+                await asyncio.sleep(POLL_SECONDS)
+                after = await create_and_complete(other, "After.")
+                received = await waiting
+                await close(occurrences)
+        [resubscribed] = logs(capfire, "resubscribing to {event_type} from {cursor}")
+        failures = logs(capfire, "event stream failed {event_type}")
+        assert received == after.task_id
+        assert pauses == [connection.RETRY_INTERVAL_SECONDS]
+        assert resubscribed.attributes is not None
+        assert resubscribed.attributes["cursor"] == dropped[0].cursor
+        assert resubscribed.attributes["event_type"] == TASK_COMPLETED
+        assert len(failures) == (1 if stream is Failing else 0)
+
+    @pytest.mark.parametrize("on_loss", ["end", "retry"])
+    @pytest.mark.parametrize("stream", [Ending, Failing])
     @pytest.mark.asyncio
-    async def test_raises_the_failure_of_its_stream_while_the_client_is_connected(
-        self, monkeypatch: pytest.MonkeyPatch
+    async def test_passes_a_dropped_stream_on_unless_the_loss_is_to_resume(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        stream: type[Ending[StreamableHttpTransport]],
+        on_loss: Loss,
     ) -> None:
-        monkeypatch.setattr(connection, "subscribe", Failing)
+        monkeypatch.setattr(connection, "subscribe", stream)
         async with RestartableMcpServer() as mcp, session_on(mcp) as session:
-            feed = await session.follow(TASK_COMPLETED)
-            with pytest.raises(RuntimeError, match="stream dropped"):
+            feed = await session.follow(TASK_COMPLETED, on_loss=on_loss)
+            if stream is Failing:
+                with pytest.raises(RuntimeError, match="stream dropped"):
+                    await drain(aiter(feed))
+            else:
                 await drain(aiter(feed))
 
     @pytest.mark.asyncio

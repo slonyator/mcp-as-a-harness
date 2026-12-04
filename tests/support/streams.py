@@ -14,10 +14,11 @@ class Ending[TransportT: ClientTransport]:
     def __init__(
         self,
         _client: Client[TransportT],
-        _event_type: str,
+        event_type: str,
         *,
         cursor: str | None,
     ) -> None:
+        self.name: str = event_type
         self.cursor: str | None = cursor
 
     async def __aiter__(self) -> AsyncGenerator[EventOccurrence]:

@@ -37,8 +37,10 @@ type Loss = Literal["end", "resume", "retry"]
 """What following an event does when its server is lost.
 
 `end` ends the iteration. `resume` continues from the cursor on a new session and
-raises `UnavailableError` when none can be had. `retry` also keeps trying, one
-round every `RETRY_INTERVAL_SECONDS`, for as long as the server stays away.
+raises `UnavailableError` when none can be had; it also continues when a stream
+ends or fails on a connected client. `retry` continues from the cursor on a new
+session, one round every `RETRY_INTERVAL_SECONDS`, for as long as the server stays
+away.
 """
 
 CLOSED_MESSAGE: Final = "Connection closed"
@@ -64,8 +66,10 @@ type Opened[TransportT: ClientTransport] = tuple[Client[TransportT], EventSubscr
 class Feed[TransportT: ClientTransport]:
     """The occurrences of one event type, continuing from a cursor after a loss.
 
-    Iterating again after `UnavailableError` continues from `cursor`. The
-    iteration ends when the stream ends while its client is connected.
+    Iterating again after `UnavailableError` continues from `cursor`. Only
+    for `resume`, a stream that ends or fails while its client is connected is
+    a loss too, continued after one `RETRY_INTERVAL_SECONDS` pause. Otherwise
+    the iteration ends when such a stream ends and raises what it raised.
     """
 
     def __init__(
@@ -101,8 +105,19 @@ class Feed[TransportT: ClientTransport]:
             client, subscription = opened
             async for occurrence in self._drained(client, subscription):
                 yield occurrence
-            if not await self._lost(client, None) or self._on_loss == "end":
+            if not await self._continues(client, subscription):
                 return
+
+    async def _continues(
+        self, client: Client[TransportT], subscription: EventSubscription
+    ) -> bool:
+        """Whether to subscribe again after the stream ended on `client`."""
+        if await self._lost(client, None):
+            return self._on_loss != "end"
+        if self._on_loss != "resume":
+            return False
+        await self._resubscribe(subscription)
+        return True
 
     async def _opened(self) -> Opened[TransportT] | None:
         """The next subscription; None after a pause when `on_loss` is `retry`."""
@@ -123,10 +138,24 @@ class Feed[TransportT: ClientTransport]:
                 async for occurrence in occurrences:
                     yield occurrence
         except Exception as error:
-            if not await self._lost(client, error):
+            if await self._lost(client, error):
+                return
+            if self._on_loss != "resume":
                 raise
+            logfire.exception(
+                "event stream failed {event_type}", event_type=subscription.name
+            )
         finally:
             self._cursor = subscription.cursor or self._cursor
+
+    async def _resubscribe(self, subscription: EventSubscription) -> None:
+        """Pause, then let the loop subscribe again from the cursor."""
+        logfire.warning(
+            "resubscribing to {event_type} from {cursor}",
+            event_type=subscription.name,
+            cursor=self._cursor,
+        )
+        await self._sleep(RETRY_INTERVAL_SECONDS)
 
 
 @final
