@@ -13,7 +13,7 @@ from pydantic_ai.exceptions import UserError
 
 from mcp_harness import telemetry
 from mcp_harness.server_agent.consumer import TaskAgent, build_agent, consume
-from mcp_harness.server_agent.settings import InvalidError, load_settings
+from mcp_harness.server_agent.settings import InvalidError, Settings
 from mcp_harness.server_agent.startup import ConnectionFailedError, run_connected
 
 
@@ -39,7 +39,7 @@ def main() -> None:
     telemetry.configure("server-agent")
     logfire.instrument_pydantic_ai()
     try:
-        settings = load_settings(os.environ)
+        settings = Settings.load(os.environ)
         agent = build_agent(settings.model)
     except (InvalidError, UserError) as error:
         raise SystemExit(str(error)) from error

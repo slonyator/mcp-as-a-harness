@@ -2,7 +2,7 @@
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Final
+from typing import Final, Self
 
 MODEL_VAR: Final = "MCP_HARNESS_MODEL"
 MCP_URL_VAR: Final = "MCP_HARNESS_MCP_URL"
@@ -23,24 +23,24 @@ class Settings:
     mcp_url: str
     connect_attempts: int
 
+    @classmethod
+    def load(cls, environ: Mapping[str, str]) -> Self:
+        """Read the configuration, failing with a message naming the variable."""
+        model = environ.get(MODEL_VAR, "").strip()
+        if not model:
+            msg = f"{MODEL_VAR} is not set; set it to a model such as openai:<model>"
+            raise InvalidError(msg)
+        return cls(
+            model=model,
+            mcp_url=environ.get(MCP_URL_VAR, DEFAULT_MCP_URL),
+            connect_attempts=cls._attempts(environ.get(ATTEMPTS_VAR)),
+        )
 
-def _attempts(raw: str | None) -> int:
-    if raw is None:
-        return DEFAULT_ATTEMPTS
-    if not raw.isdecimal() or int(raw) < 1:
-        msg = f"{ATTEMPTS_VAR} must be a positive integer, got {raw!r}"
-        raise InvalidError(msg)
-    return int(raw)
-
-
-def load_settings(environ: Mapping[str, str]) -> Settings:
-    """Read the configuration, failing with a message naming the variable."""
-    model = environ.get(MODEL_VAR, "").strip()
-    if not model:
-        msg = f"{MODEL_VAR} is not set; set it to a model such as openai:<model>"
-        raise InvalidError(msg)
-    return Settings(
-        model=model,
-        mcp_url=environ.get(MCP_URL_VAR, DEFAULT_MCP_URL),
-        connect_attempts=_attempts(environ.get(ATTEMPTS_VAR)),
-    )
+    @staticmethod
+    def _attempts(raw: str | None) -> int:
+        if raw is None:
+            return DEFAULT_ATTEMPTS
+        if not raw.isdecimal() or int(raw) < 1:
+            msg = f"{ATTEMPTS_VAR} must be a positive integer, got {raw!r}"
+            raise InvalidError(msg)
+        return int(raw)
