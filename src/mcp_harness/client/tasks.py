@@ -6,11 +6,14 @@ from typing import Self, final
 
 import httpx2
 import pydantic_ai
+from pydantic import JsonValue
 from pydantic_ai import RunContext
 from pydantic_ai.capabilities import MCP
 from pydantic_ai.capabilities.hooks import Hooks
 from pydantic_ai.mcp import MCPToolsetClient
+from pydantic_ai.messages import ToolCallPart
 from pydantic_ai.models import Model
+from pydantic_ai.tools import ToolDefinition
 
 from mcp_harness.client.events import UnavailableError
 from mcp_harness.contract import CREATE_TASK, Task
@@ -45,7 +48,9 @@ class _CreatedTasks:
 class Agent:
     """The client agent: a model restricted to the create_task tool."""
 
-    def __init__(self, server: MCPToolsetClient, model: Model[object] | str) -> None:
+    def __init__[ClientT](
+        self, server: MCPToolsetClient, model: Model[ClientT] | str
+    ) -> None:
         """Build the agent from an MCP capability restricted to create_task."""
         hooks: Hooks[_CreatedTasks] = Hooks()
         _ = hooks.on.after_tool_execute(tools=[CREATE_TASK])(self._record_created_task)
@@ -105,9 +110,9 @@ class Agent:
         ctx: RunContext[_CreatedTasks],
         /,
         *,
-        result: object,
-        **_: object,
-    ) -> object:
+        result: JsonValue,
+        **_: ToolCallPart[JsonValue] | ToolDefinition | dict[str, JsonValue],
+    ) -> JsonValue:
         """Remember the first created task.
 
         Async so PydanticAI runs it on the event loop, not a worker thread.

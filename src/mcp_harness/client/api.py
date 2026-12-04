@@ -78,19 +78,18 @@ class App[TransportT: ClientTransport]:
     closing the listener ends the app's open event streams.
     """
 
-    def __init__(
+    def __init__[ClientT](
         self,
         connect: Callable[[], AbstractAsyncContextManager[Client[TransportT]]],
         url: MCPToolsetClient,
-        model: Model[object] | str,
+        model: Model[ClientT] | str,
         *,
         attempts: int,
         listener: Listener | None = None,
     ) -> None:
         """Connect with `connect`, up to `attempts` times, and run `model`."""
         self.connect = connect
-        self.url = url
-        self.model = model
+        self.agent: Callable[[], Agent] = lambda: Agent(url, model)
         self.attempts = attempts
         self.listener = listener or Listener()
 
@@ -123,7 +122,7 @@ class App[TransportT: ClientTransport]:
         missed. It stops while the connection it uses is still open; one that
         already failed was handled then, and is not awaited.
         """
-        agent = Agent(self.url, self.model)
+        agent = self.agent()
         with StreamLoss():
             async with (
                 Connection(self.connect, attempts=self.attempts) as connection,
