@@ -1,7 +1,7 @@
 """Event streams that end or fail at once, standing in for a subscription."""
 
 import asyncio
-from collections.abc import AsyncGenerator, Callable
+from collections.abc import AsyncGenerator
 from typing import final, override
 
 from fastmcp import Client
@@ -9,6 +9,8 @@ from fastmcp.client.transports import ClientTransport
 from fastmcp_events import EventOccurrence
 from mcp import MCPError
 from mcp.types import INVALID_REQUEST
+
+from mcp_harness.contract import Unconfirmed
 
 
 class Ending[TransportT: ClientTransport]:
@@ -56,8 +58,6 @@ class Rejecting[TransportT: ClientTransport](Ending[TransportT]):
 class Gated[TransportT: ClientTransport](Ending[TransportT]):
     """A stream the server activates only when `gate` is set, then holds open."""
 
-    on_active: Callable[[], None] | None = None
-
     def __init__(
         self,
         client: Client[TransportT],
@@ -66,6 +66,7 @@ class Gated[TransportT: ClientTransport](Ending[TransportT]):
         cursor: str | None,
     ) -> None:
         super().__init__(client, event_type, cursor=cursor)
+        self.cursor = Unconfirmed(cursor or "")
         self.gate = asyncio.Event()
         self.started = asyncio.Event()
 
@@ -75,6 +76,5 @@ class Gated[TransportT: ClientTransport](Ending[TransportT]):
             yield occurrence
         self.started.set()
         _ = await self.gate.wait()
-        if self.on_active is not None:
-            self.on_active()
+        self.cursor = "active"
         _ = await asyncio.Event().wait()

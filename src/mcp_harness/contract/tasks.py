@@ -1,7 +1,6 @@
 """Shared MCP contract: task schemas, event payloads and protocol names."""
 
-from collections.abc import Callable
-from typing import Annotated, Final, Literal, Self, override
+from typing import Annotated, Final, Literal, Self, final
 
 from fastmcp import Client
 from fastmcp.client.client import CallToolResult
@@ -82,32 +81,26 @@ class _TaskToolResult(BaseModel):
 _TOOL_RESULT: Final = TypeAdapter(CallToolResult)
 
 
-class ActivatingSubscription(EventSubscription):
-    """A push subscription that calls `on_active` when the server sends a frame.
+@final
+class Unconfirmed(str):
+    """A cursor the server has not confirmed yet.
 
-    The server's first frame activates the stream and carries its cursor, so a
-    stream is active once the subscription's cursor has been written from the
-    wire.
+    A subscription starts from it and the server's first frame replaces it, so a
+    stream is active once its cursor is no longer an `Unconfirmed`.
     """
 
-    on_active: Callable[[], None] | None = None
-
-    @override
-    def __setattr__(self, name: str, value: object) -> None:
-        super().__setattr__(name, value)
-        if name == "cursor" and self.on_active is not None:
-            self.on_active()
+    __slots__ = ()
 
 
 def subscribe[TransportT: ClientTransport](
     client: Client[TransportT], event_type: str, *, cursor: str | None = None
-) -> ActivatingSubscription:
+) -> EventSubscription:
     """Subscribe to an event type with push delivery, resuming after `cursor`."""
-    return ActivatingSubscription(
+    return EventSubscription(
         client,
         event_type,
         None,
-        cursor=cursor,
+        cursor=None if cursor is None else Unconfirmed(cursor),
         max_age_ms=None,
         max_events=None,
         min_poll_interval=1.0,

@@ -22,9 +22,10 @@ from fastmcp_events import EventOccurrence, EventSubscription, models
 from mcp import MCPError
 from mcp.client.extension import ClientExtension
 
-from mcp_harness.contract.tasks import subscribe
+from mcp_harness.contract.tasks import Unconfirmed, subscribe
 
 RETRY_INTERVAL_SECONDS: Final = 1.0
+ACTIVATION_POLL_SECONDS: Final = 0.01
 
 PROTOCOL_ERROR: Final[type[Exception]] = MCPError
 """What a request raises for an error response, a timeout or a closed connection.
@@ -74,27 +75,29 @@ class Feed[TransportT: ClientTransport]:
 
     def __init__(
         self,
-        open_from: Callable[[str | None, asyncio.Event], Awaitable[Opened[TransportT]]],
+        open_from: Callable[[str | None], Awaitable[Opened[TransportT]]],
         lost: Callable[[Client[TransportT], Exception | None], Awaitable[bool]],
         sleep: Sleep,
         cursor: str | None,
         on_loss: Loss,
     ) -> None:
-        """Follow from `cursor`, subscribing with `open_from`.
-
-        `open_from` gets an event that the subscription sets once the server has
-        activated its stream.
-        """
+        """Follow from `cursor`, subscribing with `open_from`."""
         self._open_from = open_from
         self._lost = lost
         self._sleep = sleep
         self._cursor = cursor
         self._on_loss: Loss = on_loss
-        self._active = asyncio.Event()
+        self._subscription: EventSubscription | None = None
 
     async def wait_active(self) -> None:
         """Wait until the server has activated a stream of this feed."""
-        _ = await self._active.wait()
+        while True:
+            subscription = self._subscription
+            if subscription is not None and not isinstance(
+                subscription.cursor, Unconfirmed | None
+            ):
+                return
+            await asyncio.sleep(ACTIVATION_POLL_SECONDS)
 
     @property
     def cursor(self) -> str | None:
@@ -112,6 +115,7 @@ class Feed[TransportT: ClientTransport]:
             if opened is None:
                 continue
             client, subscription = opened
+            self._subscription = subscription
             async for occurrence in self._drained(client, subscription):
                 yield occurrence
             if not await self._continues(client, subscription):
@@ -131,7 +135,7 @@ class Feed[TransportT: ClientTransport]:
     async def _opened(self) -> Opened[TransportT] | None:
         """The next subscription; None after a pause when `on_loss` is `retry`."""
         try:
-            return await self._open_from(self._cursor, self._active)
+            return await self._open_from(self._cursor)
         except UnavailableError:
             if self._on_loss != "retry":
                 raise
@@ -272,22 +276,15 @@ class Session[TransportT: ClientTransport]:
             partial(self._open, event_type), self._lost, self._sleep, cursor, on_loss
         )
 
-    async def _open(
-        self, event_type: str, cursor: str | None, active: asyncio.Event
-    ) -> Opened[TransportT]:
-        return await self.call(partial(self._subscribed, event_type, cursor, active))
+    async def _open(self, event_type: str, cursor: str | None) -> Opened[TransportT]:
+        return await self.call(partial(self._subscribed, event_type, cursor))
 
     @staticmethod
     async def _subscribed(
-        event_type: str,
-        cursor: str | None,
-        active: asyncio.Event,
-        client: Client[TransportT],
+        event_type: str, cursor: str | None, client: Client[TransportT]
     ) -> Opened[TransportT]:
         """Subscribe on `client`; nothing is sent until the stream is iterated."""
-        subscription = subscribe(client, event_type, cursor=cursor)
-        subscription.on_active = active.set
-        return (client, subscription)
+        return (client, subscribe(client, event_type, cursor=cursor))
 
     @staticmethod
     async def _position(event_type: str, client: Client[TransportT]) -> str | None:
