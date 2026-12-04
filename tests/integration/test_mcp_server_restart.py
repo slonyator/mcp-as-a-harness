@@ -61,6 +61,9 @@ pytestmark = [
 ]
 
 
+RESPONSE_CODE: Final = "rpc.response.status_code"
+SERVER_GONE: Final = "-32000"
+SERVER_CANCELLED: Final = "-32603"
 SUBMISSION: Final = TypeAdapter(Receipt)
 
 
@@ -232,6 +235,8 @@ async def test_an_event_stream_ends_when_reading_a_task_finds_the_server_gone(
     assert logged_task_ids(capfire, "task result failed {task_id}") == [task.task_id]
     assert logged_task_ids(capfire, "task result {task_id}") == []
     assert logs(capfire, "completion listener failed") == []
+    [code] = failed_get_task_codes(capfire)
+    assert code in {SERVER_GONE, SERVER_CANCELLED}
 
 
 async def test_a_server_that_answers_with_an_http_error_gets_503_then_recovers(
@@ -304,6 +309,25 @@ async def test_a_server_restart_leaves_no_error_level_record(
         and ((span.attributes or {}).get("rpc.response.status_code") == "-32000")
     ]
     assert lost == [WARN, WARN]
+
+
+def failed_get_task_codes(capfire: CaptureLogfire) -> list[str | None]:
+    """The response codes of the finished `get_task` calls that ended as errors.
+
+    A read that is in flight when the server goes ends in one of two ways, by
+    which of two things the server's shutdown does first: it closes the
+    connection (`SERVER_GONE`), or it cancels the held request, which the
+    server answers with an internal error (`SERVER_CANCELLED`) before the
+    connection closes. Both are the server gone, and the call is an error
+    either way.
+    """
+    return [
+        str((span.attributes or {}).get(RESPONSE_CODE))
+        for span in capfire.exporter.exported_spans
+        if span.name == "tools/call get_task"
+        and (span.attributes or {}).get("logfire.span_type") != "pending_span"
+        and is_error(span)
+    ]
 
 
 async def test_a_post_during_an_outage_gets_503(capfire: CaptureLogfire) -> None:
