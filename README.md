@@ -191,6 +191,7 @@ provider key (R1/R2 not verified: no provider key).
 - A listener that fails for another reason (`completion listener failed` in the
   log) is not restarted: open `/events` streams end and new ones get `503` until
   `client-agent` is restarted.
-- A protocol error exits the event agent and Compose restarts it
-  (`restart: on-failure`).
+- The event agent replaces a lost session itself, trying
+  `MCP_HARNESS_CONNECT_ATTEMPTS` attempts, 1 s apart. When none connects it
+  exits and Compose restarts it (`restart: on-failure`).
 - The timer fires once per server process.

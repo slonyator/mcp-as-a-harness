@@ -14,8 +14,9 @@ task through the server's tool. It is an MCP client only.
   nothing twice.
 - **The skill is read over MCP for every task**, never bundled into this
   package. The agent's instructions are the skill's text.
-- **The consumer resumes from its last cursor** after the stream ends while the
-  session is alive, and stops with an error when the session is gone.
+- **The consumer resumes from its last cursor** after the stream ends, and
+  after a lost session was replaced. It stops with an error when no session can
+  be had.
 - **A protocol-level failure exits the process**; Compose restarts it
   (`compose.yaml`).
 - **The first connection is bounded.** The initial connect retries a limited
