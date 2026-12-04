@@ -12,9 +12,10 @@ from fastmcp_events import EventsClientExtension
 from pydantic_ai.exceptions import UserError
 
 from mcp_harness import telemetry
-from mcp_harness.server_agent.consumer import TaskAgent, build_agent, consume
+from mcp_harness.server_agent.consumer import consume
 from mcp_harness.server_agent.settings import SettingsError, load_settings
 from mcp_harness.server_agent.startup import ConnectionFailedError, run_connected
+from mcp_harness.server_agent.tasks import Agent
 
 
 def http_client(url: str) -> Client[StreamableHttpTransport]:
@@ -23,11 +24,11 @@ def http_client(url: str) -> Client[StreamableHttpTransport]:
     return Client(StreamableHttpTransport(url), extensions=extensions)
 
 
-async def _consume(client: Client[StreamableHttpTransport], agent: TaskAgent) -> None:
+async def _consume(client: Client[StreamableHttpTransport], agent: Agent) -> None:
     await consume(client, agent)
 
 
-async def serve(url: str, agent: TaskAgent, attempts: int) -> None:
+async def serve(url: str, agent: Agent, attempts: int) -> None:
     """Connect to the MCP server and consume task.created forever."""
     await run_connected(
         partial(http_client, url), partial(_consume, agent=agent), attempts=attempts
@@ -40,7 +41,7 @@ def main() -> None:
     logfire.instrument_pydantic_ai()
     try:
         settings = load_settings(os.environ)
-        agent = build_agent(settings.model)
+        agent = Agent(settings.model)
     except (SettingsError, UserError) as error:
         raise SystemExit(str(error)) from error
     try:

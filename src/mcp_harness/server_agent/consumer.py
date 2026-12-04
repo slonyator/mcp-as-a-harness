@@ -15,56 +15,9 @@ from fastmcp import Client
 from fastmcp.client.transports import ClientTransport
 from fastmcp.exceptions import FastMCPError
 from fastmcp_events import EventOccurrence
-from pydantic_ai import Agent
 
-from mcp_harness.contract import (
-    COMPLETE_TASK,
-    GET_TASK,
-    SKILL_URI,
-    TASK_CREATED,
-    TaskResult,
-    complete_task_arguments,
-    get_task_arguments,
-    skill_instructions,
-    subscribe,
-    task_created_from,
-    task_from_result,
-)
-
-type TaskAgent = Agent[None, TaskResult]
-
-
-def build_agent(model: str) -> TaskAgent:
-    """Build the task agent; its instructions arrive with each run."""
-    return Agent(model, output_type=TaskResult)
-
-
-async def process_task_created[TransportT: ClientTransport](
-    client: Client[TransportT], occurrence: EventOccurrence, agent: TaskAgent
-) -> None:
-    """Complete the created task unless it is already completed."""
-    task_id = task_created_from(occurrence).task_id
-    logfire.info(
-        "event received {event_type} {task_id}",
-        event_type=TASK_CREATED,
-        task_id=task_id,
-    )
-    task = task_from_result(
-        await client.call_tool(GET_TASK, get_task_arguments(task_id))
-    )
-    if task.status == "completed":
-        logfire.info("task skipped {task_id} already completed", task_id=task_id)
-        return
-    instructions = skill_instructions(await client.read_skill(SKILL_URI))
-    logfire.info(
-        "skill loaded {skill_uri} for {task_id}", skill_uri=SKILL_URI, task_id=task_id
-    )
-    with logfire.span("agent run {task_id}", task_id=task_id):
-        run = await agent.run(task.description, instructions=instructions)
-    _ = await client.call_tool(
-        COMPLETE_TASK, complete_task_arguments(task_id, run.output)
-    )
-
+from mcp_harness.contract import TASK_CREATED, subscribe, task_created_from
+from mcp_harness.server_agent.tasks import Agent
 
 ACTIVATION_POLL_SECONDS: Final = 0.01
 RESUBSCRIBE_DELAY_SECONDS: Final = 1.0
@@ -119,17 +72,23 @@ async def _announce_when_active(stream: EventStream, ready: asyncio.Event) -> No
 
 
 async def _process_logged[TransportT: ClientTransport](
-    client: Client[TransportT], occurrence: EventOccurrence, agent: TaskAgent
+    client: Client[TransportT], occurrence: EventOccurrence, agent: Agent
 ) -> None:
     try:
-        await process_task_created(client, occurrence, agent)
+        task_id = task_created_from(occurrence).task_id
+        logfire.info(
+            "event received {event_type} {task_id}",
+            event_type=TASK_CREATED,
+            task_id=task_id,
+        )
+        await agent.process(client, task_id)
     except TASK_ERRORS:
         logfire.exception("task failed {task_id}", task_id=occurrence.event_id)
 
 
 async def _drain[TransportT: ClientTransport](
     client: Client[TransportT],
-    agent: TaskAgent,
+    agent: Agent,
     stream: EventStream,
     ready: asyncio.Event,
 ) -> None:
@@ -144,7 +103,7 @@ async def _drain[TransportT: ClientTransport](
 
 async def consume[TransportT: ClientTransport](
     client: Client[TransportT],
-    agent: TaskAgent,
+    agent: Agent,
     *,
     ready: asyncio.Event | None = None,
     open_stream: OpenStream | None = None,

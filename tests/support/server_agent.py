@@ -10,7 +10,6 @@ from fastmcp.client.transports import FastMCPTransport
 from fastmcp.skills import SkillsClientExtension
 from fastmcp_events import EventOccurrence, EventsClientExtension
 from pydantic import JsonValue, TypeAdapter
-from pydantic_ai import Agent
 from pydantic_ai.messages import (
     ModelMessage,
     ModelResponse,
@@ -23,7 +22,7 @@ from mcp_harness.contract import (
     TaskResult,
     create_task_arguments,
 )
-from mcp_harness.server_agent.consumer import TaskAgent
+from mcp_harness.server_agent.tasks import Agent
 from tests.conftest import EVENT_TIMEOUT, InMemoryClient, listen
 
 
@@ -71,9 +70,9 @@ class RecordingModel:
         response: dict[str, JsonValue] = {"parts": parts}
         return RESPONSE.validate_python(response)
 
-    def agent(self) -> TaskAgent:
+    def agent(self) -> Agent:
         """An agent whose model is this recorder."""
-        return Agent(FunctionModel(self), output_type=TaskResult)
+        return Agent(FunctionModel(self))
 
 
 def user_prompts(messages: Sequence[ModelMessage]) -> list[str]:

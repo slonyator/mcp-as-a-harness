@@ -9,8 +9,8 @@ from fastmcp.client.transports import FastMCPTransport
 
 from mcp_harness.mcp_server import create_server
 from mcp_harness.server_agent import __main__ as entry
-from mcp_harness.server_agent.consumer import TaskAgent, build_agent
 from mcp_harness.server_agent.startup import ConnectionFailedError
+from mcp_harness.server_agent.tasks import Agent
 from tests.conftest import InMemoryClient
 
 type Step = tuple[str, ...]
@@ -22,7 +22,7 @@ class Entry:
 
     def __init__(self, failure: Exception | None) -> None:
         self.steps: list[Step] = []
-        self.agents: list[TaskAgent] = []
+        self.agents: list[Agent] = []
         self.failure = failure
 
     def configure(self, service_name: str) -> None:
@@ -31,7 +31,7 @@ class Entry:
     def instrument_pydantic_ai(self) -> None:
         self.steps.append(("instrument",))
 
-    async def serve(self, url: str, agent: TaskAgent, attempts: int) -> None:
+    async def serve(self, url: str, agent: Agent, attempts: int) -> None:
         self.agents.append(agent)
         self.steps.append(("serve", url, str(attempts)))
         if self.failure is not None:
@@ -125,10 +125,10 @@ async def test_serve_consumes_on_connected_client(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     urls: list[str] = []
-    consumed: list[tuple[InMemoryClient, TaskAgent]] = []
-    agent = build_agent("test")
+    consumed: list[tuple[InMemoryClient, Agent]] = []
+    agent = Agent("test")
 
-    async def consume(client: InMemoryClient, task_agent: TaskAgent) -> None:
+    async def consume(client: InMemoryClient, task_agent: Agent) -> None:
         assert client.is_connected()
         consumed.append((client, task_agent))
 
