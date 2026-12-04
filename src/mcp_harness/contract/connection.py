@@ -66,7 +66,9 @@ type Opened[TransportT: ClientTransport] = tuple[Client[TransportT], EventSubscr
 class Feed[TransportT: ClientTransport]:
     """The occurrences of one event type, continuing from a cursor after a loss.
 
-    Iterating again after `UnavailableError` continues from `cursor`. Only
+    Iterating again after `UnavailableError` continues from `cursor`. A feed that
+    ends on loss stays bound to the client that gave its position and ends
+    when that client is gone before its first subscription. Only
     for `resume`, a stream that ends or fails while its client is connected is
     a loss too, continued after one `RETRY_INTERVAL_SECONDS` pause. Otherwise
     the iteration ends when such a stream ends and raises what it raised.
@@ -74,7 +76,7 @@ class Feed[TransportT: ClientTransport]:
 
     def __init__(
         self,
-        open_from: Callable[[str | None], Awaitable[Opened[TransportT]]],
+        open_from: Callable[[str | None], Awaitable[Opened[TransportT] | None]],
         lost: Callable[[Client[TransportT], Exception | None], Awaitable[bool]],
         sleep: Sleep,
         cursor: str | None,
@@ -101,10 +103,11 @@ class Feed[TransportT: ClientTransport]:
         while True:
             opened = await self._opened()
             if opened is None:
-                continue
+                return
             client, subscription = opened
-            async for occurrence in self._drained(client, subscription):
-                yield occurrence
+            async with aclosing(self._drained(client, subscription)) as drained:
+                async for occurrence in drained:
+                    yield occurrence
             if not await self._continues(client, subscription):
                 return
 
@@ -120,14 +123,17 @@ class Feed[TransportT: ClientTransport]:
         return True
 
     async def _opened(self) -> Opened[TransportT] | None:
-        """The next subscription; None after a pause when `on_loss` is `retry`."""
-        try:
-            return await self._open_from(self._cursor)
-        except UnavailableError:
-            if self._on_loss != "retry":
-                raise
-        await self._sleep(RETRY_INTERVAL_SECONDS)
-        return None
+        """The next subscription; None when there is none to be had.
+
+        A pause and another round follow each failure when `on_loss` is `retry`.
+        """
+        while True:
+            try:
+                return await self._open_from(self._cursor)
+            except UnavailableError:
+                if self._on_loss != "retry":
+                    raise
+            await self._sleep(RETRY_INTERVAL_SECONDS)
 
     async def _drained(
         self, client: Client[TransportT], subscription: EventSubscription
@@ -254,11 +260,25 @@ class Session[TransportT: ClientTransport]:
         """
         if cursor is None:
             cursor = await self.call(partial(self._position, event_type))
+        bound = self._client if on_loss == "end" else None
         return Feed(
-            partial(self._open, event_type), self._lost, self._sleep, cursor, on_loss
+            partial(self._open, event_type, bound),
+            self._lost,
+            self._sleep,
+            cursor,
+            on_loss,
         )
 
-    async def _open(self, event_type: str, cursor: str | None) -> Opened[TransportT]:
+    async def _open(
+        self,
+        event_type: str,
+        bound: Client[TransportT] | None,
+        cursor: str | None,
+    ) -> Opened[TransportT] | None:
+        if bound is not None and (
+            bound is not self._client or not bound.is_connected()
+        ):
+            return None
         return await self.call(partial(self._subscribed, event_type, cursor))
 
     @staticmethod
