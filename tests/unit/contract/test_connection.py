@@ -10,6 +10,8 @@ from fastmcp.client.transports import ClientTransport, StreamableHttpTransport
 from fastmcp.exceptions import ToolError
 from fastmcp_events import EventOccurrence, EventsClientExtension
 from logfire.testing import CaptureLogfire
+from opentelemetry.sdk.trace import ReadableSpan
+from opentelemetry.util.types import AttributeValue
 
 from mcp_harness.contract import (
     COMPLETE_TASK,
@@ -108,6 +110,13 @@ async def stop_under_open_feed(
         await draining
 
 
+def attempt_of(
+    log: ReadableSpan,
+) -> tuple[AttributeValue | None, AttributeValue | None]:
+    assert log.attributes is not None
+    return (log.attributes.get("attempt"), log.attributes.get("logfire.level_num"))
+
+
 @final
 class Sleeps:
     """A pause that records its length and starts the server at pause `starts_at`."""
@@ -160,14 +169,7 @@ class TestCall:
                     pass
         failed = logs(capfire, "connection attempt {attempt} of {attempts} failed")
         assert sleeps.seconds == [1.0, 1.0]
-        assert [log.attributes["attempt"] for log in failed if log.attributes] == [
-            1,
-            2,
-            3,
-        ]
-        assert {
-            log.attributes["logfire.level_num"] for log in failed if log.attributes
-        } == {WARN}
+        assert [attempt_of(log) for log in failed] == [(1, WARN), (2, WARN), (3, WARN)]
 
     @pytest.mark.asyncio
     async def test_passes_a_tool_error_on_without_rerunning(
