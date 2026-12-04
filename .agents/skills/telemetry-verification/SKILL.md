@@ -25,7 +25,8 @@ The target prints `telemetry run <id> started <UTC>`, then
 `telemetry run <id> sent <N> traces, <M> records` and `... finished <UTC>`.
 N and M are what the run exported, counted in the process; a run is not one
 trace per test, so the test count is no target.
-The run id is `<UTC yyyymmddThhmmssZ>-<short sha>`; the full sha and the branch
+The run id is `<UTC yyyymmddThhmmssZ>-<branch slug>-<short sha>-<4 hex>`, unique
+per run even for parallel worktrees on one commit; the full sha and the branch
 ride on every record. It runs the integration tier by default; each test is one
 trace rooted at the test span, and every span and log it causes is nested under
 it. A failed flush fails the target. It needs the ignored `.logfire/`
