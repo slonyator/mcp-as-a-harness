@@ -308,6 +308,11 @@ class Session[TransportT: ClientTransport]:
             with suppress(*LOST_ERRORS):
                 client = await self._stack.enter_async_context(self._connect())
                 return client, attempt
+            logfire.warning(
+                "connection attempt {attempt} of {attempts} failed",
+                attempt=attempt,
+                attempts=self._attempts,
+            )
             if attempt < self._attempts:
                 await self._sleep(RETRY_INTERVAL_SECONDS)
         msg = f"could not connect to the MCP server after {self._attempts} attempts"

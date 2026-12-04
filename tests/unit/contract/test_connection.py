@@ -22,6 +22,7 @@ from mcp_harness.contract import (
 )
 from mcp_harness.contract.connection import Session, UnavailableError
 from tests.conftest import EVENT_TIMEOUT, tolerate_unclosed_push_stream
+from tests.spans import logs
 from tests.support.client import (
     INFO,
     LOST,
@@ -148,14 +149,25 @@ class TestCall:
         assert names == {CREATE_TASK, GET_TASK, COMPLETE_TASK}
 
     @pytest.mark.asyncio
-    async def test_gives_up_the_first_connection_after_the_attempts(self) -> None:
+    async def test_gives_up_the_first_connection_after_the_attempts(
+        self, capfire: CaptureLogfire
+    ) -> None:
         async with RestartableMcpServer() as mcp:
             await mcp.stop()
             sleeps = Sleeps(mcp, starts_at=99)
             with pytest.raises(UnavailableError, match=GIVE_UP):
                 async with session_on(mcp, attempts=3, sleep=sleeps):
                     pass
+        failed = logs(capfire, "connection attempt {attempt} of {attempts} failed")
         assert sleeps.seconds == [1.0, 1.0]
+        assert [log.attributes["attempt"] for log in failed if log.attributes] == [
+            1,
+            2,
+            3,
+        ]
+        assert {
+            log.attributes["logfire.level_num"] for log in failed if log.attributes
+        } == {WARN}
 
     @pytest.mark.asyncio
     async def test_passes_a_tool_error_on_without_rerunning(
