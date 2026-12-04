@@ -2,6 +2,7 @@
 
 import asyncio
 import importlib.util
+from functools import partial
 from typing import final
 
 import pytest
@@ -14,8 +15,8 @@ from logfire.testing import CaptureLogfire
 from mcp_harness.contract import CREATE_TASK, TASK_COMPLETED, create_task_arguments
 from mcp_harness.mcp_server import create_server
 from mcp_harness.server_agent import __main__ as entry
-from mcp_harness.server_agent.startup import ConnectionFailedError
-from mcp_harness.server_agent.tasks import Agent
+from mcp_harness.server_agent.events import Listener
+from mcp_harness.server_agent.startup import Connection
 from tests.conftest import (
     EVENT_TIMEOUT,
     InMemoryClient,
@@ -24,18 +25,18 @@ from tests.conftest import (
 )
 from tests.support.client import wait_for_logs
 from tests.support.server_agent import RecordingModel, connect_agent
+from tests.support.unreachable import down_server
 
 type Step = tuple[str, ...]
 
 
 @final
 class Entry:
-    """Typed fakes for the entry point's collaborators, recording each step."""
+    """Records each step of the entry point; connects to `server`."""
 
-    def __init__(self, failure: Exception | None) -> None:
+    def __init__(self, server: FastMCP[None]) -> None:
         self.steps: list[Step] = []
-        self.agents: list[Agent] = []
-        self.failure = failure
+        self.server = server
 
     def configure(self, service_name: str) -> None:
         self.steps.append(("configure", service_name))
@@ -43,20 +44,23 @@ class Entry:
     def instrument_pydantic_ai(self) -> None:
         self.steps.append(("instrument",))
 
-    async def serve(self, url: str, agent: Agent, attempts: int) -> None:
-        self.agents.append(agent)
-        self.steps.append(("serve", url, str(attempts)))
-        if self.failure is not None:
-            raise self.failure
+    def http(self, url: str) -> InMemoryClient:
+        self.steps.append(("connect", url))
+        return Client(FastMCPTransport(self.server))
+
+    async def listen(self) -> None:
+        self.steps.append(("listen",))
 
 
 def record(
-    monkeypatch: pytest.MonkeyPatch, failure: Exception | None = None
+    monkeypatch: pytest.MonkeyPatch, server: FastMCP[None] | None = None
 ) -> list[Step]:
-    fakes = Entry(failure)
+    fakes = Entry(server or create_server())
     monkeypatch.setattr("mcp_harness.telemetry.configure", fakes.configure)
     monkeypatch.setattr("logfire.instrument_pydantic_ai", fakes.instrument_pydantic_ai)
-    monkeypatch.setattr(entry, "serve", fakes.serve)
+    monkeypatch.setattr(Connection, "http", staticmethod(fakes.http))
+    monkeypatch.setattr(Connection, "RETRY_DELAY_SECONDS", 0.0)
+    monkeypatch.setattr(Listener, "run", fakes.listen)
     for name in ("MCP_HARNESS_MCP_URL", "MCP_HARNESS_CONNECT_ATTEMPTS"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("MCP_HARNESS_MODEL", "test")
@@ -71,7 +75,8 @@ def test_main_configures_before_instrumenting_and_serving(
     assert steps == [
         ("configure", "server-agent"),
         ("instrument",),
-        ("serve", "http://127.0.0.1:8000/mcp", "20"),
+        ("connect", "http://127.0.0.1:8000/mcp"),
+        ("listen",),
     ]
 
 
@@ -80,7 +85,7 @@ def test_main_passes_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("MCP_HARNESS_MCP_URL", "http://mcp-server:8000/mcp")
     monkeypatch.setenv("MCP_HARNESS_CONNECT_ATTEMPTS", "3")
     entry.main()
-    assert steps[-1] == ("serve", "http://mcp-server:8000/mcp", "3")
+    assert steps[-2:] == [("connect", "http://mcp-server:8000/mcp"), ("listen",)]
 
 
 def test_missing_model_exits_with_message(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -105,11 +110,15 @@ def test_missing_provider_key_exits_with_message(
 
 
 def test_exhausted_retries_exit_non_zero(monkeypatch: pytest.MonkeyPatch) -> None:
-    failure = ConnectionFailedError("could not connect after 3 attempts")
-    _ = record(monkeypatch, failure)
+    down = down_server()
+    steps = record(monkeypatch, down)
+    monkeypatch.setenv("MCP_HARNESS_CONNECT_ATTEMPTS", "3")
     with pytest.raises(SystemExit) as exit_info:
         entry.main()
-    assert exit_info.value.code == "could not connect after 3 attempts"
+    assert (
+        exit_info.value.code == "could not connect to the MCP server after 3 attempts"
+    )
+    assert [step[0] for step in steps].count("connect") == 3
 
 
 def test_script_entry_calls_main(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -126,38 +135,34 @@ def test_script_entry_calls_main(monkeypatch: pytest.MonkeyPatch) -> None:
     assert steps == [("configure", "server-agent"), ("instrument",)]
 
 
-def test_http_client_targets_url() -> None:
-    client = entry.http_client("http://mcp-server:8000/mcp")
-    assert client.transport.url == "http://mcp-server:8000/mcp"
-    assert not client.is_connected()
-
-
 @pytest.mark.asyncio
 @pytest.mark.filterwarnings("ignore::pytest.PytestUnraisableExceptionWarning")
-async def test_serve_listens_on_a_connected_client(
-    monkeypatch: pytest.MonkeyPatch, capfire: CaptureLogfire
+async def test_connection_runs_the_listener_on_a_connected_client(
+    capfire: CaptureLogfire,
 ) -> None:
     server = create_server()
     model = RecordingModel()
     urls: list[str] = []
 
-    def http_client(url: str) -> InMemoryClient:
+    def http(url: str) -> InMemoryClient:
         urls.append(url)
         return connect_client(server)
 
-    monkeypatch.setattr(entry, "http_client", http_client)
+    async def process(client: InMemoryClient) -> None:
+        assert client.is_connected()
+        await Listener(client, model.agent()).run()
+
+    connection = Connection(partial(http, "http://x:8000/mcp"), attempts=1)
     with tolerate_unclosed_push_stream():
-        serving = asyncio.create_task(
-            entry.serve("http://x:8000/mcp", model.agent(), 1)
-        )
+        running = asyncio.create_task(connection.run(process))
         async with connect_agent(server) as client:
             await wait_for_logs(capfire, "subscribed to {event_type}", 1)
             completed = await listen(client, TASK_COMPLETED)
             _ = await client.call_tool(CREATE_TASK, create_task_arguments("Serve."))
             [done] = await asyncio.wait_for(completed, EVENT_TIMEOUT)
-        _ = serving.cancel()
+        _ = running.cancel()
         with pytest.raises(asyncio.CancelledError):
-            await serving
+            await running
     assert urls == ["http://x:8000/mcp"]
     assert model.prompts == ["Serve."]
     assert done.event_id
