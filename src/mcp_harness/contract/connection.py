@@ -60,10 +60,6 @@ class UnavailableError(Exception):
 type Opened[TransportT: ClientTransport] = tuple[Client[TransportT], EventSubscription]
 
 
-def _closed(error: Exception | None) -> bool:
-    return isinstance(error, PROTOCOL_ERROR) and str(error) == CLOSED_MESSAGE
-
-
 @final
 class Feed[TransportT: ClientTransport]:
     """The occurrences of one event type, continuing from a cursor after a loss.
@@ -270,13 +266,17 @@ class Session[TransportT: ClientTransport]:
                 raise
             raise UnavailableError from error
 
+    @staticmethod
+    def _closed(error: Exception | None) -> bool:
+        return isinstance(error, PROTOCOL_ERROR) and str(error) == CLOSED_MESSAGE
+
     async def _lost(self, client: Client[TransportT], error: Exception | None) -> bool:
         """Whether `client` has lost its server, given the `error` it raised.
 
         A request that fails because the connection closed is a loss even when
         the client has not noticed it yet; the client is then closed.
         """
-        lost = not client.is_connected() or _closed(error)
+        lost = not client.is_connected() or self._closed(error)
         if lost and client is self._client:
             await self._mark_lost()
         return lost
