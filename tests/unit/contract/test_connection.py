@@ -46,12 +46,13 @@ from tests.support.client import (
     wait_for_logs,
 )
 from tests.support.http_server import RestartableMcpServer
-from tests.support.streams import Ending, Failing, Rejecting
+from tests.support.streams import Ending, Failing, Gated, Rejecting
 
 type HttpClient = Client[StreamableHttpTransport]
 
 GIVE_UP: Final = "could not connect to the MCP server after 3 attempts"
 POLL_SECONDS: Final = 0.01
+SETTLE: Final = 0.1
 
 pytestmark = [
     pytest.mark.filterwarnings("ignore:Found propagated context:RuntimeWarning"),
@@ -659,6 +660,56 @@ class TestWaitActive:
                 with suppress(asyncio.CancelledError):
                     await waiting
                 await close(occurrences)
+
+    @pytest.mark.asyncio
+    async def test_waits_for_the_replacement_of_a_stream_that_ended(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Nothing waits until the first stream, once active, has ended."""
+        streams: asyncio.Queue[Gated[StreamableHttpTransport]] = asyncio.Queue()
+
+        def gated(
+            client: HttpClient, event_type: str, *, cursor: str | None
+        ) -> Gated[StreamableHttpTransport]:
+            stream = Gated(client, event_type, cursor=cursor)
+            streams.put_nowait(stream)
+            return stream
+
+        monkeypatch.setattr(connection, "subscribe", gated)
+        pausing = asyncio.Event()
+        resume = asyncio.Event()
+
+        async def pause(_seconds: float) -> None:
+            pausing.set()
+            _ = await resume.wait()
+
+        async with (
+            RestartableMcpServer() as mcp,
+            session_on(mcp, sleep=pause) as session,
+        ):
+            feed = await session.follow(TASK_COMPLETED)
+            draining = asyncio.create_task(drain(aiter(feed)))
+            async with asyncio.timeout(EVENT_TIMEOUT):
+                first = await streams.get()
+                _ = await first.started.wait()
+                first.gate.set()
+                first.end.set()
+                _ = await pausing.wait()
+            waiting = asyncio.create_task(feed.wait_active())
+            during_pause, _pending = await asyncio.wait([waiting], timeout=SETTLE)
+            resume.set()
+            async with asyncio.timeout(EVENT_TIMEOUT):
+                replacement = await streams.get()
+                _ = await replacement.started.wait()
+            before_active, _pending = await asyncio.wait([waiting], timeout=SETTLE)
+            replacement.gate.set()
+            async with asyncio.timeout(EVENT_TIMEOUT):
+                await waiting
+            _ = draining.cancel()
+            with suppress(asyncio.CancelledError):
+                await draining
+        assert not during_pause
+        assert not before_active
 
     @pytest.mark.asyncio
     async def test_waits_while_the_stream_is_not_iterated(self) -> None:
