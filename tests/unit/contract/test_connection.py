@@ -1,6 +1,11 @@
 import asyncio
 from collections.abc import AsyncGenerator, Awaitable, Callable
-from contextlib import AbstractAsyncContextManager, aclosing, suppress
+from contextlib import (
+    AbstractAsyncContextManager,
+    aclosing,
+    asynccontextmanager,
+    suppress,
+)
 from functools import partial
 from typing import Final, final
 
@@ -8,7 +13,12 @@ import pytest
 from fastmcp import Client
 from fastmcp.client.transports import ClientTransport, StreamableHttpTransport
 from fastmcp.exceptions import ToolError
-from fastmcp_events import EventOccurrence, EventsClientExtension, EventSubscription
+from fastmcp_events import (
+    EventOccurrence,
+    EventsClientExtension,
+    EventSubscription,
+    models,
+)
 from logfire.testing import CaptureLogfire
 from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.util.types import AttributeValue
@@ -136,6 +146,58 @@ class Sleeps:
 async def next_id(occurrences: AsyncGenerator[EventOccurrence]) -> str:
     async with asyncio.timeout(EVENT_TIMEOUT):
         return task_completed_from(await anext(occurrences)).task_id
+
+
+@final
+class HeldPosition:
+    """Connections whose first client keeps its first answer until `release`.
+
+    The first request of that client is `follow`'s poll for the position.
+    """
+
+    def __init__(
+        self, mcp: RestartableMcpServer, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        self.mcp = mcp
+        self.monkeypatch = monkeypatch
+        self.clients: list[HttpClient] = []
+        self.answered = asyncio.Event()
+        self.release = asyncio.Event()
+
+    @asynccontextmanager
+    async def connect(self) -> AsyncGenerator[HttpClient]:
+        async with worker(self.mcp) as client:
+            if not self.clients:
+                self.hold_next_answer(client)
+            self.clients.append(client)
+            yield client
+
+    def hold_next_answer(self, client: HttpClient) -> None:
+        async def held(
+            request: models.PollEventsRequest,
+            result_type: type[models.PollEventsResult],
+        ) -> models.PollEventsResult:
+            self.monkeypatch.delattr(client.session, "send_request")
+            answer = await client.session.send_request(request, result_type)
+            self.answered.set()
+            _ = await self.release.wait()
+            return answer
+
+        self.monkeypatch.setattr(client.session, "send_request", held)
+
+
+def record_subscribers(monkeypatch: pytest.MonkeyPatch) -> list[HttpClient]:
+    """The clients `follow` feeds subscribe on from now, in order."""
+    subscribed: list[HttpClient] = []
+
+    def record(
+        client: HttpClient, event_type: str, *, cursor: str | None
+    ) -> EventSubscription:
+        subscribed.append(client)
+        return subscribe(client, event_type, cursor=cursor)
+
+    monkeypatch.setattr(connection, "subscribe", record)
+    return subscribed
 
 
 class TestHttp:
@@ -446,6 +508,30 @@ class TestFollow:
                 async with asyncio.timeout(EVENT_TIMEOUT):
                     await drain(aiter(feed))
         assert REOPENED not in {name for name, _, _ in connection_logs(capfire)}
+
+    @pytest.mark.asyncio
+    async def test_ends_when_its_client_is_replaced_while_the_position_is_pending(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        subscribed = record_subscribers(monkeypatch)
+        with tolerate_unclosed_push_stream():
+            async with RestartableMcpServer() as mcp:
+                held = HeldPosition(mcp, monkeypatch)
+                async with Session(held.connect, attempts=1) as session:
+                    following = asyncio.create_task(
+                        session.follow(TASK_COMPLETED, on_loss="end")
+                    )
+                    async with asyncio.timeout(EVENT_TIMEOUT):
+                        _ = await held.answered.wait()
+                    await stop_under_open_feed(session, mcp)
+                    await mcp.start()
+                    replacement = await session.call(identity)
+                    held.release.set()
+                    feed = await following
+                    async with asyncio.timeout(EVENT_TIMEOUT):
+                        await drain(aiter(feed))
+        assert replacement is not held.clients[0]
+        assert subscribed == [held.clients[0]]
 
     @pytest.mark.asyncio
     async def test_continues_from_a_given_cursor(self) -> None:
