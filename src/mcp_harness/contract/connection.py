@@ -61,6 +61,7 @@ class UnavailableError(Exception):
 
 
 type Opened[TransportT: ClientTransport] = tuple[Client[TransportT], EventSubscription]
+type Positioned[TransportT: ClientTransport] = tuple[Client[TransportT], str | None]
 
 
 @final
@@ -277,16 +278,20 @@ class Session[TransportT: ClientTransport]:
         Raises:
             UnavailableError: No client could connect, or the new one was lost too.
         """
+        source = self._client
         if cursor is None:
-            cursor = await self.call(partial(self._position, event_type))
-        bound = self._client if on_loss == "end" else None
+            source, cursor = await self._current(event_type)
         return Feed(
-            partial(self._open, event_type, bound),
+            partial(self._open, event_type, source if on_loss == "end" else None),
             self._lost,
             self._sleep,
             cursor,
             on_loss,
         )
+
+    async def _current(self, event_type: str) -> Positioned[TransportT]:
+        """The position in `event_type` now, with the client that gave it."""
+        return await self.call(partial(self._position, event_type))
 
     async def _open(
         self,
@@ -308,8 +313,10 @@ class Session[TransportT: ClientTransport]:
         return (client, subscribe(client, event_type, cursor=cursor))
 
     @staticmethod
-    async def _position(event_type: str, client: Client[TransportT]) -> str | None:
-        """The server's position in `event_type` now.
+    async def _position(
+        event_type: str, client: Client[TransportT]
+    ) -> Positioned[TransportT]:
+        """`client` and its server's position in `event_type` now.
 
         Polling without a cursor returns no events, only the position.
         `poll_events_mcp` takes an unparameterized `Client`, which strict type
@@ -319,7 +326,7 @@ class Session[TransportT: ClientTransport]:
             params=models.PollEventsParams(name=event_type)
         )
         position = await client.session.send_request(request, models.PollEventsResult)
-        return position.cursor
+        return (client, position.cursor)
 
     async def _rerun[ResultT](
         self, operation: Callable[[Client[TransportT]], Awaitable[ResultT]]
