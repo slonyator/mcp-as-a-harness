@@ -14,11 +14,12 @@ from typing import Final
 
 import httpx2
 import pytest
+from fastmcp_events import EventsClientExtension
 from logfire.testing import CaptureLogfire
 
 import mcp_harness
 from mcp_harness.client.api import App
-from mcp_harness.client.events import Connection
+from mcp_harness.contract import Session
 from tests.conftest import EVENT_TIMEOUT, tolerate_unclosed_push_stream
 from tests.e2e.stack import free_port
 from tests.support.client import (
@@ -103,7 +104,7 @@ def serve_during(scenario: Scenario) -> None:
         driving = pool.submit(asyncio.run, drive())
         assert ready.wait(EVENT_TIMEOUT)
         [mcp_url] = urls
-        connect = functools.partial(Connection.http, mcp_url)
+        connect = functools.partial(Session.http, mcp_url, EventsClientExtension())
         App(connect, mcp_url, "test", attempts=1).serve("127.0.0.1", port)
         driving.result(EVENT_TIMEOUT)
 
@@ -115,7 +116,7 @@ def test_shutdown_ends_open_streams_and_exports_their_request_spans(
 ) -> None:
     async def scenario(mcp_url: str, url: str, stop: Stop) -> None:
         async with (
-            Connection.http(mcp_url) as worker,
+            Session.http(mcp_url) as worker,
             httpx2.AsyncClient(base_url=url, trust_env=False) as http,
             http.stream("GET", "/events") as response,
         ):

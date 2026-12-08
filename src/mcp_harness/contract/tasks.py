@@ -1,6 +1,6 @@
 """Shared MCP contract: task schemas, event payloads and protocol names."""
 
-from typing import Annotated, Final, Literal, Self
+from typing import Annotated, Final, Literal, Self, final
 
 from fastmcp import Client
 from fastmcp.client.client import CallToolResult
@@ -81,6 +81,17 @@ class _TaskToolResult(BaseModel):
 _TOOL_RESULT: Final = TypeAdapter(CallToolResult)
 
 
+@final
+class Unconfirmed(str):
+    """A cursor the server has not confirmed yet.
+
+    A subscription starts from it and the server's first frame replaces it, so a
+    stream is active once its cursor is no longer an `Unconfirmed`.
+    """
+
+    __slots__ = ()
+
+
 def subscribe[TransportT: ClientTransport](
     client: Client[TransportT], event_type: str, *, cursor: str | None = None
 ) -> EventSubscription:
@@ -89,7 +100,7 @@ def subscribe[TransportT: ClientTransport](
         client,
         event_type,
         None,
-        cursor=cursor,
+        cursor=None if cursor is None else Unconfirmed(cursor),
         max_age_ms=None,
         max_events=None,
         min_poll_interval=1.0,

@@ -92,7 +92,7 @@ Copy `.env.example` to `.env` (git-ignored). Never commit keys.
 | `MCP_HARNESS_MODEL` | PydanticAI model string, such as `openai:<model>` or `anthropic:<model>`. `test` runs offline with placeholder output. |
 | `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` | Key for the chosen provider. |
 | `LOGFIRE_TOKEN` | Optional. Sends traces to Logfire when set. |
-| `MCP_HARNESS_CONNECT_ATTEMPTS` | Connection attempts, 1 s apart: at startup, and for each reconnect of the client agent. Default 20. Leave unset rather than empty. |
+| `MCP_HARNESS_CONNECT_ATTEMPTS` | Connection attempts, 1 s apart: at startup, and for each reconnect after the MCP server was lost. Default 20. Leave unset rather than empty. |
 | `MCP_HARNESS_AUTONOMOUS_DELAY_SECONDS` | Timer delay. Default 30. |
 | `MCP_HARNESS_MCP_URL` | Set by Compose to `http://mcp-server:8000/mcp`. |
 | `MCP_HARNESS_CLIENT_HOST` | Client API bind address. Default `127.0.0.1`; set by Compose to `0.0.0.0`. |
@@ -191,6 +191,7 @@ provider key (R1/R2 not verified: no provider key).
 - A listener that fails for another reason (`completion listener failed` in the
   log) is not restarted: open `/events` streams end and new ones get `503` until
   `client-agent` is restarted.
-- A protocol error exits the event agent and Compose restarts it
-  (`restart: on-failure`).
+- The event agent replaces a lost session itself, trying
+  `MCP_HARNESS_CONNECT_ATTEMPTS` attempts, 1 s apart. When none connects it
+  exits and Compose restarts it (`restart: on-failure`).
 - The timer fires once per server process.

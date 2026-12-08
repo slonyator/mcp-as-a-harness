@@ -15,8 +15,7 @@ from pydantic_ai.messages import ToolCallPart
 from pydantic_ai.models import Model
 from pydantic_ai.tools import ToolDefinition
 
-from mcp_harness.client.events import UnavailableError
-from mcp_harness.contract import CREATE_TASK, Task
+from mcp_harness.contract import CREATE_TASK, Task, UnavailableError
 
 INSTRUCTIONS = (
     "You are the client of a task harness. For every user message, call the "

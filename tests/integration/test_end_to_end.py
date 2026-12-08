@@ -3,6 +3,7 @@
 import asyncio
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
+from functools import partial
 from typing import Final
 
 import pytest
@@ -12,20 +13,21 @@ from logfire.testing import CaptureLogfire
 from pydantic import TypeAdapter
 
 from mcp_harness.client.api import App
-from mcp_harness.contract import Task
+from mcp_harness.contract import Session, Task
 from mcp_harness.mcp_server import create_server
 from mcp_harness.mcp_server.timer import AUTONOMOUS_DESCRIPTION
-from mcp_harness.server_agent.consumer import consume
-from tests.conftest import EVENT_TIMEOUT, connect, tolerate_unclosed_push_stream
+from mcp_harness.server_agent.events import Listener
+from tests.conftest import connect, tolerate_unclosed_push_stream
 from tests.spans import logs
 from tests.support.asgi import serving
-from tests.support.client import REPLY, CreateTaskModel
+from tests.support.client import REPLY, CreateTaskModel, wait_for_logs
 from tests.support.server_agent import RESULT, RecordingModel, connect_agent
 
 pytestmark = pytest.mark.asyncio
 TEXT: Final = "MCP lets agents share tools, events and skills through one server."
 STRINGS: Final = TypeAdapter(dict[str, str])
 TIMER_DELAY_SECONDS: Final = 1.0
+SUBSCRIBED = "subscribed to {event_type}"
 CREATED = "task created {task_id} source={source}"
 RECEIVED = "event received {event_type} {task_id}"
 SKILL = "skill loaded {skill_uri} for {task_id}"
@@ -73,20 +75,17 @@ def assert_flow(capfire: CaptureLogfire, task_id: str) -> None:
 
 @asynccontextmanager
 async def event_agent(
-    server: FastMCP[None], model: RecordingModel
+    capfire: CaptureLogfire, server: FastMCP[None], model: RecordingModel
 ) -> AsyncGenerator[None]:
     """Run the event agent against `server` for the length of the block."""
-    ready = asyncio.Event()
-    async with connect_agent(server) as agent_client:
-        consumer = asyncio.create_task(
-            consume(agent_client, model.agent(), ready=ready)
-        )
-        async with asyncio.timeout(EVENT_TIMEOUT):
-            _ = await ready.wait()
+    async with Session(partial(connect_agent, server), attempts=1) as session:
+        listener = Listener(session, model.agent())
+        running = asyncio.create_task(listener.run())
+        await wait_for_logs(capfire, SUBSCRIBED, 1)
         yield
-        _ = consumer.cancel()
+        _ = running.cancel()
         with pytest.raises(asyncio.CancelledError):
-            await consumer
+            await running
 
 
 def client_app(server: FastMCP[None], scripted: CreateTaskModel) -> FastAPI:
@@ -106,7 +105,7 @@ async def test_posted_text_is_processed_and_streamed(capfire: CaptureLogfire) ->
     app = client_app(server, scripted)
     with tolerate_unclosed_push_stream():
         async with (
-            event_agent(server, model),
+            event_agent(capfire, server, model),
             serving(app) as served,
             served.events(graceful=True) as stream,
         ):
@@ -133,7 +132,7 @@ async def test_timer_task_is_processed_and_streamed_without_input(
     app = client_app(server, scripted)
     with tolerate_unclosed_push_stream():
         async with (
-            event_agent(server, model),
+            event_agent(capfire, server, model),
             serving(app) as served,
             served.events(graceful=True) as stream,
         ):
