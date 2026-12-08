@@ -12,6 +12,8 @@ from fastmcp_events import EventsClientExtension, EventSubscription
 from logfire.testing import CaptureLogfire
 from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.util.types import AttributeValue
+from pydantic_ai.messages import ModelMessage, ModelResponse
+from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from mcp_harness.contract import (
     CREATE_TASK,
@@ -28,6 +30,7 @@ from mcp_harness.contract import (
 )
 from mcp_harness.mcp_server import create_server
 from mcp_harness.server_agent.events import Listener
+from mcp_harness.server_agent.tasks import Agent
 from tests.conftest import (
     EVENT_TIMEOUT,
     InMemoryClient,
@@ -42,7 +45,7 @@ from tests.support.server_agent import (
     RecordingModel,
     connect_agent,
 )
-from tests.support.streams import Ending, Failing, Gated, Rejecting
+from tests.support.streams import Ending, Failing, Gated, Rejecting, Tracked
 
 SUBSCRIBED = "subscribed to {event_type}"
 
@@ -193,6 +196,45 @@ class TestRun:
                 async with asyncio.timeout(EVENT_TIMEOUT):
                     await listener.run()
         assert logs(capfire, SUBSCRIBED) == []
+
+    @pytest.mark.asyncio
+    async def test_a_cancelled_listener_has_released_its_stream_when_it_exits(
+        self, capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        tracked: list[Tracked[FastMCPTransport]] = []
+        processing = asyncio.Event()
+
+        def track(
+            client: InMemoryClient, event_type: str, *, cursor: str | None
+        ) -> Tracked[FastMCPTransport]:
+            tracked.append(Tracked(client, event_type, cursor=cursor))
+            return tracked[-1]
+
+        async def hang(
+            _messages: list[ModelMessage], _info: AgentInfo
+        ) -> ModelResponse:
+            processing.set()
+            _ = await asyncio.Event().wait()
+            raise AssertionError
+
+        monkeypatch.setattr(connection, "subscribe", track)
+        server = create_server()
+        with tolerate_unclosed_push_stream():
+            async with (
+                Session(partial(connect_agent, server), attempts=1) as session,
+                connect_agent(server) as client,
+            ):
+                listener = Listener(session, Agent(FunctionModel(hang)))
+                task = asyncio.create_task(listener.run())
+                await wait_for_logs(capfire, SUBSCRIBED, 1)
+                _ = await create_task(client, "Held.")
+                async with asyncio.timeout(EVENT_TIMEOUT):
+                    _ = await processing.wait()
+                _ = task.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await task
+                released = tracked[0].released
+        assert released
 
     @pytest.mark.parametrize("stream", [Ending, Failing])
     @pytest.mark.asyncio

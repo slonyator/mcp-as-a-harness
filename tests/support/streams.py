@@ -2,6 +2,7 @@
 
 import asyncio
 from collections.abc import AsyncGenerator
+from contextlib import aclosing
 from typing import final, override
 
 from fastmcp import Client
@@ -10,7 +11,7 @@ from fastmcp_events import EventOccurrence
 from mcp import MCPError
 from mcp.types import INVALID_REQUEST
 
-from mcp_harness.contract import Unconfirmed
+from mcp_harness.contract import Unconfirmed, subscribe
 
 
 class Ending[TransportT: ClientTransport]:
@@ -79,3 +80,31 @@ class Gated[TransportT: ClientTransport](Ending[TransportT]):
         _ = await self.gate.wait()
         self.cursor = "active"
         _ = await self.end.wait()
+
+
+@final
+class Tracked[TransportT: ClientTransport]:
+    """A real subscription that records when its iteration is closed."""
+
+    def __init__(
+        self,
+        client: Client[TransportT],
+        event_type: str,
+        *,
+        cursor: str | None,
+    ) -> None:
+        self._subscription = subscribe(client, event_type, cursor=cursor)
+        self.name: str = event_type
+        self.released = False
+
+    @property
+    def cursor(self) -> str | None:
+        return self._subscription.cursor
+
+    async def __aiter__(self) -> AsyncGenerator[EventOccurrence]:
+        try:
+            async with aclosing(aiter(self._subscription)) as occurrences:
+                async for occurrence in occurrences:
+                    yield occurrence
+        finally:
+            self.released = True

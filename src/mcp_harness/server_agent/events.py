@@ -2,6 +2,7 @@
 
 import asyncio
 from collections.abc import AsyncIterator
+from contextlib import aclosing
 from functools import partial
 from typing import NoReturn, final
 
@@ -31,11 +32,12 @@ class Listener[TransportT: ClientTransport]:
         """
         feed = await self._session.follow(TASK_CREATED, on_loss="resume")
         announcing = asyncio.create_task(self._announce(feed))
-        occurrences: AsyncIterator[EventOccurrence] = aiter(feed)
         try:
-            while True:
-                occurrence = await anext(occurrences)
-                await self._session.call(partial(self._process, occurrence))
+            async with aclosing(aiter(feed)) as stream:
+                occurrences: AsyncIterator[EventOccurrence] = stream
+                while True:
+                    occurrence = await anext(occurrences)
+                    await self._session.call(partial(self._process, occurrence))
         finally:
             _ = announcing.cancel()
 
