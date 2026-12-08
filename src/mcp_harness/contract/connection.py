@@ -94,7 +94,7 @@ class Feed[TransportT: ClientTransport]:
         self._subscription: EventSubscription | None = None
 
     async def wait_active(self) -> None:
-        """Wait until the server has activated a stream of this feed."""
+        """Wait until the feed has a stream open that the server has activated."""
         while True:
             subscription = self._subscription
             if subscription is not None and not isinstance(
@@ -119,7 +119,6 @@ class Feed[TransportT: ClientTransport]:
             if opened is None:
                 return
             client, subscription = opened
-            self._subscription = subscription
             async with aclosing(self._drained(client, subscription)) as drained:
                 async for occurrence in drained:
                     yield occurrence
@@ -155,14 +154,21 @@ class Feed[TransportT: ClientTransport]:
     ) -> AsyncGenerator[EventOccurrence]:
         """Yield the subscription's occurrences; a failure of a live client raises.
 
+        The subscription is the feed's open stream only while it is drained, not
+        while a loss is recovered from.
+
         Only a `RuntimeError` of the stream, which includes a backlog overflow, is
         a drop to resume from; a protocol error is the server's answer and ends
         the iteration with it.
         """
+        self._subscription = subscription
         try:
-            async with aclosing(aiter(subscription)) as occurrences:
-                async for occurrence in occurrences:
-                    yield occurrence
+            try:
+                async with aclosing(aiter(subscription)) as occurrences:
+                    async for occurrence in occurrences:
+                        yield occurrence
+            finally:
+                self._subscription = None
         except Exception as error:
             if await self._lost(client, error):
                 return

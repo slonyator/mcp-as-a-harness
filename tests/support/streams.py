@@ -56,7 +56,7 @@ class Rejecting[TransportT: ClientTransport](Ending[TransportT]):
 
 @final
 class Gated[TransportT: ClientTransport](Ending[TransportT]):
-    """A stream the server activates only when `gate` is set, then holds open."""
+    """A stream the server activates when `gate` is set and closes when `end` is."""
 
     def __init__(
         self,
@@ -69,6 +69,7 @@ class Gated[TransportT: ClientTransport](Ending[TransportT]):
         self.cursor = Unconfirmed(cursor or "")
         self.gate = asyncio.Event()
         self.started = asyncio.Event()
+        self.end = asyncio.Event()
 
     @override
     async def __aiter__(self) -> AsyncGenerator[EventOccurrence]:
@@ -77,4 +78,4 @@ class Gated[TransportT: ClientTransport](Ending[TransportT]):
         self.started.set()
         _ = await self.gate.wait()
         self.cursor = "active"
-        _ = await asyncio.Event().wait()
+        _ = await self.end.wait()
