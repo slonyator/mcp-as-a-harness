@@ -35,6 +35,7 @@ from tests.conftest import (
     tolerate_unclosed_push_stream,
 )
 from tests.spans import logs
+from tests.support.client import wait_for_logs
 from tests.support.http_server import RestartableMcpServer
 from tests.support.server_agent import (
     RESULT,
@@ -42,6 +43,8 @@ from tests.support.server_agent import (
     connect_agent,
 )
 from tests.support.streams import Ending, Failing, Gated, Rejecting
+
+SUBSCRIBED = "subscribed to {event_type}"
 
 
 def attribute(span: ReadableSpan, key: str) -> AttributeValue | None:
@@ -70,16 +73,17 @@ async def completed_after(client: InMemoryClient, *descriptions: str) -> list[st
 
 
 @asynccontextmanager
-async def running(model: RecordingModel) -> AsyncGenerator[InMemoryClient]:
-    """Run a listener once its feed is open; stop it afterwards."""
+async def running(
+    capfire: CaptureLogfire, model: RecordingModel
+) -> AsyncGenerator[InMemoryClient]:
+    """Run a listener once it is subscribed; stop it afterwards."""
     server = create_server()
     session = Session(partial(connect_agent, server), attempts=1)
     with tolerate_unclosed_push_stream():
         async with session, connect_agent(server) as client:
             listener = Listener(session, model.agent())
             task = asyncio.create_task(listener.run())
-            async with asyncio.timeout(EVENT_TIMEOUT):
-                _ = await listener.ready.wait()
+            await wait_for_logs(capfire, SUBSCRIBED, 1)
             yield client
             _ = task.cancel()
             with pytest.raises(asyncio.CancelledError):
@@ -92,7 +96,7 @@ class TestRun:
         self, capfire: CaptureLogfire
     ) -> None:
         model = RecordingModel()
-        async with running(model) as client:
+        async with running(capfire, model) as client:
             ids = await completed_after(client, "One.", "Two.")
             tasks = [await fetch_task(client, task_id) for task_id in ids]
         assert model.prompts == ["One.", "Two."]
@@ -115,7 +119,7 @@ class TestRun:
         self, capfire: CaptureLogfire
     ) -> None:
         model = RecordingModel(fail_on="Will fail.")
-        async with running(model) as client:
+        async with running(capfire, model) as client:
             completed = await listen(client, TASK_COMPLETED)
             failing = await create_task(client, "Will fail.")
             passing = await create_task(client, "Fine.")
@@ -132,18 +136,18 @@ class TestRun:
         assert [event.name for event in failed.events] == ["exception"]
 
     @pytest.mark.asyncio
-    async def test_ready_is_set_after_the_subscription_is_active(
+    async def test_the_active_subscription_is_announced(
         self, capfire: CaptureLogfire
     ) -> None:
-        async with running(RecordingModel()):
-            subscribed = logs(capfire, "subscribed to {event_type}")
+        async with running(capfire, RecordingModel()):
+            subscribed = logs(capfire, SUBSCRIBED)
         [log] = subscribed
         assert attribute(log, "logfire.msg") == "subscribed to task.created"
         assert attribute(log, "event_type") == "task.created"
         assert attribute(log, "task_id") is None
 
     @pytest.mark.asyncio
-    async def test_ready_waits_for_the_server_to_activate_the_stream(
+    async def test_the_announcement_waits_for_the_server_to_activate_the_stream(
         self, capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         gated: list[Gated[FastMCPTransport]] = []
@@ -166,18 +170,14 @@ class TestRun:
                     _ = await created.wait()
                     _ = await gated[0].started.wait()
                 await asyncio.sleep(0)
-                before = (
-                    listener.ready.is_set(),
-                    len(logs(capfire, "subscribed to {event_type}")),
-                )
+                before = len(logs(capfire, SUBSCRIBED))
                 gated[0].gate.set()
-                async with asyncio.timeout(EVENT_TIMEOUT):
-                    _ = await listener.ready.wait()
+                await wait_for_logs(capfire, SUBSCRIBED, 1)
                 _ = task.cancel()
                 with pytest.raises(asyncio.CancelledError):
                     await task
-        assert before == (False, 0)
-        assert len(logs(capfire, "subscribed to {event_type}")) == 1
+        assert before == 0
+        assert len(logs(capfire, SUBSCRIBED)) == 1
 
     @pytest.mark.asyncio
     async def test_a_rejected_stream_is_never_announced_and_ends_the_listener(
@@ -192,8 +192,7 @@ class TestRun:
             ):
                 async with asyncio.timeout(EVENT_TIMEOUT):
                     await listener.run()
-        assert not listener.ready.is_set()
-        assert logs(capfire, "subscribed to {event_type}") == []
+        assert logs(capfire, SUBSCRIBED) == []
 
     @pytest.mark.parametrize("stream", [Ending, Failing])
     @pytest.mark.asyncio
@@ -216,7 +215,7 @@ class TestRun:
         model = RecordingModel()
         monkeypatch.setattr(connection, "subscribe", drop_first)
         monkeypatch.setattr(connection, "RETRY_INTERVAL_SECONDS", 0)
-        async with running(model) as client:
+        async with running(capfire, model) as client:
             [done] = await completed_after(client, "After.")
         [resubscribed] = logs(capfire, "resubscribing to {event_type} from {cursor}")
         assert model.prompts == ["After."]
@@ -229,7 +228,9 @@ class TestRun:
 
     @pytest.mark.asyncio
     @pytest.mark.filterwarnings("ignore:Found propagated context:RuntimeWarning")
-    async def test_raises_when_the_server_is_gone_for_good(self) -> None:
+    async def test_raises_when_the_server_is_gone_for_good(
+        self, capfire: CaptureLogfire
+    ) -> None:
         with tolerate_unclosed_push_stream():
             async with RestartableMcpServer() as mcp:
                 extensions = [EventsClientExtension(), SkillsClientExtension()]
@@ -237,8 +238,7 @@ class TestRun:
                 async with Session(connect, attempts=1) as session:
                     listener = Listener(session, RecordingModel().agent())
                     running_listener = asyncio.create_task(listener.run())
-                    async with asyncio.timeout(EVENT_TIMEOUT):
-                        _ = await listener.ready.wait()
+                    await wait_for_logs(capfire, SUBSCRIBED, 1)
                     await mcp.stop()
                     with pytest.raises(UnavailableError):
                         await asyncio.wait_for(running_listener, EVENT_TIMEOUT)
