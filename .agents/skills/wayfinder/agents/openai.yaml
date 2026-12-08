@@ -1,0 +1,5 @@
+interface:
+  display_name: "Wayfinder"
+  short_description: "Map an effort too big for one session as decision tickets in .workspace/maps/"
+policy:
+  allow_implicit_invocation: false
