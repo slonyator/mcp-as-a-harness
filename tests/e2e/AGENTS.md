@@ -2,7 +2,7 @@
 
 These tests start the real Docker Compose stack in a throwaway project, post to
 the real client API and check what the three services do with a real model:
-the streamed and stored task, the summary, the three keywords and the timer task,
+the streamed and stored task, the summary and the three keywords,
 plus the behavior across a restart of the MCP server.
 
 **They are opt-in and paid.** `make check` never runs them.
