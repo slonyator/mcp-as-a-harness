@@ -33,14 +33,12 @@ from mcp_harness.contract import (
 )
 from mcp_harness.mcp_server import create_server
 from mcp_harness.mcp_server.server import SKILLS_DIR
-from mcp_harness.mcp_server.timer import AUTONOMOUS_DESCRIPTION
 from tests.conftest import EVENT_TIMEOUT, InMemoryClient, connect, listen
 from tests.spans import exception_types, server_span
 
 RESULT_ONE = TaskResult(summary="One sentence.", keywords=["x", "y", "z"])
 RESULT_TWO = TaskResult(summary="Another one.", keywords=["p", "q", "r"])
-CREATED_LOG = "task created {task_id} source={source}"
-TIMER_DELAY_SECONDS = 1.0
+CREATED_LOG = "task created {task_id}"
 
 
 class Schema(BaseModel):
@@ -66,31 +64,6 @@ def skills_client() -> Client[FastMCPTransport]:
 
 def log_spans(capfire: CaptureLogfire, name: str) -> list[ReadableSpan]:
     return [span for span in capfire.exporter.exported_spans if span.name == name]
-
-
-def timer_logs(capfire: CaptureLogfire) -> list[ReadableSpan]:
-    return [
-        span
-        for span in log_spans(capfire, CREATED_LOG)
-        if span.attributes is not None and span.attributes["source"] == "timer"
-    ]
-
-
-def task_id_of(span: ReadableSpan) -> str:
-    assert span.attributes is not None
-    task_id = span.attributes["task_id"]
-    assert isinstance(task_id, str)
-    return task_id
-
-
-async def wait_for_timer_log(capfire: CaptureLogfire) -> ReadableSpan:
-    for _ in range(500):
-        logs = timer_logs(capfire)
-        if logs:
-            return logs[0]
-        await asyncio.sleep(0.01)
-    msg = "timer never logged a created task"
-    raise AssertionError(msg)
 
 
 def stacktraces(span: ReadableSpan) -> str:
@@ -142,7 +115,7 @@ class TestCreateServer:
         assert re.fullmatch(r"[0-9a-f]{32}", first.task_id)
 
     @pytest.mark.asyncio
-    async def test_create_task_logs_the_creation_with_its_source(
+    async def test_create_task_logs_the_creation(
         self, capfire: CaptureLogfire
     ) -> None:
         async with connect(create_server()) as client:
@@ -153,11 +126,8 @@ class TestCreateServer:
         [log] = log_spans(capfire, CREATED_LOG)
         assert log.attributes is not None
         assert log.attributes["task_id"] == task.task_id
-        assert log.attributes["source"] == "client"
-        assert (
-            log.attributes["logfire.msg"]
-            == f"task created {task.task_id} source=client"
-        )
+        assert "source" not in log.attributes
+        assert log.attributes["logfire.msg"] == f"task created {task.task_id}"
 
     @pytest.mark.asyncio
     async def test_get_task_returns_the_created_task_every_time(self) -> None:
@@ -348,43 +318,3 @@ class TestCreateServer:
 
         shipped = (SKILLS_DIR / SKILL_NAME / SKILL_FILE).read_bytes()
         assert skill.files[SKILL_FILE] == shipped
-
-    @pytest.mark.asyncio
-    async def test_a_delay_creates_one_timer_task_per_server(
-        self, capfire: CaptureLogfire
-    ) -> None:
-        server = create_server(autonomous_delay_seconds=0)
-        async with connect(server) as client:
-            log = await wait_for_timer_log(capfire)
-            task = task_from_result(
-                await client.call_tool(GET_TASK, get_task_arguments(task_id_of(log)))
-            )
-        async with connect(server) as client:
-            _ = await create_task_id(client, "Sentinel.")
-
-        assert len(timer_logs(capfire)) == 1
-        assert task.description == AUTONOMOUS_DESCRIPTION
-        assert task.status == "pending"
-        assert task.result is None
-        assert log.attributes is not None
-        assert (
-            log.attributes["logfire.msg"] == f"task created {task.task_id} source=timer"
-        )
-
-    @pytest.mark.asyncio
-    async def test_the_timer_task_emits_task_created(
-        self, capfire: CaptureLogfire
-    ) -> None:
-        server = create_server(autonomous_delay_seconds=TIMER_DELAY_SECONDS)
-        async with connect(server) as client:
-            received = await listen(client, TASK_CREATED)
-            (occurrence,) = await asyncio.wait_for(received, EVENT_TIMEOUT)
-            task = task_from_result(
-                await client.call_tool(
-                    GET_TASK, get_task_arguments(occurrence.event_id)
-                )
-            )
-
-        assert task_created_from(occurrence) == TaskCreated(task_id=task.task_id)
-        assert task.description == AUTONOMOUS_DESCRIPTION
-        assert [task_id_of(span) for span in timer_logs(capfire)] == [task.task_id]
