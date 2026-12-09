@@ -10,6 +10,7 @@ from fastmcp.client.transports import FastMCPTransport
 from fastmcp.exceptions import ToolError
 from fastmcp.skills import SkillsClientExtension
 from fastmcp_events import EventsClientExtension, EventsExtension
+from fastmcp_tasks.client import ToolTask
 from logfire.testing import CaptureLogfire
 from opentelemetry.sdk.trace import ReadableSpan
 from pydantic import BaseModel, JsonValue
@@ -300,6 +301,25 @@ class TestCreateServer:
 
         assert logged_at_emit == [1, 2]
         assert accepted.is_error is False
+
+    @pytest.mark.asyncio
+    @PROPAGATED
+    async def test_each_server_keeps_its_own_tasks(self) -> None:
+        async with (
+            connect(create_server(result_timeout_seconds=EVENT_TIMEOUT)) as first,
+            connect(create_server(result_timeout_seconds=EVENT_TIMEOUT)) as second,
+        ):
+            received = await listen(first, TASK_CREATED)
+            task = await start_task(first)
+            _ = await asyncio.wait_for(received, EVENT_TIMEOUT)
+            foreign = ToolTask(second, PROCESS_TASK, task.create_result)
+            with pytest.raises(PROTOCOL_ERROR) as unknown:
+                _ = await foreign.status()
+            _ = await hand_back(first, task.task_id)
+            _ = await ended(task)
+
+        assert "-32602" in repr(unknown.value)
+        assert f"Task {task.task_id} not found" in str(unknown.value)
 
     @pytest.mark.asyncio
     async def test_process_task_runs_only_as_an_mcp_task(self) -> None:
