@@ -6,14 +6,16 @@ from fastmcp import FastMCP
 from mcp_harness.mcp_server import __main__ as entry
 from mcp_harness.mcp_server import create_server as real_create_server
 
-type Call = tuple[str, str, str | None, int | None, str | None]
+type Call = tuple[str, str, str | bool | None, int | None, str | None]
 
 
 def record(monkeypatch: pytest.MonkeyPatch) -> list[Call]:
     recorded: list[Call] = []
 
-    def configure(service_name: str) -> None:
-        recorded.append(("configure", service_name, None, None, None))
+    def configure(
+        service_name: str, *, distributed_tracing: bool | None = None
+    ) -> None:
+        recorded.append(("configure", service_name, distributed_tracing, None, None))
 
     def run(
         _self: FastMCP[None], transport: str, *, host: str, port: int, path: str
@@ -33,7 +35,7 @@ def test_main_configures_telemetry_before_serving(
     calls = record(monkeypatch)
     entry.main()
     assert calls == [
-        ("configure", "mcp-server", None, None, None),
+        ("configure", "mcp-server", True, None, None),
         ("run", "http", "127.0.0.1", 8000, "/mcp"),
     ]
 
@@ -104,4 +106,4 @@ def test_main_exits_on_an_invalid_result_timeout_before_serving(
         entry.main()
     assert isinstance(exited.value.code, str)
     assert "MCP_HARNESS_RESULT_TIMEOUT_SECONDS" in exited.value.code
-    assert calls == [("configure", "mcp-server", None, None, None)]
+    assert calls == [("configure", "mcp-server", True, None, None)]
