@@ -1,6 +1,7 @@
 """FastMCP server factory with in-memory task state and native events."""
 
 import asyncio
+import secrets
 from pathlib import Path
 from typing import Final, final
 from uuid import uuid4
@@ -192,7 +193,8 @@ def create_server(
         providers=[SkillsDirectoryProvider(SKILLS_DIR)],
     )
     mcp.add_extension(events)
-    mcp.add_extension(TasksExtension())
+    suffix = secrets.token_hex(16)
+    mcp.add_extension(TasksExtension(url=f"memory://{suffix}", name=suffix))
     _ = events.event(TASK_CREATED)(TaskCreated)
     _ = events.event(TASK_COMPLETED)(TaskCompleted)
 

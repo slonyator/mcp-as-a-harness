@@ -311,13 +311,14 @@ class TestCreateServer:
         ):
             received = await listen(first, TASK_CREATED)
             task = await start_task(first)
-            _ = await asyncio.wait_for(received, EVENT_TIMEOUT)
+            [occurrence] = await asyncio.wait_for(received, EVENT_TIMEOUT)
             foreign = ToolTask(second, PROCESS_TASK, task.create_result)
             with pytest.raises(PROTOCOL_ERROR) as unknown:
                 _ = await foreign.status()
             _ = await hand_back(first, task.task_id)
             _ = await ended(task)
 
+        assert occurrence.event_id == task.task_id
         assert "-32602" in repr(unknown.value)
         assert f"Task {task.task_id} not found" in str(unknown.value)
 
