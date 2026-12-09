@@ -83,6 +83,6 @@ async def test_client_agent_recovers_after_mcp_server_restart(stack: Stack) -> N
     assert await read_task(stack.client_url, streamed.task_id) == streamed.task
     assert await asyncio.to_thread(started_at, stack, "client-agent") == started
     client_logs = await asyncio.to_thread(logs, stack, "client-agent")
-    assert "MCP events connection reopened" in client_logs
+    assert "MCP connection reopened" in client_logs
     assert "completion listener failed" not in client_logs
     assert client_logs.count(f"task result {streamed.task_id}") == 1

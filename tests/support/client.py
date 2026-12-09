@@ -31,8 +31,8 @@ from tests.conftest import EVENT_TIMEOUT
 from tests.spans import logs
 
 REPLY = "created"
-LOST: Final = "MCP events connection lost"
-REOPENED: Final = "MCP events connection reopened"
+LOST: Final = "MCP connection lost"
+REOPENED: Final = "MCP connection reopened"
 INFO: Final = 9
 WARN: Final = 13
 ERROR: Final = 17
@@ -152,7 +152,7 @@ def assert_request_span_holds_its_subscription(capfire: CaptureLogfire) -> None:
 def connection_logs(
     capfire: CaptureLogfire,
 ) -> list[tuple[str, AttributeValue, AttributeValue | None]]:
-    """The events connection's logs: message, level number and `attempt`."""
+    """The session's connection logs: message, level number and `attempt`."""
     return [
         (
             span.name,
