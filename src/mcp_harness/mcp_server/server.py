@@ -1,5 +1,6 @@
 """FastMCP server factory with in-memory task state and native events."""
 
+import asyncio
 from pathlib import Path
 from typing import Final, final
 from uuid import uuid4
@@ -9,12 +10,16 @@ from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
 from fastmcp.skills.provider import SkillsDirectoryProvider
 from fastmcp.tools import ToolResult
+from fastmcp.utilities.tasks import TaskConfig
 from fastmcp_events import EventsExtension
+from fastmcp_tasks import TasksExtension
+from fastmcp_tasks.context import get_task_context
 from pydantic import BaseModel, JsonValue
 
 from mcp_harness.contract import (
     TASK_COMPLETED,
     TASK_CREATED,
+    NonEmptyStr,
     Task,
     TaskCompleted,
     TaskCreated,
@@ -80,6 +85,61 @@ class TaskStore:
         return task
 
 
+@final
+class Waiters:
+    """The process_task bodies waiting for a hand-back, one per server instance."""
+
+    def __init__(self, events: EventsExtension) -> None:
+        """Bind the waiters to the server's events extension."""
+        self._events = events
+        self._futures: dict[str, asyncio.Future[TaskResult]] = {}
+
+    async def wait(self, description: str) -> TaskResult:
+        """Announce the running MCP Task and wait for its hand-back."""
+        context = get_task_context()
+        if context is None:
+            msg = "process_task runs only as an MCP Task"
+            raise ToolError(msg)
+        task_id = context.task_id
+        future = asyncio.Future[TaskResult]()
+        self._futures[task_id] = future
+        try:
+            logfire.info("task created {task_id}", task_id=task_id)
+            await self._events.emit(
+                TaskCreated(task_id=task_id, description=description),
+                event_id=task_id,
+            )
+            return await future
+        finally:
+            del self._futures[task_id]
+
+    def complete(self, task_id: str, result: TaskResult) -> bool:
+        """Hand a result to the waiting task; false when none is waiting."""
+        future = self._futures.get(task_id)
+        if future is None or future.done():
+            return False
+        future.set_result(result)
+        logfire.info("task completed {task_id}", task_id=task_id)
+        return True
+
+
+def _add_hand_back_tools(
+    mcp: FastMCP[None], store: TaskStore, waiters: Waiters
+) -> None:
+    async def process_task(description: NonEmptyStr) -> TaskResult:
+        """Process a task as an MCP Task and return the handed-back result."""
+        return await waiters.wait(description)
+
+    async def complete_task(task_id: str, result: TaskResult) -> Task | ToolResult:
+        """Hand a result to a waiting task or complete an app-level task."""
+        if waiters.complete(task_id, result):
+            return ToolResult(content=f"task {task_id} completed")
+        return await store.complete(task_id, result)
+
+    _ = mcp.add_tool(complete_task)
+    _ = mcp.tool(process_task, task=TaskConfig(mode="required"))
+
+
 def create_server() -> FastMCP[None]:
     """Build an isolated MCP server.
 
@@ -88,12 +148,14 @@ def create_server() -> FastMCP[None]:
     """
     events = EventsExtension()
     store = TaskStore(events)
+    waiters = Waiters(events)
 
     mcp: FastMCP[None] = FastMCP(
         "mcp-harness",
         providers=[SkillsDirectoryProvider(SKILLS_DIR)],
     )
     mcp.add_extension(events)
+    mcp.add_extension(TasksExtension())
     _ = events.event(TASK_CREATED)(TaskCreated)
     _ = events.event(TASK_COMPLETED)(TaskCompleted)
 
@@ -111,15 +173,11 @@ def create_server() -> FastMCP[None]:
             return ToolResult(content=_unknown_task(task_id), is_error=True)
         return task
 
-    async def complete_task(task_id: str, result: TaskResult) -> Task:
-        """Complete a task with its result; repeated calls return the first result."""
-        return await store.complete(task_id, result)
-
     created = mcp.add_tool(create_task)
     advertised = _AdvertisedOutput.model_validate_json(
         created.model_dump_json(include={"output_schema"})
     )
     _ = mcp.tool(get_task, output_schema=advertised.output_schema)
-    _ = mcp.add_tool(complete_task)
+    _add_hand_back_tools(mcp, store, waiters)
 
     return mcp

@@ -17,6 +17,7 @@ from mcp_harness.contract import (
     CREATE_TASK,
     GET_TASK,
     PROCESS_TASK,
+    PROTOCOL_ERROR,
     SKILL_FILE,
     SKILL_NAME,
     SKILL_URI,
@@ -28,6 +29,7 @@ from mcp_harness.contract import (
     complete_task_arguments,
     create_task_arguments,
     get_task_arguments,
+    process_task_arguments,
     task_completed_from,
     task_created_from,
     task_from_result,
@@ -148,6 +150,24 @@ class TestCreateServer:
         assert outcome_of(final).structured_content == RESULT
         assert len(log_spans(capfire, "task completed {task_id}")) == 1
         assert repeated.is_error is True
+
+    @pytest.mark.asyncio
+    async def test_process_task_runs_only_as_an_mcp_task(self) -> None:
+        server = create_server()
+        legacy = Client(FastMCPTransport(server), mode="legacy")
+
+        async with legacy:
+            with pytest.raises(PROTOCOL_ERROR) as refused:
+                _ = await legacy.call_tool(
+                    PROCESS_TASK, process_task_arguments("Some text.")
+                )
+        tool = await server.get_tool(PROCESS_TASK)
+        assert tool is not None
+        with pytest.raises(ToolError) as direct:
+            _ = await tool.run(process_task_arguments("Some text."))
+
+        assert "-32021" in repr(refused.value)
+        assert str(direct.value) == "process_task runs only as an MCP Task"
 
     @pytest.mark.asyncio
     async def test_create_task_logs_the_creation(self, capfire: CaptureLogfire) -> None:

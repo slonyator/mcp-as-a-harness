@@ -5,7 +5,7 @@ from fastmcp import FastMCP
 from fastmcp.client.client import CallToolResult
 from fastmcp.skills import Skill
 from fastmcp_events import EventOccurrence, EventsExtension
-from fastmcp_tasks import call_tool_task
+from fastmcp_tasks.client import call_tool_task
 from pydantic import BaseModel, TypeAdapter, ValidationError
 
 from mcp_harness.contract import (

@@ -1,7 +1,10 @@
 """Helpers that run process_task as an MCP Task and read how it ended."""
 
+import asyncio
+from typing import ClassVar
+
 from fastmcp.client.client import CallToolResult
-from fastmcp_tasks import ToolTask, call_tool_task
+from fastmcp_tasks.client import ToolTask, call_tool_task
 from fastmcp_tasks.client_models import ClientGetTaskResult
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -25,7 +28,7 @@ class Block(BaseModel):
 class Outcome(BaseModel):
     """The tool result a finished Task carries."""
 
-    model_config = ConfigDict(populate_by_name=True)
+    model_config: ClassVar[ConfigDict] = ConfigDict(populate_by_name=True)
 
     content: list[Block]
     is_error: bool = Field(default=False, alias="isError")
@@ -38,6 +41,10 @@ class Outcome(BaseModel):
         """The text of the sole content block."""
         [block] = self.content
         return block.text
+
+
+class _Finished(BaseModel):
+    result: Outcome
 
 
 async def start_task(client: InMemoryClient, description: str = TEXT) -> ToolTask:
@@ -58,9 +65,11 @@ async def hand_back(
 
 async def ended(task: ToolTask) -> ClientGetTaskResult:
     """Wait until the Task reaches a terminal status."""
-    return await task.wait(timeout=EVENT_TIMEOUT)
+    async with asyncio.timeout(EVENT_TIMEOUT):
+        return await task.wait()
 
 
 def outcome_of(final: ClientGetTaskResult) -> Outcome:
     """Read the tool result a completed Task carries."""
-    return Outcome.model_validate(final.result)
+    raw = final.model_dump_json(include={"result"})
+    return _Finished.model_validate_json(raw).result

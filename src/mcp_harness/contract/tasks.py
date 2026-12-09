@@ -22,6 +22,7 @@ TASK_COMPLETED: Final = "task.completed"
 CREATE_TASK: Final = "create_task"
 GET_TASK: Final = "get_task"
 COMPLETE_TASK: Final = "complete_task"
+PROCESS_TASK: Final = "process_task"
 
 SKILL_NAME: Final = "task-processing"
 SKILL_URI: Final = "skill://task-processing/SKILL.md"
@@ -111,6 +112,11 @@ def subscribe[TransportT: ClientTransport](
 
 def create_task_arguments(description: str) -> dict[str, JsonValue]:
     """Build create_task arguments."""
+    return {"description": description}
+
+
+def process_task_arguments(description: str) -> dict[str, JsonValue]:
+    """Build process_task arguments."""
     return {"description": description}
 
 
