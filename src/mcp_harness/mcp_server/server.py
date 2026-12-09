@@ -46,7 +46,8 @@ class TaskStore:
         task = Task(task_id=uuid4().hex, description=description, status="pending")
         self._tasks[task.task_id] = task
         await self._events.emit(
-            TaskCreated(task_id=task.task_id), event_id=task.task_id
+            TaskCreated(task_id=task.task_id, description=description),
+            event_id=task.task_id,
         )
         logfire.info("task created {task_id}", task_id=task.task_id)
         return task

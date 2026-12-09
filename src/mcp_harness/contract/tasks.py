@@ -55,9 +55,10 @@ class Task(BaseModel):
 
 
 class TaskCreated(BaseModel):
-    """A task was created and is pending processing."""
+    """A task was created; it carries what the event agent needs to process it."""
 
     task_id: str
+    description: NonEmptyStr
 
 
 class TaskCompleted(BaseModel):
