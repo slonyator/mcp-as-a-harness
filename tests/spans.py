@@ -2,7 +2,9 @@
 
 from logfire.testing import CaptureLogfire
 from opentelemetry.sdk.trace import ReadableSpan
-from opentelemetry.trace import SpanKind
+from opentelemetry.trace import SpanKind, StatusCode
+
+ERROR_LEVEL = 17
 
 
 def server_span(capfire: CaptureLogfire, name: str) -> ReadableSpan:
@@ -35,4 +37,19 @@ def logs(capfire: CaptureLogfire, template: str) -> list[ReadableSpan]:
         if span.attributes is not None
         and span.attributes.get("logfire.msg_template") == template
         and span.attributes.get("logfire.span_type") != "pending_span"
+    ]
+
+
+def error_records(capfire: CaptureLogfire) -> list[ReadableSpan]:
+    """Finished spans and logs with error level, error status or an exception."""
+    return [
+        span
+        for span in capfire.exporter.exported_spans
+        if span.attributes is not None
+        and span.attributes.get("logfire.span_type") != "pending_span"
+        and (
+            int(str(span.attributes.get("logfire.level_num", 0))) >= ERROR_LEVEL
+            or span.status.status_code is StatusCode.ERROR
+            or any(event.name == "exception" for event in span.events)
+        )
     ]

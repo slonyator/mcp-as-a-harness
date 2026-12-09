@@ -10,9 +10,11 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from mcp_harness.contract import (
     COMPLETE_TASK,
+    FAIL_TASK,
     PROCESS_TASK,
     TaskResult,
     complete_task_arguments,
+    fail_task_arguments,
     process_task_arguments,
 )
 from tests.conftest import EVENT_TIMEOUT, InMemoryClient
@@ -60,6 +62,15 @@ async def hand_back(
     """Call complete_task, returning a tool error result instead of raising."""
     return await client.call_tool(
         COMPLETE_TASK, complete_task_arguments(task_id, result), raise_on_error=False
+    )
+
+
+async def hand_back_failure(
+    client: InMemoryClient, task_id: str, message: str
+) -> CallToolResult:
+    """Call fail_task, returning a tool error result instead of raising."""
+    return await client.call_tool(
+        FAIL_TASK, fail_task_arguments(task_id, message), raise_on_error=False
     )
 
 

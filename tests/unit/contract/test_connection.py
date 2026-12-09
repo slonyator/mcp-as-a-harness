@@ -26,6 +26,7 @@ from opentelemetry.util.types import AttributeValue
 from mcp_harness.contract import (
     COMPLETE_TASK,
     CREATE_TASK,
+    FAIL_TASK,
     GET_TASK,
     PROCESS_TASK,
     TASK_COMPLETED,
@@ -211,7 +212,7 @@ class TestHttp:
             connected = client.is_connected()
             names = await tool_names(client)
         assert connected
-        assert names == {CREATE_TASK, GET_TASK, COMPLETE_TASK, PROCESS_TASK}
+        assert names == {CREATE_TASK, GET_TASK, COMPLETE_TASK, PROCESS_TASK, FAIL_TASK}
         assert not client.is_connected()
 
 
@@ -220,7 +221,7 @@ class TestCall:
     async def test_runs_the_operation_on_a_connected_client(self) -> None:
         async with RestartableMcpServer() as mcp, session_on(mcp) as session:
             names = await session.call(tool_names)
-        assert names == {CREATE_TASK, GET_TASK, COMPLETE_TASK, PROCESS_TASK}
+        assert names == {CREATE_TASK, GET_TASK, COMPLETE_TASK, PROCESS_TASK, FAIL_TASK}
 
     @pytest.mark.asyncio
     async def test_gives_up_the_first_connection_after_the_attempts(
@@ -261,7 +262,7 @@ class TestCall:
                 second = await session.call(identity)
                 names = await session.call(tool_names)
         assert second is not first
-        assert names == {CREATE_TASK, GET_TASK, COMPLETE_TASK, PROCESS_TASK}
+        assert names == {CREATE_TASK, GET_TASK, COMPLETE_TASK, PROCESS_TASK, FAIL_TASK}
         assert connection_logs(capfire) == [(LOST, WARN, None), (REOPENED, INFO, 1)]
 
     @pytest.mark.asyncio
@@ -325,7 +326,7 @@ class TestCall:
                         _: HttpClient = await session.call(identity)
                     await mcp.start()
                     names = await session.call(tool_names)
-        assert names == {CREATE_TASK, GET_TASK, COMPLETE_TASK, PROCESS_TASK}
+        assert names == {CREATE_TASK, GET_TASK, COMPLETE_TASK, PROCESS_TASK, FAIL_TASK}
         assert sleeps.seconds == [1.0, 1.0]
         assert connection_logs(capfire) == [(LOST, WARN, None), (REOPENED, INFO, 1)]
 

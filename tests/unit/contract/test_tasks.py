@@ -11,6 +11,7 @@ from pydantic import BaseModel, TypeAdapter, ValidationError
 from mcp_harness.contract import (
     COMPLETE_TASK,
     CREATE_TASK,
+    FAIL_TASK,
     GET_TASK,
     PROCESS_TASK,
     SKILL_NAME,
@@ -21,6 +22,7 @@ from mcp_harness.contract import (
     TaskResult,
     complete_task_arguments,
     create_task_arguments,
+    fail_task_arguments,
     get_task_arguments,
     process_task_arguments,
     skill_instructions,
@@ -38,7 +40,7 @@ from tests.conftest import (
     listen,
     wait_until_active,
 )
-from tests.support.tasks import ended, hand_back
+from tests.support.tasks import ended, hand_back, outcome_of
 
 RESULT = TaskResult(summary="One sentence.", keywords=["a", "b", "c"])
 PROPAGATED = pytest.mark.filterwarnings(
@@ -149,6 +151,26 @@ class TestProcessTaskArguments:
         assert task_created_from(occurrence) == TaskCreated(
             task_id=task.task_id, description="Some text."
         )
+
+
+class TestFailTaskArguments:
+    @pytest.mark.asyncio
+    @PROPAGATED
+    async def test_are_accepted_by_the_fail_task_tool(self) -> None:
+        async with connect(create_server()) as client:
+            received = await listen(client, TASK_CREATED)
+            task = await call_tool_task(
+                client, PROCESS_TASK, process_task_arguments("Some text.")
+            )
+            _ = await asyncio.wait_for(received, EVENT_TIMEOUT)
+            accepted = await client.call_tool(
+                FAIL_TASK, fail_task_arguments(task.task_id, "no way")
+            )
+            final = await ended(task)
+
+        assert accepted.is_error is False
+        assert outcome_of(final).is_error is True
+        assert outcome_of(final).text == "no way"
 
 
 class TestGetTaskArguments:

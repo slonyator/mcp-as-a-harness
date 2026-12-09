@@ -15,6 +15,7 @@ from pydantic import BaseModel, JsonValue
 from mcp_harness.contract import (
     COMPLETE_TASK,
     CREATE_TASK,
+    FAIL_TASK,
     GET_TASK,
     PROCESS_TASK,
     PROTOCOL_ERROR,
@@ -37,12 +38,21 @@ from mcp_harness.contract import (
 from mcp_harness.mcp_server import create_server
 from mcp_harness.mcp_server.server import SKILLS_DIR
 from tests.conftest import EVENT_TIMEOUT, InMemoryClient, connect, listen
-from tests.spans import exception_types, server_span
-from tests.support.tasks import RESULT, TEXT, ended, hand_back, outcome_of, start_task
+from tests.spans import error_records, exception_types, server_span
+from tests.support.tasks import (
+    RESULT,
+    TEXT,
+    ended,
+    hand_back,
+    hand_back_failure,
+    outcome_of,
+    start_task,
+)
 
 RESULT_ONE = TaskResult(summary="One sentence.", keywords=["x", "y", "z"])
 RESULT_TWO = TaskResult(summary="Another one.", keywords=["p", "q", "r"])
 CREATED_LOG = "task created {task_id}"
+WARN = 13
 PROPAGATED = pytest.mark.filterwarnings(
     "ignore:Found propagated context:RuntimeWarning"
 )
@@ -100,8 +110,9 @@ class TestCreateServer:
             GET_TASK,
             COMPLETE_TASK,
             PROCESS_TASK,
+            FAIL_TASK,
         }
-        assert len(tools) == 4
+        assert len(tools) == 5
 
     @pytest.mark.asyncio
     async def test_create_task_stores_a_pending_task_and_emits_task_created(
@@ -150,6 +161,31 @@ class TestCreateServer:
         assert outcome_of(final).structured_content == RESULT
         assert len(log_spans(capfire, "task completed {task_id}")) == 1
         assert repeated.is_error is True
+
+    @pytest.mark.asyncio
+    @PROPAGATED
+    async def test_fail_task_ends_the_task_with_exactly_its_message(
+        self, capfire: CaptureLogfire, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        async with connect(create_server()) as client:
+            received = await listen(client, TASK_CREATED)
+            task = await start_task(client)
+            _ = await asyncio.wait_for(received, EVENT_TIMEOUT)
+            accepted = await hand_back_failure(client, task.task_id, "model refused")
+            final = await ended(task)
+            late = await hand_back(client, task.task_id)
+
+        [log] = log_spans(capfire, "task errored {task_id}")
+        assert accepted.is_error is False
+        assert final.status == "completed"
+        assert outcome_of(final).is_error is True
+        assert outcome_of(final).text == "model refused"
+        assert log.attributes is not None
+        assert log.attributes["task_id"] == task.task_id
+        assert log.attributes["logfire.level_num"] == WARN
+        assert error_records(capfire) == []
+        assert error_logs(caplog) == []
+        assert late.is_error is True
 
     @pytest.mark.asyncio
     async def test_process_task_runs_only_as_an_mcp_task(self) -> None:
