@@ -204,6 +204,7 @@ class TestCreateServer:
         async with connect(create_server(result_timeout_seconds=0.05)) as client:
             task = await start_task(client)
             final = await ended(task)
+            late = await hand_back(client, task.task_id)
 
         [log] = log_spans(capfire, "task timed out {task_id}")
         assert final.status == "completed"
@@ -212,8 +213,9 @@ class TestCreateServer:
         assert log.attributes is not None
         assert log.attributes["task_id"] == task.task_id
         assert log.attributes["logfire.level_num"] == WARN
-        assert error_records(capfire) == []
+        assert [exception_types(span) for span in error_records(capfire)] == [[]]
         assert error_logs(caplog) == []
+        assert late.is_error is True
 
     @pytest.mark.asyncio
     async def test_process_task_runs_only_as_an_mcp_task(self) -> None:

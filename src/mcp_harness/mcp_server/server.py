@@ -38,6 +38,10 @@ def _unknown_task(task_id: str) -> str:
     return f"Unknown task_id: {task_id}"
 
 
+def _not_waiting(task_id: str) -> ToolResult:
+    return ToolResult(content=f"task {task_id} is not waiting", is_error=True)
+
+
 @final
 class TaskStore:
     """In-memory task state and event emission for one server instance."""
@@ -62,16 +66,14 @@ class TaskStore:
         """Return the stored task, or None for an unknown ID."""
         return self._tasks.get(task_id)
 
-    def get(self, task_id: str) -> Task:
-        """Return the stored task or raise ToolError for an unknown ID."""
-        task = self.find(task_id)
-        if task is None:
-            raise ToolError(_unknown_task(task_id))
-        return task
+    async def complete(self, task_id: str, result: TaskResult) -> Task | None:
+        """Complete a task once, emit task.completed and log; first result wins.
 
-    async def complete(self, task_id: str, result: TaskResult) -> Task:
-        """Complete a task once, emit task.completed and log; first result wins."""
-        stored = self.get(task_id)
+        An unknown ID gives None.
+        """
+        stored = self.find(task_id)
+        if stored is None:
+            return None
         if stored.status == "completed":
             return stored
         task = Task(
@@ -160,13 +162,14 @@ def _add_hand_back_tools(
         """Hand a result to a waiting task or complete an app-level task."""
         if waiters.complete(task_id, result):
             return ToolResult(content=f"task {task_id} completed")
-        return await store.complete(task_id, result)
+        stored = await store.complete(task_id, result)
+        return _not_waiting(task_id) if stored is None else stored
 
     def fail_task(task_id: str, message: NonEmptyStr) -> ToolResult:
         """Fail a waiting task with a message."""
         if waiters.fail(task_id, message):
             return ToolResult(content=f"task {task_id} failed")
-        return ToolResult(content=f"task {task_id} is not waiting", is_error=True)
+        return _not_waiting(task_id)
 
     _ = mcp.add_tool(complete_task)
     _ = mcp.add_tool(fail_task)
