@@ -1,9 +1,7 @@
 """FastMCP server factory with in-memory task state and native events."""
 
-from collections.abc import AsyncGenerator, Callable
-from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from pathlib import Path
-from typing import Final, Literal, final
+from typing import Final, final
 from uuid import uuid4
 
 import logfire
@@ -22,10 +20,8 @@ from mcp_harness.contract import (
     TaskCreated,
     TaskResult,
 )
-from mcp_harness.mcp_server.timer import AUTONOMOUS_DESCRIPTION, AutonomousTimer
 
 SKILLS_DIR: Final = Path(__file__).parent / "skills"
-type TaskSource = Literal["client", "timer"]
 
 
 class _AdvertisedOutput(BaseModel):
@@ -55,10 +51,6 @@ class TaskStore:
         logfire.info("task created {task_id}", task_id=task.task_id)
         return task
 
-    async def create_autonomous(self) -> None:
-        """Create the predefined timer task through the shared creation path."""
-        _ = await self.create(AUTONOMOUS_DESCRIPTION)
-
     def find(self, task_id: str) -> Task | None:
         """Return the stored task, or None for an unknown ID."""
         return self._tasks.get(task_id)
@@ -87,19 +79,8 @@ class TaskStore:
         return task
 
 
-def _timer_lifespan(
-    timer: AutonomousTimer,
-) -> Callable[[FastMCP[None]], AbstractAsyncContextManager[None]]:
-    @asynccontextmanager
-    async def lifespan(_server: FastMCP[None]) -> AsyncGenerator[None]:
-        async with timer.running():
-            yield
-
-    return lifespan
-
-
-def create_server(*, autonomous_delay_seconds: float | None = None) -> FastMCP[None]:
-    """Build an isolated MCP server; a delay enables the one-shot timer task.
+def create_server() -> FastMCP[None]:
+    """Build an isolated MCP server.
 
     FastMCP derives no output schema from a return type that includes
     ToolResult, so get_task advertises the one derived for create_task's Task.
@@ -107,11 +88,8 @@ def create_server(*, autonomous_delay_seconds: float | None = None) -> FastMCP[N
     events = EventsExtension()
     store = TaskStore(events)
 
-    timer = AutonomousTimer(store.create_autonomous, autonomous_delay_seconds)
-
     mcp: FastMCP[None] = FastMCP(
         "mcp-harness",
-        lifespan=_timer_lifespan(timer),
         providers=[SkillsDirectoryProvider(SKILLS_DIR)],
     )
     mcp.add_extension(events)

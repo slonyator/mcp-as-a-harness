@@ -115,9 +115,7 @@ class TestCreateServer:
         assert re.fullmatch(r"[0-9a-f]{32}", first.task_id)
 
     @pytest.mark.asyncio
-    async def test_create_task_logs_the_creation(
-        self, capfire: CaptureLogfire
-    ) -> None:
+    async def test_create_task_logs_the_creation(self, capfire: CaptureLogfire) -> None:
         async with connect(create_server()) as client:
             task = task_from_result(
                 await client.call_tool(CREATE_TASK, create_task_arguments("Some text."))
