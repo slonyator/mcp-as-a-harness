@@ -23,6 +23,7 @@ CREATE_TASK: Final = "create_task"
 GET_TASK: Final = "get_task"
 COMPLETE_TASK: Final = "complete_task"
 PROCESS_TASK: Final = "process_task"
+FAIL_TASK: Final = "fail_task"
 
 SKILL_NAME: Final = "task-processing"
 SKILL_URI: Final = "skill://task-processing/SKILL.md"
@@ -118,6 +119,11 @@ def create_task_arguments(description: str) -> dict[str, JsonValue]:
 def process_task_arguments(description: str) -> dict[str, JsonValue]:
     """Build process_task arguments."""
     return {"description": description}
+
+
+def fail_task_arguments(task_id: str, message: str) -> dict[str, JsonValue]:
+    """Build fail_task arguments."""
+    return {"task_id": task_id, "message": message}
 
 
 def get_task_arguments(task_id: str) -> dict[str, JsonValue]:

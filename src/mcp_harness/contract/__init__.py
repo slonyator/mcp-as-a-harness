@@ -12,6 +12,7 @@ from mcp_harness.contract.connection import (
 from mcp_harness.contract.tasks import (
     COMPLETE_TASK,
     CREATE_TASK,
+    FAIL_TASK,
     GET_TASK,
     PROCESS_TASK,
     SKILL_FILE,
@@ -28,6 +29,7 @@ from mcp_harness.contract.tasks import (
     Unconfirmed,
     complete_task_arguments,
     create_task_arguments,
+    fail_task_arguments,
     get_task_arguments,
     process_task_arguments,
     skill_instructions,
@@ -40,6 +42,7 @@ from mcp_harness.contract.tasks import (
 __all__ = [
     "COMPLETE_TASK",
     "CREATE_TASK",
+    "FAIL_TASK",
     "GET_TASK",
     "PROCESS_TASK",
     "PROTOCOL_ERROR",
@@ -63,6 +66,7 @@ __all__ = [
     "Unconfirmed",
     "complete_task_arguments",
     "create_task_arguments",
+    "fail_task_arguments",
     "get_task_arguments",
     "process_task_arguments",
     "skill_instructions",

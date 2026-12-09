@@ -170,12 +170,13 @@ class TestCreateServer:
         async with connect(create_server()) as client:
             received = await listen(client, TASK_CREATED)
             task = await start_task(client)
-            _ = await asyncio.wait_for(received, EVENT_TIMEOUT)
+            [occurrence] = await asyncio.wait_for(received, EVENT_TIMEOUT)
             accepted = await hand_back_failure(client, task.task_id, "model refused")
             final = await ended(task)
-            late = await hand_back(client, task.task_id)
+            repeated = await hand_back_failure(client, task.task_id, "again")
 
         [log] = log_spans(capfire, "task errored {task_id}")
+        assert occurrence.event_id == task.task_id
         assert accepted.is_error is False
         assert final.status == "completed"
         assert outcome_of(final).is_error is True
@@ -183,9 +184,12 @@ class TestCreateServer:
         assert log.attributes is not None
         assert log.attributes["task_id"] == task.task_id
         assert log.attributes["logfire.level_num"] == WARN
-        assert error_records(capfire) == []
+        assert [span.name for span in error_records(capfire)] == [
+            f"tools/call {FAIL_TASK}"
+        ]
+        assert [exception_types(span) for span in error_records(capfire)] == [[]]
         assert error_logs(caplog) == []
-        assert late.is_error is True
+        assert repeated.is_error is True
 
     @pytest.mark.asyncio
     async def test_process_task_runs_only_as_an_mcp_task(self) -> None:

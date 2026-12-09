@@ -92,7 +92,7 @@ class Waiters:
     def __init__(self, events: EventsExtension) -> None:
         """Bind the waiters to the server's events extension."""
         self._events = events
-        self._futures: dict[str, asyncio.Future[TaskResult]] = {}
+        self._futures: dict[str, asyncio.Future[TaskResult | str]] = {}
 
     async def wait(self, description: str) -> TaskResult:
         """Announce the running MCP Task and wait for its hand-back."""
@@ -101,7 +101,7 @@ class Waiters:
             msg = "process_task runs only as an MCP Task"
             raise ToolError(msg)
         task_id = context.task_id
-        future = asyncio.Future[TaskResult]()
+        future = asyncio.Future[TaskResult | str]()
         self._futures[task_id] = future
         try:
             logfire.info("task created {task_id}", task_id=task_id)
@@ -109,35 +109,60 @@ class Waiters:
                 TaskCreated(task_id=task_id, description=description),
                 event_id=task_id,
             )
-            return await future
+            outcome = await future
         finally:
             del self._futures[task_id]
+        if isinstance(outcome, str):
+            raise ToolError(outcome)
+        return outcome
 
     def complete(self, task_id: str, result: TaskResult) -> bool:
         """Hand a result to the waiting task; false when none is waiting."""
+        if not self._resolve(task_id, result):
+            return False
+        logfire.info("task completed {task_id}", task_id=task_id)
+        return True
+
+    def fail(self, task_id: str, message: str) -> bool:
+        """Fail the waiting task with a message; false when none is waiting."""
+        if not self._resolve(task_id, message):
+            return False
+        logfire.warning("task errored {task_id}", task_id=task_id)
+        return True
+
+    def _resolve(self, task_id: str, outcome: TaskResult | str) -> bool:
         future = self._futures.get(task_id)
         if future is None or future.done():
             return False
-        future.set_result(result)
-        logfire.info("task completed {task_id}", task_id=task_id)
+        future.set_result(outcome)
         return True
+
+
+def _add_process_task(mcp: FastMCP[None], waiters: Waiters) -> None:
+    async def process_task(description: NonEmptyStr) -> TaskResult:
+        """Process a task as an MCP Task and return the handed-back result."""
+        return await waiters.wait(description)
+
+    _ = mcp.tool(process_task, task=TaskConfig(mode="required"))
 
 
 def _add_hand_back_tools(
     mcp: FastMCP[None], store: TaskStore, waiters: Waiters
 ) -> None:
-    async def process_task(description: NonEmptyStr) -> TaskResult:
-        """Process a task as an MCP Task and return the handed-back result."""
-        return await waiters.wait(description)
-
     async def complete_task(task_id: str, result: TaskResult) -> Task | ToolResult:
         """Hand a result to a waiting task or complete an app-level task."""
         if waiters.complete(task_id, result):
             return ToolResult(content=f"task {task_id} completed")
         return await store.complete(task_id, result)
 
+    def fail_task(task_id: str, message: NonEmptyStr) -> ToolResult:
+        """Fail a waiting task with a message."""
+        if waiters.fail(task_id, message):
+            return ToolResult(content=f"task {task_id} failed")
+        return ToolResult(content=f"task {task_id} is not waiting", is_error=True)
+
     _ = mcp.add_tool(complete_task)
-    _ = mcp.tool(process_task, task=TaskConfig(mode="required"))
+    _ = mcp.add_tool(fail_task)
 
 
 def create_server() -> FastMCP[None]:
@@ -178,6 +203,7 @@ def create_server() -> FastMCP[None]:
         created.model_dump_json(include={"output_schema"})
     )
     _ = mcp.tool(get_task, output_schema=advertised.output_schema)
+    _add_process_task(mcp, waiters)
     _add_hand_back_tools(mcp, store, waiters)
 
     return mcp

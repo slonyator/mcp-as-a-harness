@@ -162,12 +162,13 @@ class TestFailTaskArguments:
             task = await call_tool_task(
                 client, PROCESS_TASK, process_task_arguments("Some text.")
             )
-            _ = await asyncio.wait_for(received, EVENT_TIMEOUT)
+            [occurrence] = await asyncio.wait_for(received, EVENT_TIMEOUT)
             accepted = await client.call_tool(
                 FAIL_TASK, fail_task_arguments(task.task_id, "no way")
             )
             final = await ended(task)
 
+        assert occurrence.event_id == task.task_id
         assert accepted.is_error is False
         assert outcome_of(final).is_error is True
         assert outcome_of(final).text == "no way"
