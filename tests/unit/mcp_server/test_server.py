@@ -1,6 +1,8 @@
 import asyncio
 import logging
 import re
+from datetime import datetime
+from typing import final, override
 
 import pytest
 from fastmcp import Client
@@ -266,16 +268,27 @@ class TestCreateServer:
     async def test_a_task_is_logged_and_waiting_before_its_event_is_emitted(
         self, capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        emit = EventsExtension.emit
         logged_at_emit: list[int] = []
 
-        async def recording_emit(
-            self: EventsExtension, payload: BaseModel, *, event_id: str
-        ) -> None:
-            logged_at_emit.append(len(log_spans(capfire, CREATED_LOG)))
-            await emit(self, payload, event_id=event_id)
+        @final
+        class RecordingEvents(EventsExtension):
+            @override
+            async def emit(
+                self,
+                payload: BaseModel,
+                *,
+                event_id: str | None = None,
+                timestamp: datetime | None = None,
+                meta: dict[str, JsonValue] | None = None,
+            ) -> None:
+                logged_at_emit.append(len(log_spans(capfire, CREATED_LOG)))
+                await super().emit(
+                    payload, event_id=event_id, timestamp=timestamp, meta=meta
+                )
 
-        monkeypatch.setattr(EventsExtension, "emit", recording_emit)
+        monkeypatch.setattr(
+            "mcp_harness.mcp_server.server.EventsExtension", RecordingEvents
+        )
         server = create_server(result_timeout_seconds=EVENT_TIMEOUT)
         async with connect(server) as client:
             received = await listen(client, TASK_CREATED, count=2)

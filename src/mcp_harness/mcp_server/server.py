@@ -55,11 +55,11 @@ class TaskStore:
         """Store a pending task and emit task.created."""
         task = Task(task_id=uuid4().hex, description=description, status="pending")
         self._tasks[task.task_id] = task
+        logfire.info("task created {task_id}", task_id=task.task_id)
         await self._events.emit(
             TaskCreated(task_id=task.task_id, description=description),
             event_id=task.task_id,
         )
-        logfire.info("task created {task_id}", task_id=task.task_id)
         return task
 
     def find(self, task_id: str) -> Task | None:
