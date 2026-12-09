@@ -1,12 +1,14 @@
 """Helpers that run process_task as an MCP Task and read how it ended."""
 
 import asyncio
-from typing import ClassVar
+from typing import ClassVar, Final
 
+from fastmcp import Client
 from fastmcp.client.client import CallToolResult
+from fastmcp.client.transports import ClientTransport
 from fastmcp_tasks.client import ToolTask, call_tool_task
 from fastmcp_tasks.client_models import ClientGetTaskResult
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
 from mcp_harness.contract import (
     COMPLETE_TASK,
@@ -17,7 +19,7 @@ from mcp_harness.contract import (
     fail_task_arguments,
     process_task_arguments,
 )
-from tests.conftest import EVENT_TIMEOUT, InMemoryClient
+from tests.conftest import EVENT_TIMEOUT
 
 RESULT = TaskResult(summary="One sentence.", keywords=["a", "b", "c"])
 TEXT = "Some text."
@@ -49,15 +51,24 @@ class _Finished(BaseModel):
     result: Outcome
 
 
-async def start_task(client: InMemoryClient, description: str = TEXT) -> ToolTask:
+class _Content(BaseModel):
+    content: list[Block]
+
+
+_TOOL_RESULT: Final = TypeAdapter(CallToolResult)
+
+
+async def start_task[TransportT: ClientTransport](
+    client: Client[TransportT], description: str = TEXT
+) -> ToolTask:
     """Start process_task as an MCP Task and return its handle."""
     return await call_tool_task(
         client, PROCESS_TASK, process_task_arguments(description)
     )
 
 
-async def hand_back(
-    client: InMemoryClient, task_id: str, result: TaskResult = RESULT
+async def hand_back[TransportT: ClientTransport](
+    client: Client[TransportT], task_id: str, result: TaskResult = RESULT
 ) -> CallToolResult:
     """Call complete_task, returning a tool error result instead of raising."""
     return await client.call_tool(
@@ -65,8 +76,8 @@ async def hand_back(
     )
 
 
-async def hand_back_failure(
-    client: InMemoryClient, task_id: str, message: str
+async def hand_back_failure[TransportT: ClientTransport](
+    client: Client[TransportT], task_id: str, message: str
 ) -> CallToolResult:
     """Call fail_task, returning a tool error result instead of raising."""
     return await client.call_tool(
@@ -84,3 +95,10 @@ def outcome_of(final: ClientGetTaskResult) -> Outcome:
     """Read the tool result a completed Task carries."""
     raw = final.model_dump_json(include={"result"})
     return _Finished.model_validate_json(raw).result
+
+
+def text_of(result: CallToolResult) -> str:
+    """The text of the sole content block of a tool result."""
+    raw = _TOOL_RESULT.dump_json(result, include={"content"})
+    [block] = _Content.model_validate_json(raw).content
+    return block.text

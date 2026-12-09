@@ -10,7 +10,7 @@ from typing import final
 
 import pytest
 from fastmcp import Client, FastMCP
-from fastmcp.client.transports import FastMCPTransport
+from fastmcp.client.transports import ClientTransport, FastMCPTransport
 from fastmcp_events import EventOccurrence, EventsClientExtension, EventSubscription
 from logfire import Logfire
 from logfire.testing import CaptureLogfire
@@ -157,8 +157,8 @@ async def collect(subscription: EventSubscription, count: int) -> list[EventOccu
     return received
 
 
-async def listen(
-    client: InMemoryClient, event_type: str, count: int = 1
+async def listen[TransportT: ClientTransport](
+    client: Client[TransportT], event_type: str, count: int = 1
 ) -> asyncio.Task[list[EventOccurrence]]:
     """Subscribe with push delivery and return once the stream is active."""
     subscription = subscribe(client, event_type)
