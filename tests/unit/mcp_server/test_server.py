@@ -192,6 +192,25 @@ class TestCreateServer:
         assert repeated.is_error is True
 
     @pytest.mark.asyncio
+    @PROPAGATED
+    async def test_a_task_without_a_hand_back_ends_at_the_bound(
+        self, capfire: CaptureLogfire, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        async with connect(create_server(result_timeout_seconds=0.05)) as client:
+            task = await start_task(client)
+            final = await ended(task)
+
+        [log] = log_spans(capfire, "task timed out {task_id}")
+        assert final.status == "completed"
+        assert outcome_of(final).is_error is True
+        assert outcome_of(final).text == "no result within 0.05s"
+        assert log.attributes is not None
+        assert log.attributes["task_id"] == task.task_id
+        assert log.attributes["logfire.level_num"] == WARN
+        assert error_records(capfire) == []
+        assert error_logs(caplog) == []
+
+    @pytest.mark.asyncio
     async def test_process_task_runs_only_as_an_mcp_task(self) -> None:
         server = create_server()
         legacy = Client(FastMCPTransport(server), mode="legacy")
