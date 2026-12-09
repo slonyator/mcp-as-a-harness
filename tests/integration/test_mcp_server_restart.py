@@ -3,10 +3,8 @@
 The MCP server is real: Streamable HTTP on a loopback port, stopped and started
 again under the running app.
 
-Client and server share this process, so Logfire sees its own context arrive
-over HTTP and warns, as it does for unintended distributed tracing; the tests
-ignore that warning. fastmcp-events 4.2.6 also leaves a stream's send side open
-when it fails to reopen a subscription on a session that has just closed.
+fastmcp-events 4.2.6 leaves a stream's send side open when it fails to reopen a
+subscription on a session that has just closed.
 """
 
 import asyncio
@@ -54,7 +52,6 @@ from tests.support.http_server import RestartableMcpServer
 
 pytestmark = [
     pytest.mark.asyncio,
-    pytest.mark.filterwarnings("ignore:Found propagated context:RuntimeWarning"),
     pytest.mark.filterwarnings(
         "ignore:Unclosed <MemoryObjectSendStream:ResourceWarning"
     ),

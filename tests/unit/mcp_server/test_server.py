@@ -64,9 +64,6 @@ OUTCOME_LOGS = (
     "task errored {task_id}",
     "task timed out {task_id}",
 )
-PROPAGATED = pytest.mark.filterwarnings(
-    "ignore:Found propagated context:RuntimeWarning"
-)
 
 
 class Schema(BaseModel):
@@ -201,7 +198,6 @@ class TestCreateServer:
         assert re.fullmatch(r"[0-9a-f]{32}", first.task_id)
 
     @pytest.mark.asyncio
-    @PROPAGATED
     async def test_process_task_announces_itself_and_returns_the_handed_back_result(
         self, capfire: CaptureLogfire
     ) -> None:
@@ -226,7 +222,6 @@ class TestCreateServer:
         assert repeated.is_error is True
 
     @pytest.mark.asyncio
-    @PROPAGATED
     async def test_fail_task_ends_the_task_with_exactly_its_message(
         self, capfire: CaptureLogfire, caplog: pytest.LogCaptureFixture
     ) -> None:
@@ -257,7 +252,6 @@ class TestCreateServer:
         assert repeated.is_error is True
 
     @pytest.mark.asyncio
-    @PROPAGATED
     async def test_a_task_without_a_hand_back_ends_at_the_bound(
         self, capfire: CaptureLogfire, caplog: pytest.LogCaptureFixture
     ) -> None:
@@ -278,7 +272,6 @@ class TestCreateServer:
         assert late.is_error is True
 
     @pytest.mark.asyncio
-    @PROPAGATED
     async def test_a_cancelled_task_stops_waiting_and_emits_nothing_more(
         self, capfire: CaptureLogfire
     ) -> None:
@@ -303,7 +296,6 @@ class TestCreateServer:
             assert log_spans(capfire, name) == []
 
     @pytest.mark.asyncio
-    @PROPAGATED
     async def test_a_task_is_logged_and_waiting_before_its_event_is_emitted(
         self, capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -341,7 +333,6 @@ class TestCreateServer:
         assert accepted.is_error is False
 
     @pytest.mark.asyncio
-    @PROPAGATED
     async def test_each_server_keeps_its_own_tasks(self) -> None:
         async with (
             connect(create_server(result_timeout_seconds=EVENT_TIMEOUT)) as first,
@@ -361,7 +352,6 @@ class TestCreateServer:
         assert f"Task {task.task_id} not found" in str(unknown.value)
 
     @pytest.mark.asyncio
-    @PROPAGATED
     async def test_ignores_inherited_docket_settings(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -390,7 +380,6 @@ class TestCreateServer:
         assert other is not server
 
     @pytest.mark.asyncio
-    @PROPAGATED
     async def test_an_eleventh_task_waits_for_a_free_slot(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:

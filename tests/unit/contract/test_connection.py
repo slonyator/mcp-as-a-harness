@@ -57,7 +57,6 @@ POLL_SECONDS: Final = 0.01
 SETTLE: Final = 0.1
 
 pytestmark = [
-    pytest.mark.filterwarnings("ignore:Found propagated context:RuntimeWarning"),
     pytest.mark.filterwarnings(
         "ignore:Unclosed <MemoryObjectSendStream:ResourceWarning"
     ),

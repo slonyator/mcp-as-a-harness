@@ -269,7 +269,6 @@ class TestRun:
         )
 
     @pytest.mark.asyncio
-    @pytest.mark.filterwarnings("ignore:Found propagated context:RuntimeWarning")
     async def test_raises_when_the_server_is_gone_for_good(
         self, capfire: CaptureLogfire
     ) -> None:

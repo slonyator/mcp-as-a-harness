@@ -43,9 +43,6 @@ from tests.conftest import (
 from tests.support.tasks import ended, hand_back, outcome_of
 
 RESULT = TaskResult(summary="One sentence.", keywords=["a", "b", "c"])
-PROPAGATED = pytest.mark.filterwarnings(
-    "ignore:Found propagated context:RuntimeWarning"
-)
 TOOL_RESULT = TypeAdapter(CallToolResult)
 
 
@@ -137,7 +134,6 @@ class TestCreateTaskArguments:
 
 class TestProcessTaskArguments:
     @pytest.mark.asyncio
-    @PROPAGATED
     async def test_are_accepted_by_the_process_task_tool(self) -> None:
         async with connect(
             create_server(result_timeout_seconds=EVENT_TIMEOUT)
@@ -157,7 +153,6 @@ class TestProcessTaskArguments:
 
 class TestFailTaskArguments:
     @pytest.mark.asyncio
-    @PROPAGATED
     async def test_are_accepted_by_the_fail_task_tool(self) -> None:
         async with connect(
             create_server(result_timeout_seconds=EVENT_TIMEOUT)
