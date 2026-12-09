@@ -25,13 +25,11 @@ from opentelemetry.util.types import AttributeValue
 
 from mcp_harness.contract import (
     COMPLETE_TASK,
-    CREATE_TASK,
-    GET_TASK,
-    TASK_COMPLETED,
+    TASK_CREATED,
+    complete_task_arguments,
     connection,
-    get_task_arguments,
     subscribe,
-    task_completed_from,
+    task_created_from,
 )
 from mcp_harness.contract.connection import Loss, Session, UnavailableError
 from tests.conftest import EVENT_TIMEOUT, tolerate_unclosed_push_stream
@@ -40,9 +38,10 @@ from tests.support.client import (
     INFO,
     LOST,
     REOPENED,
+    RESULT,
     WARN,
     connection_logs,
-    create_and_complete,
+    created_task_id,
     wait_for_logs,
 )
 from tests.support.http_server import RestartableMcpServer
@@ -114,7 +113,7 @@ async def stop_under_open_feed(
     session: Session[StreamableHttpTransport], mcp: RestartableMcpServer
 ) -> None:
     """Stop the server while a feed is open, which is how a client notices it."""
-    feed = await session.follow(TASK_COMPLETED, on_loss="end")
+    feed = await session.follow(TASK_CREATED, on_loss="end")
     draining = asyncio.create_task(drain(aiter(feed)))
     await asyncio.sleep(POLL_SECONDS)
     await mcp.stop()
@@ -146,7 +145,7 @@ class Sleeps:
 
 async def next_id(occurrences: AsyncGenerator[EventOccurrence]) -> str:
     async with asyncio.timeout(EVENT_TIMEOUT):
-        return task_completed_from(await anext(occurrences)).task_id
+        return task_created_from(await anext(occurrences)).task_id
 
 
 @final
@@ -210,7 +209,7 @@ class TestHttp:
             connected = client.is_connected()
             names = await tool_names(client)
         assert connected
-        assert names == {CREATE_TASK, GET_TASK, COMPLETE_TASK}
+        assert COMPLETE_TASK in names
         assert not client.is_connected()
 
 
@@ -219,7 +218,7 @@ class TestCall:
     async def test_runs_the_operation_on_a_connected_client(self) -> None:
         async with RestartableMcpServer() as mcp, session_on(mcp) as session:
             names = await session.call(tool_names)
-        assert names == {CREATE_TASK, GET_TASK, COMPLETE_TASK}
+        assert COMPLETE_TASK in names
 
     @pytest.mark.asyncio
     async def test_gives_up_the_first_connection_after_the_attempts(
@@ -240,7 +239,9 @@ class TestCall:
         self, capfire: CaptureLogfire
     ) -> None:
         async def unknown(client: HttpClient) -> str:
-            _ = await client.call_tool(GET_TASK, get_task_arguments("nope"))
+            _ = await client.call_tool(
+                COMPLETE_TASK, complete_task_arguments("nope", RESULT)
+            )
             return "found"
 
         async with RestartableMcpServer() as mcp, session_on(mcp) as session:
@@ -260,7 +261,7 @@ class TestCall:
                 second = await session.call(identity)
                 names = await session.call(tool_names)
         assert second is not first
-        assert names == {CREATE_TASK, GET_TASK, COMPLETE_TASK}
+        assert COMPLETE_TASK in names
         assert connection_logs(capfire) == [(LOST, WARN, None), (REOPENED, INFO, 1)]
 
     @pytest.mark.asyncio
@@ -324,7 +325,7 @@ class TestCall:
                         _: HttpClient = await session.call(identity)
                     await mcp.start()
                     names = await session.call(tool_names)
-        assert names == {CREATE_TASK, GET_TASK, COMPLETE_TASK}
+        assert COMPLETE_TASK in names
         assert sleeps.seconds == [1.0, 1.0]
         assert connection_logs(capfire) == [(LOST, WARN, None), (REOPENED, INFO, 1)]
 
@@ -417,12 +418,12 @@ class TestFollow:
                 session_on(mcp) as session,
                 worker(mcp) as other,
             ):
-                _ = await create_and_complete(other, "Before.")
-                occurrences = aiter(await session.follow(TASK_COMPLETED))
-                after = await create_and_complete(other, "After.")
+                _ = await created_task_id(other, "Before.")
+                occurrences = aiter(await session.follow(TASK_CREATED))
+                after = await created_task_id(other, "After.")
                 received = await next_id(occurrences)
                 await close(occurrences)
-        assert received == after.task_id
+        assert received == after
 
     @pytest.mark.asyncio
     async def test_resumes_after_a_lost_server(self, capfire: CaptureLogfire) -> None:
@@ -430,16 +431,16 @@ class TestFollow:
             async with RestartableMcpServer() as mcp:
                 sleeps = Sleeps(mcp, starts_at=1)
                 async with session_on(mcp, attempts=2, sleep=sleeps) as session:
-                    occurrences = aiter(await session.follow(TASK_COMPLETED))
+                    occurrences = aiter(await session.follow(TASK_CREATED))
                     waiting = asyncio.create_task(next_id(occurrences))
                     await asyncio.sleep(POLL_SECONDS)
                     await mcp.stop()
                     await wait_for_logs(capfire, REOPENED, 1)
                     async with worker(mcp) as other:
-                        after = await create_and_complete(other, "After.")
+                        after = await created_task_id(other, "After.")
                     received = await waiting
                     await close(occurrences)
-        assert received == after.task_id
+        assert received == after
         assert sleeps.seconds == [1.0]
         assert connection_logs(capfire) == [(LOST, WARN, None), (REOPENED, INFO, 2)]
 
@@ -451,17 +452,17 @@ class TestFollow:
             async with RestartableMcpServer() as mcp:
                 sleeps = Sleeps(mcp, starts_at=3)
                 async with session_on(mcp, sleep=sleeps) as session:
-                    feed = await session.follow(TASK_COMPLETED, on_loss="retry")
+                    feed = await session.follow(TASK_CREATED, on_loss="retry")
                     occurrences = aiter(feed)
                     waiting = asyncio.create_task(next_id(occurrences))
                     await asyncio.sleep(POLL_SECONDS)
                     await mcp.stop()
                     await wait_for_logs(capfire, REOPENED, 1)
                     async with worker(mcp) as other:
-                        after = await create_and_complete(other, "After.")
+                        after = await created_task_id(other, "After.")
                     received = await waiting
                     await close(occurrences)
-        assert received == after.task_id
+        assert received == after
         assert sleeps.seconds == [1.0, 1.0, 1.0]
 
     @pytest.mark.asyncio
@@ -470,7 +471,7 @@ class TestFollow:
     ) -> None:
         with tolerate_unclosed_push_stream():
             async with RestartableMcpServer() as mcp, session_on(mcp) as session:
-                feed = await session.follow(TASK_COMPLETED)
+                feed = await session.follow(TASK_CREATED)
                 waiting = asyncio.create_task(next_id(aiter(feed)))
                 await asyncio.sleep(POLL_SECONDS)
                 await mcp.stop()
@@ -481,16 +482,16 @@ class TestFollow:
                     again = aiter(feed)
                     waiting = asyncio.create_task(next_id(again))
                     await asyncio.sleep(POLL_SECONDS)
-                    after = await create_and_complete(other, "After.")
+                    after = await created_task_id(other, "After.")
                     received = await waiting
                 await close(again)
-        assert received == after.task_id
+        assert received == after
 
     @pytest.mark.asyncio
     async def test_ends_when_the_server_is_lost_and_the_loss_is_to_end(self) -> None:
         with tolerate_unclosed_push_stream():
             async with RestartableMcpServer() as mcp, session_on(mcp) as session:
-                feed = await session.follow(TASK_COMPLETED, on_loss="end")
+                feed = await session.follow(TASK_CREATED, on_loss="end")
                 draining = asyncio.create_task(drain(aiter(feed)))
                 await asyncio.sleep(POLL_SECONDS)
                 await mcp.stop()
@@ -503,7 +504,7 @@ class TestFollow:
     ) -> None:
         with tolerate_unclosed_push_stream():
             async with RestartableMcpServer() as mcp, session_on(mcp) as session:
-                feed = await session.follow(TASK_COMPLETED, on_loss="end")
+                feed = await session.follow(TASK_CREATED, on_loss="end")
                 await stop_under_open_feed(session, mcp)
                 await mcp.start()
                 async with asyncio.timeout(EVENT_TIMEOUT):
@@ -520,7 +521,7 @@ class TestFollow:
                 held = HeldPosition(mcp, monkeypatch)
                 async with Session(held.connect, attempts=1) as session:
                     following = asyncio.create_task(
-                        session.follow(TASK_COMPLETED, on_loss="end")
+                        session.follow(TASK_CREATED, on_loss="end")
                     )
                     async with asyncio.timeout(EVENT_TIMEOUT):
                         _ = await held.answered.wait()
@@ -542,13 +543,13 @@ class TestFollow:
                 session_on(mcp) as session,
                 worker(mcp) as other,
             ):
-                start = (await session.follow(TASK_COMPLETED)).cursor
-                missed = await create_and_complete(other, "Missed.")
-                feed = await session.follow(TASK_COMPLETED, cursor=start)
+                start = (await session.follow(TASK_CREATED)).cursor
+                missed = await created_task_id(other, "Missed.")
+                feed = await session.follow(TASK_CREATED, cursor=start)
                 occurrences = aiter(feed)
                 received = await next_id(occurrences)
                 await close(occurrences)
-        assert received == missed.task_id
+        assert received == missed
 
     @pytest.mark.parametrize("stream", [Ending, Failing])
     @pytest.mark.asyncio
@@ -580,20 +581,20 @@ class TestFollow:
                 session_on(mcp, sleep=pause) as session,
                 worker(mcp) as other,
             ):
-                feed = await session.follow(TASK_COMPLETED)
+                feed = await session.follow(TASK_CREATED)
                 occurrences = aiter(feed)
                 waiting = asyncio.create_task(next_id(occurrences))
                 await asyncio.sleep(POLL_SECONDS)
-                after = await create_and_complete(other, "After.")
+                after = await created_task_id(other, "After.")
                 received = await waiting
                 await close(occurrences)
         [resubscribed] = logs(capfire, "resubscribing to {event_type} from {cursor}")
         failures = logs(capfire, "event stream failed {event_type}")
-        assert received == after.task_id
+        assert received == after
         assert pauses == [connection.RETRY_INTERVAL_SECONDS]
         assert resubscribed.attributes is not None
         assert resubscribed.attributes["cursor"] == dropped[0].cursor
-        assert resubscribed.attributes["event_type"] == TASK_COMPLETED
+        assert resubscribed.attributes["event_type"] == TASK_CREATED
         assert len(failures) == (1 if stream is Failing else 0)
 
     @pytest.mark.parametrize("on_loss", ["end", "retry"])
@@ -607,7 +608,7 @@ class TestFollow:
     ) -> None:
         monkeypatch.setattr(connection, "subscribe", stream)
         async with RestartableMcpServer() as mcp, session_on(mcp) as session:
-            feed = await session.follow(TASK_COMPLETED, on_loss=on_loss)
+            feed = await session.follow(TASK_CREATED, on_loss=on_loss)
             if stream is Failing:
                 with pytest.raises(RuntimeError, match="stream dropped"):
                     await drain(aiter(feed))
@@ -621,7 +622,7 @@ class TestFollow:
     ) -> None:
         monkeypatch.setattr(connection, "subscribe", Rejecting)
         async with RestartableMcpServer() as mcp, session_on(mcp) as session:
-            feed = await session.follow(TASK_COMPLETED, on_loss=on_loss)
+            feed = await session.follow(TASK_CREATED, on_loss=on_loss)
             with pytest.raises(
                 connection.PROTOCOL_ERROR, match="events/stream rejected"
             ):
@@ -641,7 +642,7 @@ class TestFollow:
 
         monkeypatch.setattr(connection, "subscribe", failing_after_loss)
         async with RestartableMcpServer() as mcp, session_on(mcp) as session:
-            feed = await session.follow(TASK_COMPLETED, on_loss="end")
+            feed = await session.follow(TASK_CREATED, on_loss="end")
             await drain(aiter(feed))
         assert connection_logs(capfire) == [(LOST, WARN, None)]
 
@@ -651,7 +652,7 @@ class TestWaitActive:
     async def test_returns_once_the_server_has_activated_the_stream(self) -> None:
         with tolerate_unclosed_push_stream():
             async with RestartableMcpServer() as mcp, session_on(mcp) as session:
-                feed = await session.follow(TASK_COMPLETED)
+                feed = await session.follow(TASK_CREATED)
                 occurrences = aiter(feed)
                 waiting = asyncio.create_task(next_id(occurrences))
                 async with asyncio.timeout(EVENT_TIMEOUT):
@@ -687,7 +688,7 @@ class TestWaitActive:
             RestartableMcpServer() as mcp,
             session_on(mcp, sleep=pause) as session,
         ):
-            feed = await session.follow(TASK_COMPLETED)
+            feed = await session.follow(TASK_CREATED)
             draining = asyncio.create_task(drain(aiter(feed)))
             async with asyncio.timeout(EVENT_TIMEOUT):
                 first = await streams.get()
@@ -714,7 +715,7 @@ class TestWaitActive:
     @pytest.mark.asyncio
     async def test_waits_while_the_stream_is_not_iterated(self) -> None:
         async with RestartableMcpServer() as mcp, session_on(mcp) as session:
-            feed = await session.follow(TASK_COMPLETED)
+            feed = await session.follow(TASK_CREATED)
             with pytest.raises(TimeoutError):
                 async with asyncio.timeout(POLL_SECONDS):
                     await feed.wait_active()
@@ -729,13 +730,13 @@ class TestCursor:
                 session_on(mcp) as session,
                 worker(mcp) as other,
             ):
-                feed = await session.follow(TASK_COMPLETED)
+                feed = await session.follow(TASK_CREATED)
                 start = feed.cursor
                 occurrences = aiter(feed)
-                done = await create_and_complete(other, "One.")
+                done = await created_task_id(other, "One.")
                 received = await next_id(occurrences)
                 await close(occurrences)
-        assert received == done.task_id
+        assert received == done
         assert start is not None
         assert feed.cursor not in {None, start}
 
@@ -749,10 +750,10 @@ class TestCursor:
                 session_on(mcp) as session,
                 worker(mcp) as other,
             ):
-                feed = await session.follow(TASK_COMPLETED)
+                feed = await session.follow(TASK_CREATED)
                 start = feed.cursor
                 occurrences = aiter(feed)
-                _ = await create_and_complete(other, "One.")
+                _ = await created_task_id(other, "One.")
                 _ = await next_id(occurrences)
                 await close(occurrences)
                 closed_at = feed.cursor

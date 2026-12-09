@@ -56,6 +56,16 @@ async def create_and_complete[TransportT: ClientTransport](
     return task_from_result(await client.call_tool(COMPLETE_TASK, arguments))
 
 
+async def created_task_id[TransportT: ClientTransport](
+    client: Client[TransportT], description: str
+) -> str:
+    """Make the server emit one `task.created`; return the new task's id."""
+    created = task_from_result(
+        await client.call_tool(CREATE_TASK, create_task_arguments(description))
+    )
+    return created.task_id
+
+
 async def wait_for_logs(capfire: CaptureLogfire, template: str, count: int) -> None:
     """Wait until `count` logs with `template` have been captured."""
     for _ in range(int(EVENT_TIMEOUT / LOG_POLL_SECONDS)):
