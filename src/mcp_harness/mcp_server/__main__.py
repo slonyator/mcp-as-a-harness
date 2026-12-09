@@ -38,7 +38,7 @@ def read_result_timeout(environ: Mapping[str, str]) -> float:
 
 def main() -> None:
     """Configure telemetry, then serve Streamable HTTP until stopped."""
-    telemetry.configure("mcp-server")
+    telemetry.configure("mcp-server", distributed_tracing=True)
     host = os.environ.get("MCP_HARNESS_HOST", DEFAULT_HOST)
     server = create_server(result_timeout_seconds=read_result_timeout(os.environ))
     server.run(transport="http", host=host, port=PORT, path=PATH)
