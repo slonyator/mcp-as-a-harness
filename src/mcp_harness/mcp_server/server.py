@@ -2,6 +2,7 @@
 
 import asyncio
 import secrets
+from datetime import timedelta
 from pathlib import Path
 from typing import Final, final
 from uuid import uuid4
@@ -29,6 +30,9 @@ from mcp_harness.contract import (
 
 SKILLS_DIR: Final = Path(__file__).parent / "skills"
 DEFAULT_RESULT_TIMEOUT_SECONDS: Final = 300.0
+EXECUTION_TTL: Final = timedelta(minutes=15)
+REDELIVERY_TIMEOUT: Final = timedelta(minutes=20)
+TASK_SLOTS: Final = 10
 
 
 class _AdvertisedOutput(BaseModel):

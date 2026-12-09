@@ -1,7 +1,7 @@
 import asyncio
 import logging
 import re
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import final, override
 
 import pytest
@@ -10,6 +10,7 @@ from fastmcp.client.transports import FastMCPTransport
 from fastmcp.exceptions import ToolError
 from fastmcp.skills import SkillsClientExtension
 from fastmcp_events import EventsClientExtension, EventsExtension
+from fastmcp_tasks import TasksExtension
 from fastmcp_tasks.client import ToolTask
 from logfire.testing import CaptureLogfire
 from opentelemetry.sdk.trace import ReadableSpan
@@ -40,7 +41,7 @@ from mcp_harness.contract import (
     task_from_result,
 )
 from mcp_harness.mcp_server import create_server
-from mcp_harness.mcp_server.server import SKILLS_DIR
+from mcp_harness.mcp_server.server import EXECUTION_TTL, REDELIVERY_TIMEOUT, SKILLS_DIR
 from tests.conftest import EVENT_TIMEOUT, InMemoryClient, connect, listen
 from tests.spans import error_records, exception_types, server_span
 from tests.support.tasks import (
@@ -57,6 +58,7 @@ RESULT_ONE = TaskResult(summary="One sentence.", keywords=["x", "y", "z"])
 RESULT_TWO = TaskResult(summary="Another one.", keywords=["p", "q", "r"])
 CREATED_LOG = "task created {task_id}"
 WARN = 13
+SLOT_SETTLE_SECONDS = 0.25
 OUTCOME_LOGS = (
     "task completed {task_id}",
     "task errored {task_id}",
@@ -104,6 +106,42 @@ async def wait_for_worker_span(capfire: CaptureLogfire) -> None:
         await asyncio.sleep(0.01)
     msg = "the worker span never finished"
     raise AssertionError(msg)
+
+
+def conflicting_docket_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("FASTMCP_DOCKET_URL", "redis://127.0.0.1:1/0")
+    monkeypatch.setenv("FASTMCP_DOCKET_NAME", "shared")
+    monkeypatch.setenv("FASTMCP_DOCKET_CONCURRENCY", "1")
+    monkeypatch.setenv("FASTMCP_DOCKET_EXECUTION_TTL", "PT1S")
+    monkeypatch.setenv("FASTMCP_DOCKET_REDELIVERY_TIMEOUT", "PT1S")
+    monkeypatch.setenv("FASTMCP_DOCKET_PARENT_TASK_SPANS", "false")
+
+
+def record_tasks_extensions(monkeypatch: pytest.MonkeyPatch) -> list[TasksExtension]:
+    built: list[TasksExtension] = []
+
+    def build(
+        *,
+        url: str,
+        name: str,
+        concurrency: int,
+        execution_ttl: timedelta,
+        redelivery_timeout: timedelta,
+        parent_task_spans: bool,
+    ) -> TasksExtension:
+        extension = TasksExtension(
+            url=url,
+            name=name,
+            concurrency=concurrency,
+            execution_ttl=execution_ttl,
+            redelivery_timeout=redelivery_timeout,
+            parent_task_spans=parent_task_spans,
+        )
+        built.append(extension)
+        return extension
+
+    monkeypatch.setattr("mcp_harness.mcp_server.server.TasksExtension", build)
+    return built
 
 
 def stacktraces(span: ReadableSpan) -> str:
@@ -321,6 +359,63 @@ class TestCreateServer:
         assert occurrence.event_id == task.task_id
         assert "-32602" in repr(unknown.value)
         assert f"Task {task.task_id} not found" in str(unknown.value)
+
+    @pytest.mark.asyncio
+    @PROPAGATED
+    async def test_ignores_inherited_docket_settings(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        conflicting_docket_environment(monkeypatch)
+        built = record_tasks_extensions(monkeypatch)
+        server = create_server(result_timeout_seconds=EVENT_TIMEOUT)
+        other = create_server(result_timeout_seconds=EVENT_TIMEOUT)
+        async with connect(server) as client:
+            received = await listen(client, TASK_CREATED)
+            task = await start_task(client)
+            [occurrence] = await asyncio.wait_for(received, EVENT_TIMEOUT)
+            _ = await hand_back(client, task.task_id)
+            _ = await ended(task)
+
+        [settings, other_settings] = [extension.docket_settings for extension in built]
+        assert occurrence.event_id == task.task_id
+        assert re.fullmatch(r"memory://[0-9a-f]{32}", settings.url)
+        assert settings.name == settings.url.removeprefix("memory://")
+        assert settings.name != other_settings.name
+        assert settings.concurrency == 10
+        assert settings.execution_ttl == EXECUTION_TTL
+        assert settings.redelivery_timeout == REDELIVERY_TIMEOUT
+        assert REDELIVERY_TIMEOUT > EXECUTION_TTL
+        assert settings.parent_task_spans is True
+        assert task.create_result.ttl_ms == 900_000
+        assert other is not server
+
+    @pytest.mark.asyncio
+    @PROPAGATED
+    async def test_an_eleventh_task_waits_for_a_free_slot(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        conflicting_docket_environment(monkeypatch)
+        async with connect(
+            create_server(result_timeout_seconds=EVENT_TIMEOUT)
+        ) as client:
+            first_ten = await listen(client, TASK_CREATED, count=10)
+            all_eleven = await listen(client, TASK_CREATED, count=11)
+            tasks = [await start_task(client) for _ in range(10)]
+            await asyncio.wait_for(first_ten, EVENT_TIMEOUT)
+            eleventh = await start_task(client)
+            await asyncio.sleep(SLOT_SETTLE_SECONDS)
+            queued = await eleventh.status()
+            announced_early = all_eleven.done()
+            not_waiting = await hand_back(client, eleventh.task_id)
+            _ = await hand_back(client, tasks[0].task_id)
+            occurrences = await asyncio.wait_for(all_eleven, EVENT_TIMEOUT)
+            for task in [*tasks[1:], eleventh]:
+                _ = await hand_back(client, task.task_id)
+
+        assert queued.status == "working"
+        assert announced_early is False
+        assert not_waiting.is_error is True
+        assert occurrences[10].event_id == eleventh.task_id
 
     @pytest.mark.asyncio
     async def test_process_task_runs_only_as_an_mcp_task(self) -> None:
