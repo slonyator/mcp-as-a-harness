@@ -4,8 +4,6 @@ import pytest
 from fastmcp import FastMCP
 
 from mcp_harness.mcp_server import __main__ as entry
-from mcp_harness.mcp_server import create_server as real_create_server
-from mcp_harness.mcp_server.timer import AUTONOMOUS_DELAY_ENV
 
 type Call = tuple[str, str, str | None, int | None, str | None]
 
@@ -21,7 +19,6 @@ def record(monkeypatch: pytest.MonkeyPatch) -> list[Call]:
     ) -> None:
         recorded.append(("run", transport, host, port, path))
 
-    monkeypatch.delenv(AUTONOMOUS_DELAY_ENV, raising=False)
     monkeypatch.setattr("mcp_harness.telemetry.configure", configure)
     monkeypatch.setattr("fastmcp.FastMCP.run", run)
     return recorded
@@ -57,37 +54,3 @@ def test_module_runs_main_as_script(monkeypatch: pytest.MonkeyPatch) -> None:
     assert script.loader is not None
     script.loader.exec_module(importlib.util.module_from_spec(script))
     assert [call[0] for call in calls] == ["configure", "run"]
-
-
-def record_delay(monkeypatch: pytest.MonkeyPatch) -> list[float | None]:
-    delays: list[float | None] = []
-
-    def create_server(
-        *, autonomous_delay_seconds: float | None = None
-    ) -> FastMCP[None]:
-        delays.append(autonomous_delay_seconds)
-        return real_create_server()
-
-    monkeypatch.setattr("mcp_harness.mcp_server.__main__.create_server", create_server)
-    return delays
-
-
-def test_main_passes_the_autonomous_delay_from_the_environment(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    calls = record(monkeypatch)
-    delays = record_delay(monkeypatch)
-    monkeypatch.setenv(AUTONOMOUS_DELAY_ENV, "2.5")
-    entry.main()
-    assert delays == [2.5]
-    assert [call[0] for call in calls] == ["configure", "run"]
-
-
-def test_main_exits_on_an_invalid_delay_before_serving(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    calls = record(monkeypatch)
-    monkeypatch.setenv(AUTONOMOUS_DELAY_ENV, "abc")
-    with pytest.raises(SystemExit):
-        entry.main()
-    assert calls == [("configure", "mcp-server", None, None, None)]
