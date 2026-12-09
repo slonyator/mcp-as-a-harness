@@ -20,6 +20,8 @@ from mcp_harness.contract import subscribe
 from tests.capture import SessionCapture, memory_capture
 from tests.trace_roots import TraceRoots
 
+pytest_plugins = ("tests.watchdog", "pytester")
+
 
 @final
 class Tolerance:
