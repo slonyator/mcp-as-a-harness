@@ -13,7 +13,6 @@ flowchart TD
     M -->|task.completed| C
     M -->|task.created| S[Server / Event Agent — PydanticAI]
     S -->|Tool calls and skill discovery| M
-    T[Internal timer] -->|Creates task| M
 ```
 
 - **`client-agent`:** FastAPI app. A PydanticAI agent, limited to
@@ -21,7 +20,7 @@ flowchart TD
   logs each `task.completed` result once and streams it to every connected
   `/events` client.
 - **`mcp-server`:** exposes tools, typed events and a skill, keeps task state in
-  memory and creates one autonomous task with an internal timer.
+  memory.
 - **`server-agent`:** subscribes to `task.created`, loads the skill over MCP and
   runs a PydanticAI agent for each task.
 
@@ -80,7 +79,7 @@ make e2e
 
 Opt-in and paid: builds the Compose stack in a throwaway project, posts a
 sentence to the real client API and checks the streamed and stored task, the
-summary, the three keywords and the timer task, using the real model. It needs
+summary and the three keywords, using the real model. It needs
 Docker and a `.env` with a real provider key. `make check` never runs it.
 
 ## Configuration
@@ -93,7 +92,6 @@ Copy `.env.example` to `.env` (git-ignored). Never commit keys.
 | `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` | Key for the chosen provider. |
 | `LOGFIRE_TOKEN` | Optional. Sends traces to Logfire when set. |
 | `MCP_HARNESS_CONNECT_ATTEMPTS` | Connection attempts, 1 s apart: at startup, and for each reconnect after the MCP server was lost. Default 20. Leave unset rather than empty. |
-| `MCP_HARNESS_AUTONOMOUS_DELAY_SECONDS` | Timer delay. Default 30. |
 | `MCP_HARNESS_MCP_URL` | Set by Compose to `http://mcp-server:8000/mcp`. |
 | `MCP_HARNESS_CLIENT_HOST` | Client API bind address. Default `127.0.0.1`; set by Compose to `0.0.0.0`. |
 | `MCP_HARNESS_CLIENT_PORT` | Client API port. Default `8001`; Compose publishes it on `127.0.0.1:8001`. |
@@ -114,13 +112,6 @@ curl -s http://127.0.0.1:8001/tasks/<task_id>
 docker compose logs -f
 ```
 
-Autonomous scenario without the client:
-
-```sh
-docker compose stop client-agent
-docker compose restart mcp-server server-agent
-```
-
 Clean up with `docker compose down --rmi local`.
 
 ## Manual acceptance checks
@@ -134,27 +125,16 @@ Clean up with `docker compose down --rmi local`.
    lines:
 
    ```sh
-   ID=$(docker compose logs --no-color mcp-server | grep -o 'task created [0-9a-f]\{32\} source=client' | tail -1 | cut -d' ' -f3)
-   docker compose logs --no-color -t | sort -k3,3 | grep -E "task created $ID source=client|event received task.created $ID|skill loaded skill://task-processing/SKILL.md for $ID|agent run $ID|task completed $ID|task result $ID"
+   ID=$(docker compose logs --no-color mcp-server | grep -o 'task created [0-9a-f]\{32\}' | tail -1 | cut -d' ' -f3)
+   docker compose logs --no-color -t | sort -k3,3 | grep -E "task created $ID|event received task.created $ID|skill loaded skill://task-processing/SKILL.md for $ID|agent run $ID|task completed $ID|task result $ID"
    ```
 
-   Expected, in order: `task created <id> source=client`,
+   Expected, in order: `task created <id>`,
    `event received task.created <id>`,
    `skill loaded skill://task-processing/SKILL.md for <id>`, `agent run <id>`,
    `task completed <id>`, `task result <id>`. The client logs `task result` once
-   per completion, whether or not a stream is connected. The timer task also
-   appears on a stream connected within about 30 s of `up`; filter by `$ID`.
-3. **Autonomous scenario.** After the stop and restart above, wait about 40 s:
-
-   ```sh
-   T0=$(date -u +%FT%TZ)   # take this before the restart
-   docker compose logs --no-color -t --since "$T0" mcp-server server-agent | sort -k3,3 | grep -E "subscribed to task.created|task created [0-9a-f]{32} source=timer|event received|skill loaded|agent run [0-9a-f]|task completed"
-   ```
-
-   `subscribed to task.created` comes before `task created <id> source=timer`,
-   followed by the same five-line sequence through `task completed <id>`, with no
-   user input.
-4. **MCP server restart.** With `curl -N http://127.0.0.1:8001/events` running,
+   per completion, whether or not a stream is connected.
+3. **MCP server restart.** With `curl -N http://127.0.0.1:8001/events` running,
    restart the two services behind the client agent:
 
    ```sh
@@ -194,4 +174,3 @@ provider key (R1/R2 not verified: no provider key).
 - The event agent replaces a lost session itself, trying
   `MCP_HARNESS_CONNECT_ATTEMPTS` attempts, 1 s apart. When none connects it
   exits and Compose restarts it (`restart: on-failure`).
-- The timer fires once per server process.
