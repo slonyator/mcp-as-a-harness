@@ -54,6 +54,11 @@ RESULT_ONE = TaskResult(summary="One sentence.", keywords=["x", "y", "z"])
 RESULT_TWO = TaskResult(summary="Another one.", keywords=["p", "q", "r"])
 CREATED_LOG = "task created {task_id}"
 WARN = 13
+OUTCOME_LOGS = (
+    "task completed {task_id}",
+    "task errored {task_id}",
+    "task timed out {task_id}",
+)
 PROPAGATED = pytest.mark.filterwarnings(
     "ignore:Found propagated context:RuntimeWarning"
 )
@@ -82,6 +87,20 @@ def skills_client() -> Client[FastMCPTransport]:
 
 def log_spans(capfire: CaptureLogfire, name: str) -> list[ReadableSpan]:
     return [span for span in capfire.exporter.exported_spans if span.name == name]
+
+
+async def wait_for_worker_span(capfire: CaptureLogfire) -> None:
+    for _ in range(500):
+        if any(
+            span.name.startswith("tool:process_task@")
+            and span.attributes is not None
+            and span.attributes.get("logfire.span_type") != "pending_span"
+            for span in capfire.exporter.exported_spans
+        ):
+            return
+        await asyncio.sleep(0.01)
+    msg = "the worker span never finished"
+    raise AssertionError(msg)
 
 
 def stacktraces(span: ReadableSpan) -> str:
@@ -216,6 +235,31 @@ class TestCreateServer:
         assert [exception_types(span) for span in error_records(capfire)] == [[]]
         assert error_logs(caplog) == []
         assert late.is_error is True
+
+    @pytest.mark.asyncio
+    @PROPAGATED
+    async def test_a_cancelled_task_stops_waiting_and_emits_nothing_more(
+        self, capfire: CaptureLogfire
+    ) -> None:
+        server = create_server(result_timeout_seconds=EVENT_TIMEOUT)
+        async with connect(server) as client:
+            started = await listen(client, TASK_CREATED)
+            received = await listen(client, TASK_CREATED, count=2)
+            task = await start_task(client)
+            [first] = await asyncio.wait_for(started, EVENT_TIMEOUT)
+            await task.cancel()
+            await wait_for_worker_span(capfire)
+            status = await task.status()
+            late = await hand_back(client, task.task_id)
+            sentinel_id = await create_task_id(client)
+            occurrences = await asyncio.wait_for(received, EVENT_TIMEOUT)
+
+        assert first.event_id == task.task_id
+        assert status.status == "cancelled"
+        assert late.is_error is True
+        assert [o.event_id for o in occurrences] == [task.task_id, sentinel_id]
+        for name in OUTCOME_LOGS:
+            assert log_spans(capfire, name) == []
 
     @pytest.mark.asyncio
     async def test_process_task_runs_only_as_an_mcp_task(self) -> None:
