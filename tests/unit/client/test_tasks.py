@@ -161,7 +161,6 @@ class TestCreate:
 
         assert scripted.tool_names == [[CREATE_TASK], [CREATE_TASK]]
 
-    @pytest.mark.filterwarnings("ignore:Found propagated context:RuntimeWarning")
     @pytest.mark.asyncio
     async def test_an_agent_built_from_a_url_sees_only_create_task(self) -> None:
         """Both ends share this process, so Logfire warns about its own context."""

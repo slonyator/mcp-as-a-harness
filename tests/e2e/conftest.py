@@ -9,7 +9,6 @@ import pytest
 from tests.e2e.stack import (
     ROOT,
     STARTUP_TIMEOUT,
-    TIMER_DELAY_SECONDS,
     Stack,
     compose,
     free_port,
@@ -25,7 +24,7 @@ def stack() -> Iterator[Stack]:
     if not (ROOT / ".env").is_file():
         pytest.skip("e2e needs a .env with a real provider key")
     project = f"mcp-harness-e2e-{uuid.uuid4().hex[:8]}"
-    running = Stack(project, free_port(), free_port(), TIMER_DELAY_SECONDS)
+    running = Stack(project, free_port(), free_port())
     try:
         _ = compose(running, "up", "--build", "-d")
         _ = wait_for_log(

@@ -8,7 +8,7 @@ and its rules. Read it before you edit the package.
 | `contract/` | The shared MCP contract: task schemas, event payloads, tool and skill names, and the helpers both sides use to build and validate them | `src/mcp_harness/contract/AGENTS.md` |
 | `telemetry.py` | Logfire configuration shared by every service entry point | this file |
 | `client/` | HTTP service: turns posted text into tasks, serves them back and streams completions | `src/mcp_harness/client/AGENTS.md` |
-| `mcp_server/` | The MCP server: task tools, events, the skill and the autonomous timer | `src/mcp_harness/mcp_server/AGENTS.md` |
+| `mcp_server/` | The MCP server: task tools, events and the skill | `src/mcp_harness/mcp_server/AGENTS.md` |
 | `server_agent/` | The event agent: processes each created task with the skill | `src/mcp_harness/server_agent/AGENTS.md` |
 
 ## Dependency rule

@@ -5,23 +5,24 @@ from fastmcp import FastMCP
 
 from mcp_harness.mcp_server import __main__ as entry
 from mcp_harness.mcp_server import create_server as real_create_server
-from mcp_harness.mcp_server.timer import AUTONOMOUS_DELAY_ENV
 
-type Call = tuple[str, str, str | None, int | None, str | None]
+type Call = tuple[str, str, str | bool | None, int | None, str | None]
 
 
 def record(monkeypatch: pytest.MonkeyPatch) -> list[Call]:
     recorded: list[Call] = []
 
-    def configure(service_name: str) -> None:
-        recorded.append(("configure", service_name, None, None, None))
+    def configure(
+        service_name: str, *, distributed_tracing: bool | None = None
+    ) -> None:
+        recorded.append(("configure", service_name, distributed_tracing, None, None))
 
     def run(
         _self: FastMCP[None], transport: str, *, host: str, port: int, path: str
     ) -> None:
         recorded.append(("run", transport, host, port, path))
 
-    monkeypatch.delenv(AUTONOMOUS_DELAY_ENV, raising=False)
+    monkeypatch.delenv(entry.RESULT_TIMEOUT_ENV, raising=False)
     monkeypatch.setattr("mcp_harness.telemetry.configure", configure)
     monkeypatch.setattr("fastmcp.FastMCP.run", run)
     return recorded
@@ -34,7 +35,7 @@ def test_main_configures_telemetry_before_serving(
     calls = record(monkeypatch)
     entry.main()
     assert calls == [
-        ("configure", "mcp-server", None, None, None),
+        ("configure", "mcp-server", True, None, None),
         ("run", "http", "127.0.0.1", 8000, "/mcp"),
     ]
 
@@ -59,35 +60,50 @@ def test_module_runs_main_as_script(monkeypatch: pytest.MonkeyPatch) -> None:
     assert [call[0] for call in calls] == ["configure", "run"]
 
 
-def record_delay(monkeypatch: pytest.MonkeyPatch) -> list[float | None]:
-    delays: list[float | None] = []
+def record_timeout(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    timeouts: list[float] = []
 
-    def create_server(
-        *, autonomous_delay_seconds: float | None = None
-    ) -> FastMCP[None]:
-        delays.append(autonomous_delay_seconds)
-        return real_create_server()
+    def create_server(*, result_timeout_seconds: float) -> FastMCP[None]:
+        timeouts.append(result_timeout_seconds)
+        return real_create_server(result_timeout_seconds=result_timeout_seconds)
 
     monkeypatch.setattr("mcp_harness.mcp_server.__main__.create_server", create_server)
-    return delays
+    return timeouts
 
 
-def test_main_passes_the_autonomous_delay_from_the_environment(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("raw", [None, ""], ids=["unset", "blank"])
+def test_main_passes_the_default_result_timeout(
+    monkeypatch: pytest.MonkeyPatch, raw: str | None
 ) -> None:
     calls = record(monkeypatch)
-    delays = record_delay(monkeypatch)
-    monkeypatch.setenv(AUTONOMOUS_DELAY_ENV, "2.5")
+    timeouts = record_timeout(monkeypatch)
+    if raw is not None:
+        monkeypatch.setenv(entry.RESULT_TIMEOUT_ENV, raw)
     entry.main()
-    assert delays == [2.5]
+    assert timeouts == [300.0]
     assert [call[0] for call in calls] == ["configure", "run"]
 
 
-def test_main_exits_on_an_invalid_delay_before_serving(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("raw", ["2.5", "899.5"])
+def test_main_passes_the_result_timeout_from_the_environment(
+    monkeypatch: pytest.MonkeyPatch, raw: str
 ) -> None:
     calls = record(monkeypatch)
-    monkeypatch.setenv(AUTONOMOUS_DELAY_ENV, "abc")
-    with pytest.raises(SystemExit):
+    timeouts = record_timeout(monkeypatch)
+    monkeypatch.setenv(entry.RESULT_TIMEOUT_ENV, raw)
+    entry.main()
+    assert timeouts == [float(raw)]
+    assert [call[0] for call in calls] == ["configure", "run"]
+
+
+@pytest.mark.parametrize("raw", ["abc", "0", "-1", "900", "1e3", "nan", "inf"])
+def test_main_exits_on_an_invalid_result_timeout_before_serving(
+    monkeypatch: pytest.MonkeyPatch, raw: str
+) -> None:
+    calls = record(monkeypatch)
+    monkeypatch.setenv(entry.RESULT_TIMEOUT_ENV, raw)
+    with pytest.raises(SystemExit) as exited:
         entry.main()
-    assert calls == [("configure", "mcp-server", None, None, None)]
+    assert isinstance(exited.value.code, str)
+    assert "MCP_HARNESS_RESULT_TIMEOUT_SECONDS" in exited.value.code
+    assert calls == [("configure", "mcp-server", True, None, None)]

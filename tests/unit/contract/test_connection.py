@@ -16,6 +16,10 @@ from mcp.client.extension import ClientExtension
 
 from mcp_harness.contract import (
     COMPLETE_TASK,
+    CREATE_TASK,
+    FAIL_TASK,
+    GET_TASK,
+    PROCESS_TASK,
     TASK_CREATED,
     complete_task_arguments,
     connection,
@@ -68,7 +72,6 @@ GIVE_UP: Final = "could not connect to the MCP server after 3 attempts"
 SETTLE: Final = 0.1
 
 pytestmark = [
-    pytest.mark.filterwarnings("ignore:Found propagated context:RuntimeWarning"),
     pytest.mark.filterwarnings(
         "ignore:Unclosed <MemoryObjectSendStream:ResourceWarning"
     ),
@@ -84,7 +87,7 @@ class TestHttp:
             connected = client.is_connected()
             names = await tool_names(client)
         assert connected
-        assert COMPLETE_TASK in names
+        assert names == {CREATE_TASK, GET_TASK, COMPLETE_TASK, PROCESS_TASK, FAIL_TASK}
         assert not client.is_connected()
 
     @pytest.mark.asyncio
@@ -149,7 +152,7 @@ class TestCall:
     async def test_runs_the_operation_on_a_connected_client(self) -> None:
         async with RestartableMcpServer() as mcp, session_on(mcp) as session:
             names = await session.call(tool_names)
-        assert COMPLETE_TASK in names
+        assert names == {CREATE_TASK, GET_TASK, COMPLETE_TASK, PROCESS_TASK, FAIL_TASK}
 
     @pytest.mark.asyncio
     async def test_gives_up_the_first_connection_after_the_attempts(
@@ -192,7 +195,7 @@ class TestCall:
                 second = await session.call(identity)
                 names = await session.call(tool_names)
         assert second is not first
-        assert COMPLETE_TASK in names
+        assert names == {CREATE_TASK, GET_TASK, COMPLETE_TASK, PROCESS_TASK, FAIL_TASK}
         assert connection_logs(capfire) == [(LOST, WARN, None), (REOPENED, INFO, 1)]
 
     @pytest.mark.asyncio
@@ -256,7 +259,7 @@ class TestCall:
                         _: HttpClient = await session.call(identity)
                     await mcp.start()
                     names = await session.call(tool_names)
-        assert COMPLETE_TASK in names
+        assert names == {CREATE_TASK, GET_TASK, COMPLETE_TASK, PROCESS_TASK, FAIL_TASK}
         assert sleeps.seconds == [1.0, 1.0]
         assert connection_logs(capfire) == [(LOST, WARN, None), (REOPENED, INFO, 1)]
 

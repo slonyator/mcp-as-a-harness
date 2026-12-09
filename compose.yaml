@@ -7,7 +7,7 @@ services:
       dockerfile: docker/mcp-server/Dockerfile
     environment:
       MCP_HARNESS_HOST: 0.0.0.0
-      MCP_HARNESS_AUTONOMOUS_DELAY_SECONDS: ${MCP_HARNESS_AUTONOMOUS_DELAY_SECONDS:-30}
+      MCP_HARNESS_RESULT_TIMEOUT_SECONDS: ${MCP_HARNESS_RESULT_TIMEOUT_SECONDS:-300}
       LOGFIRE_TOKEN: ${LOGFIRE_TOKEN:-}
     networks: [harness]
 

@@ -5,12 +5,15 @@ from fastmcp import FastMCP
 from fastmcp.client.client import CallToolResult
 from fastmcp.skills import Skill
 from fastmcp_events import EventOccurrence, EventsExtension
+from fastmcp_tasks.client import call_tool_task
 from pydantic import BaseModel, TypeAdapter, ValidationError
 
 from mcp_harness.contract import (
     COMPLETE_TASK,
     CREATE_TASK,
+    FAIL_TASK,
     GET_TASK,
+    PROCESS_TASK,
     SKILL_NAME,
     TASK_COMPLETED,
     TASK_CREATED,
@@ -19,7 +22,9 @@ from mcp_harness.contract import (
     TaskResult,
     complete_task_arguments,
     create_task_arguments,
+    fail_task_arguments,
     get_task_arguments,
+    process_task_arguments,
     skill_instructions,
     subscribe,
     task_completed_from,
@@ -35,6 +40,7 @@ from tests.conftest import (
     listen,
     wait_until_active,
 )
+from tests.support.tasks import ended, hand_back, outcome_of
 
 RESULT = TaskResult(summary="One sentence.", keywords=["a", "b", "c"])
 TOOL_RESULT = TypeAdapter(CallToolResult)
@@ -42,6 +48,11 @@ TOOL_RESULT = TypeAdapter(CallToolResult)
 
 class Unrelated(BaseModel):
     other: str
+
+
+class EmptyDescription(BaseModel):
+    task_id: str
+    description: str = ""
 
 
 def tool_result(structured: str) -> CallToolResult:
@@ -121,6 +132,47 @@ class TestCreateTaskArguments:
         assert task.description == "Some text."
 
 
+class TestProcessTaskArguments:
+    @pytest.mark.asyncio
+    async def test_are_accepted_by_the_process_task_tool(self) -> None:
+        async with connect(
+            create_server(result_timeout_seconds=EVENT_TIMEOUT)
+        ) as client:
+            received = await listen(client, TASK_CREATED)
+            task = await call_tool_task(
+                client, PROCESS_TASK, process_task_arguments("Some text.")
+            )
+            [occurrence] = await asyncio.wait_for(received, EVENT_TIMEOUT)
+            _ = await hand_back(client, task.task_id)
+            _ = await ended(task)
+
+        assert task_created_from(occurrence) == TaskCreated(
+            task_id=task.task_id, description="Some text."
+        )
+
+
+class TestFailTaskArguments:
+    @pytest.mark.asyncio
+    async def test_are_accepted_by_the_fail_task_tool(self) -> None:
+        async with connect(
+            create_server(result_timeout_seconds=EVENT_TIMEOUT)
+        ) as client:
+            received = await listen(client, TASK_CREATED)
+            task = await call_tool_task(
+                client, PROCESS_TASK, process_task_arguments("Some text.")
+            )
+            [occurrence] = await asyncio.wait_for(received, EVENT_TIMEOUT)
+            accepted = await client.call_tool(
+                FAIL_TASK, fail_task_arguments(task.task_id, "no way")
+            )
+            final = await ended(task)
+
+        assert occurrence.event_id == task.task_id
+        assert accepted.is_error is False
+        assert outcome_of(final).is_error is True
+        assert outcome_of(final).text == "no way"
+
+
 class TestGetTaskArguments:
     @pytest.mark.asyncio
     async def test_select_the_task_to_fetch(self) -> None:
@@ -151,9 +203,17 @@ class TestCompleteTaskArguments:
 class TestTaskCreatedFrom:
     @pytest.mark.asyncio
     async def test_reads_the_payload_of_a_task_created_occurrence(self) -> None:
-        occurrence = await emit_and_receive(TaskCreated(task_id="t"), TASK_CREATED)
+        payload = TaskCreated(task_id="t", description="Some text.")
+        occurrence = await emit_and_receive(payload, TASK_CREATED)
 
-        assert task_created_from(occurrence) == TaskCreated(task_id="t")
+        assert task_created_from(occurrence) == payload
+
+    @pytest.mark.asyncio
+    async def test_rejects_an_empty_description(self) -> None:
+        occurrence = await emit_and_receive(EmptyDescription(task_id="t"), TASK_CREATED)
+
+        with pytest.raises(ValidationError):
+            _ = task_created_from(occurrence)
 
     @pytest.mark.asyncio
     async def test_rejects_data_that_is_not_a_task_created_payload(self) -> None:
