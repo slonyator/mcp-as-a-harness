@@ -401,7 +401,7 @@ class TestCreateServer:
             first_ten = await listen(client, TASK_CREATED, count=10)
             all_eleven = await listen(client, TASK_CREATED, count=11)
             tasks = [await start_task(client) for _ in range(10)]
-            await asyncio.wait_for(first_ten, EVENT_TIMEOUT)
+            announced = await asyncio.wait_for(first_ten, EVENT_TIMEOUT)
             eleventh = await start_task(client)
             await asyncio.sleep(SLOT_SETTLE_SECONDS)
             queued = await eleventh.status()
@@ -412,6 +412,7 @@ class TestCreateServer:
             for task in [*tasks[1:], eleventh]:
                 _ = await hand_back(client, task.task_id)
 
+        assert len(announced) == 10
         assert queued.status == "working"
         assert announced_early is False
         assert not_waiting.is_error is True

@@ -198,7 +198,16 @@ def create_server(
     )
     mcp.add_extension(events)
     suffix = secrets.token_hex(16)
-    mcp.add_extension(TasksExtension(url=f"memory://{suffix}", name=suffix))
+    mcp.add_extension(
+        TasksExtension(
+            url=f"memory://{suffix}",
+            name=suffix,
+            concurrency=TASK_SLOTS,
+            execution_ttl=EXECUTION_TTL,
+            redelivery_timeout=REDELIVERY_TIMEOUT,
+            parent_task_spans=True,
+        )
+    )
     _ = events.event(TASK_CREATED)(TaskCreated)
     _ = events.event(TASK_COMPLETED)(TaskCompleted)
 
