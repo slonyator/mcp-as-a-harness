@@ -29,6 +29,7 @@ from mcp_harness.contract import (
     TaskResult,
     complete_task_arguments,
     create_task_arguments,
+    fail_task_arguments,
     get_task_arguments,
     process_task_arguments,
     task_completed_from,
@@ -300,19 +301,29 @@ class TestCreateServer:
         assert error_logs(caplog) == []
 
     @pytest.mark.asyncio
-    async def test_completing_an_unknown_task_records_an_exception(
-        self, capfire: CaptureLogfire, caplog: pytest.LogCaptureFixture
+    @pytest.mark.parametrize(
+        ("tool", "arguments"),
+        [
+            (COMPLETE_TASK, complete_task_arguments("nope", RESULT_ONE)),
+            (FAIL_TASK, fail_task_arguments("nope", "message")),
+        ],
+        ids=["complete_task", "fail_task"],
+    )
+    async def test_handing_back_an_unknown_task_is_a_tool_error_result(
+        self,
+        tool: str,
+        arguments: dict[str, JsonValue],
+        capfire: CaptureLogfire,
+        caplog: pytest.LogCaptureFixture,
     ) -> None:
         async with connect(create_server()) as client:
             with pytest.raises(ToolError) as raised:
-                _ = await client.call_tool(
-                    COMPLETE_TASK, complete_task_arguments("nope", RESULT_ONE)
-                )
+                _ = await client.call_tool(tool, arguments)
 
-        assert str(raised.value) == "Unknown task_id: nope"
-        span = server_span(capfire, f"tools/call {COMPLETE_TASK}")
-        assert exception_types(span) == ["fastmcp.exceptions.ToolError"]
-        assert error_logs(caplog) == ["Error calling tool 'complete_task'"]
+        span = server_span(capfire, f"tools/call {tool}")
+        assert str(raised.value) == "task nope is not waiting"
+        assert exception_types(span) == []
+        assert error_logs(caplog) == []
 
     @pytest.mark.asyncio
     async def test_an_unexpected_tool_failure_records_an_exception(
