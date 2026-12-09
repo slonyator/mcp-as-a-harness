@@ -20,6 +20,7 @@ from fastmcp_events import (
     models,
 )
 from logfire.testing import CaptureLogfire
+from mcp.client.extension import ClientExtension
 from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.util.types import AttributeValue
 
@@ -31,7 +32,12 @@ from mcp_harness.contract import (
     subscribe,
     task_created_from,
 )
-from mcp_harness.contract.connection import Loss, Session, UnavailableError
+from mcp_harness.contract.connection import (
+    PROTOCOL_ERROR,
+    Loss,
+    Session,
+    UnavailableError,
+)
 from tests.conftest import EVENT_TIMEOUT, tolerate_unclosed_push_stream
 from tests.spans import logs
 from tests.support.client import (
@@ -46,9 +52,11 @@ from tests.support.client import (
 )
 from tests.support.http_server import RestartableMcpServer
 from tests.support.streams import Ending, Failing, Gated, Rejecting
+from tests.support.unreachable import STALL, silent_app, stalling_app
 
 type HttpClient = Client[StreamableHttpTransport]
 
+STALL_TIMEOUT: Final = 0.2
 GIVE_UP: Final = "could not connect to the MCP server after 3 attempts"
 POLL_SECONDS: Final = 0.01
 SETTLE: Final = 0.1
@@ -70,8 +78,13 @@ def session_on(
     *,
     attempts: int = 1,
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+    timeout: float | None = None,
 ) -> Session[StreamableHttpTransport]:
-    connect = partial(Session.http, mcp.url, EventsClientExtension())
+    connect = (
+        partial(Session.http, mcp.url, EventsClientExtension())
+        if timeout is None
+        else partial(Session.http, mcp.url, EventsClientExtension(), timeout=timeout)
+    )
     return Session(connect, attempts=attempts, sleep=sleep)
 
 
@@ -211,6 +224,62 @@ class TestHttp:
         assert connected
         assert COMPLETE_TASK in names
         assert not client.is_connected()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("given", "expected"),
+        [(STALL_TIMEOUT, (STALL_TIMEOUT, STALL_TIMEOUT)), (None, (None, None))],
+    )
+    async def test_gives_every_client_the_timeout_for_requests_and_handshake(
+        self,
+        given: float | None,
+        expected: tuple[float | None, float | None],
+        monkeypatch: pytest.MonkeyPatch,
+        capfire: CaptureLogfire,
+    ) -> None:
+        built: list[tuple[float | None, float | None]] = []
+
+        class Recording(Client[StreamableHttpTransport]):
+            def __init__(
+                self,
+                transport: StreamableHttpTransport,
+                *,
+                extensions: tuple[ClientExtension, ...] = (),
+                timeout: float | None = None,
+                init_timeout: float | None = None,
+            ) -> None:
+                built.append((timeout, init_timeout))
+                super().__init__(
+                    transport,
+                    extensions=extensions,
+                    timeout=timeout,
+                    init_timeout=init_timeout,
+                )
+
+        monkeypatch.setattr(connection, "Client", Recording)
+        with tolerate_unclosed_push_stream():
+            async with (
+                RestartableMcpServer() as mcp,
+                session_on(mcp, timeout=given) as session,
+            ):
+                await stop_under_open_feed(session, mcp)
+                await mcp.start()
+                _: HttpClient = await session.call(identity)
+        assert built == [expected, expected]
+        assert connection_logs(capfire) == [(LOST, WARN, None), (REOPENED, INFO, 1)]
+
+    @pytest.mark.asyncio
+    async def test_ends_an_unanswered_request_with_a_request_timeout(self) -> None:
+        async with RestartableMcpServer() as mcp:
+            await mcp.stop()
+            await mcp.start(stalling_app())
+            async with Session.http(mcp.url, timeout=STALL_TIMEOUT) as client:
+                async with asyncio.timeout(EVENT_TIMEOUT):
+                    with pytest.raises(PROTOCOL_ERROR) as raised:
+                        _ = await client.call_tool(STALL)
+                still_connected = client.is_connected()
+        assert str(raised.value) == "Request 'tools/call' timed out"
+        assert still_connected
 
 
 class TestCall:
@@ -377,6 +446,43 @@ class TestCall:
             with pytest.raises(ValueError, match="bad operation"):
                 _: str = await session.call(failing)
         assert connection_logs(capfire) == []
+
+    @pytest.mark.asyncio
+    async def test_counts_an_unanswered_handshake_as_a_failed_attempt(
+        self, capfire: CaptureLogfire
+    ) -> None:
+        async with RestartableMcpServer() as mcp:
+            await mcp.stop()
+            await mcp.start(silent_app())
+            sleeps = Sleeps(mcp, starts_at=99)
+            async with asyncio.timeout(EVENT_TIMEOUT):
+                with pytest.raises(UnavailableError, match=GIVE_UP):
+                    async with session_on(
+                        mcp, attempts=3, sleep=sleeps, timeout=STALL_TIMEOUT
+                    ):
+                        pass
+        failed = logs(capfire, "connection attempt {attempt} of {attempts} failed")
+        assert sleeps.seconds == [1.0, 1.0]
+        assert [attempt_of(log) for log in failed] == [(1, WARN), (2, WARN), (3, WARN)]
+
+    @pytest.mark.asyncio
+    async def test_gives_up_a_reconnect_whose_handshakes_go_unanswered(
+        self, capfire: CaptureLogfire
+    ) -> None:
+        with tolerate_unclosed_push_stream():
+            async with RestartableMcpServer() as mcp:
+                sleeps = Sleeps(mcp, starts_at=99)
+                async with session_on(
+                    mcp, attempts=2, sleep=sleeps, timeout=STALL_TIMEOUT
+                ) as session:
+                    await stop_under_open_feed(session, mcp)
+                    await mcp.start(silent_app())
+                    async with asyncio.timeout(EVENT_TIMEOUT):
+                        with pytest.raises(UnavailableError, match="after 2 attempts"):
+                            _: HttpClient = await session.call(identity)
+        failed = logs(capfire, "connection attempt {attempt} of {attempts} failed")
+        assert [attempt_of(log) for log in failed] == [(1, WARN), (2, WARN)]
+        assert connection_logs(capfire) == [(LOST, WARN, None)]
 
 
 class TestAclose:

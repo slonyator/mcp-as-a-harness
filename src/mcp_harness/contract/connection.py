@@ -213,12 +213,27 @@ class Session[TransportT: ClientTransport]:
         self._reconnecting: asyncio.Task[Client[TransportT]] | None = None
 
     @staticmethod
+    def http(
+        url: str, *extensions: ClientExtension, timeout: float | None = None
+    ) -> AbstractAsyncContextManager[Client[StreamableHttpTransport]]:
+        """Connect a Streamable HTTP client with `extensions`.
+
+        `timeout` bounds every request and the handshake, in seconds; without
+        one, neither is bounded.
+        """
+        client = Client(
+            StreamableHttpTransport(url),
+            extensions=extensions,
+            timeout=timeout,
+            init_timeout=timeout,
+        )
+        return Session._entered(client)
+
+    @staticmethod
     @asynccontextmanager
-    async def http(
-        url: str, *extensions: ClientExtension
+    async def _entered(
+        client: Client[StreamableHttpTransport],
     ) -> AsyncGenerator[Client[StreamableHttpTransport]]:
-        """Connect a Streamable HTTP client with `extensions`."""
-        client = Client(StreamableHttpTransport(url), extensions=extensions)
         async with client:
             yield client
 
