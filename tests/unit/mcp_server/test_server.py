@@ -108,7 +108,9 @@ class TestCreateServer:
             occurrences = await asyncio.wait_for(received, EVENT_TIMEOUT)
 
         assert [o.event_id for o in occurrences] == [first.task_id, second.task_id]
-        assert task_created_from(occurrences[0]) == TaskCreated(task_id=first.task_id)
+        assert task_created_from(occurrences[0]) == TaskCreated(
+            task_id=first.task_id, description="Some text."
+        )
         assert first.status == "pending"
         assert first.result is None
         assert first.description == "Some text."

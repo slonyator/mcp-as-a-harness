@@ -44,6 +44,11 @@ class Unrelated(BaseModel):
     other: str
 
 
+class EmptyDescription(BaseModel):
+    task_id: str
+    description: str = ""
+
+
 def tool_result(structured: str) -> CallToolResult:
     return TOOL_RESULT.validate_json(
         f'{{"content": [], "meta": null, "structured_content": {structured}}}'
@@ -151,9 +156,17 @@ class TestCompleteTaskArguments:
 class TestTaskCreatedFrom:
     @pytest.mark.asyncio
     async def test_reads_the_payload_of_a_task_created_occurrence(self) -> None:
-        occurrence = await emit_and_receive(TaskCreated(task_id="t"), TASK_CREATED)
+        payload = TaskCreated(task_id="t", description="Some text.")
+        occurrence = await emit_and_receive(payload, TASK_CREATED)
 
-        assert task_created_from(occurrence) == TaskCreated(task_id="t")
+        assert task_created_from(occurrence) == payload
+
+    @pytest.mark.asyncio
+    async def test_rejects_an_empty_description(self) -> None:
+        occurrence = await emit_and_receive(EmptyDescription(task_id="t"), TASK_CREATED)
+
+        with pytest.raises(ValidationError):
+            _ = task_created_from(occurrence)
 
     @pytest.mark.asyncio
     async def test_rejects_data_that_is_not_a_task_created_payload(self) -> None:
