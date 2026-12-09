@@ -1,0 +1,66 @@
+"""Helpers that run process_task as an MCP Task and read how it ended."""
+
+from fastmcp.client.client import CallToolResult
+from fastmcp_tasks import ToolTask, call_tool_task
+from fastmcp_tasks.client_models import ClientGetTaskResult
+from pydantic import BaseModel, ConfigDict, Field
+
+from mcp_harness.contract import (
+    COMPLETE_TASK,
+    PROCESS_TASK,
+    TaskResult,
+    complete_task_arguments,
+    process_task_arguments,
+)
+from tests.conftest import EVENT_TIMEOUT, InMemoryClient
+
+RESULT = TaskResult(summary="One sentence.", keywords=["a", "b", "c"])
+TEXT = "Some text."
+
+
+class Block(BaseModel):
+    text: str
+
+
+class Outcome(BaseModel):
+    """The tool result a finished Task carries."""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    content: list[Block]
+    is_error: bool = Field(default=False, alias="isError")
+    structured_content: TaskResult | None = Field(
+        default=None, alias="structuredContent"
+    )
+
+    @property
+    def text(self) -> str:
+        """The text of the sole content block."""
+        [block] = self.content
+        return block.text
+
+
+async def start_task(client: InMemoryClient, description: str = TEXT) -> ToolTask:
+    """Start process_task as an MCP Task and return its handle."""
+    return await call_tool_task(
+        client, PROCESS_TASK, process_task_arguments(description)
+    )
+
+
+async def hand_back(
+    client: InMemoryClient, task_id: str, result: TaskResult = RESULT
+) -> CallToolResult:
+    """Call complete_task, returning a tool error result instead of raising."""
+    return await client.call_tool(
+        COMPLETE_TASK, complete_task_arguments(task_id, result), raise_on_error=False
+    )
+
+
+async def ended(task: ToolTask) -> ClientGetTaskResult:
+    """Wait until the Task reaches a terminal status."""
+    return await task.wait(timeout=EVENT_TIMEOUT)
+
+
+def outcome_of(final: ClientGetTaskResult) -> Outcome:
+    """Read the tool result a completed Task carries."""
+    return Outcome.model_validate(final.result)

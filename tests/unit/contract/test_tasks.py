@@ -5,12 +5,14 @@ from fastmcp import FastMCP
 from fastmcp.client.client import CallToolResult
 from fastmcp.skills import Skill
 from fastmcp_events import EventOccurrence, EventsExtension
+from fastmcp_tasks import call_tool_task
 from pydantic import BaseModel, TypeAdapter, ValidationError
 
 from mcp_harness.contract import (
     COMPLETE_TASK,
     CREATE_TASK,
     GET_TASK,
+    PROCESS_TASK,
     SKILL_NAME,
     TASK_COMPLETED,
     TASK_CREATED,
@@ -20,6 +22,7 @@ from mcp_harness.contract import (
     complete_task_arguments,
     create_task_arguments,
     get_task_arguments,
+    process_task_arguments,
     skill_instructions,
     subscribe,
     task_completed_from,
@@ -35,8 +38,12 @@ from tests.conftest import (
     listen,
     wait_until_active,
 )
+from tests.support.tasks import ended, hand_back
 
 RESULT = TaskResult(summary="One sentence.", keywords=["a", "b", "c"])
+PROPAGATED = pytest.mark.filterwarnings(
+    "ignore:Found propagated context:RuntimeWarning"
+)
 TOOL_RESULT = TypeAdapter(CallToolResult)
 
 
@@ -124,6 +131,24 @@ class TestCreateTaskArguments:
             )
 
         assert task.description == "Some text."
+
+
+class TestProcessTaskArguments:
+    @pytest.mark.asyncio
+    @PROPAGATED
+    async def test_are_accepted_by_the_process_task_tool(self) -> None:
+        async with connect(create_server()) as client:
+            received = await listen(client, TASK_CREATED)
+            task = await call_tool_task(
+                client, PROCESS_TASK, process_task_arguments("Some text.")
+            )
+            [occurrence] = await asyncio.wait_for(received, EVENT_TIMEOUT)
+            _ = await hand_back(client, task.task_id)
+            _ = await ended(task)
+
+        assert task_created_from(occurrence) == TaskCreated(
+            task_id=task.task_id, description="Some text."
+        )
 
 
 class TestGetTaskArguments:

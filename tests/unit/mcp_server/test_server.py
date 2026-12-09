@@ -16,6 +16,7 @@ from mcp_harness.contract import (
     COMPLETE_TASK,
     CREATE_TASK,
     GET_TASK,
+    PROCESS_TASK,
     SKILL_FILE,
     SKILL_NAME,
     SKILL_URI,
@@ -35,10 +36,14 @@ from mcp_harness.mcp_server import create_server
 from mcp_harness.mcp_server.server import SKILLS_DIR
 from tests.conftest import EVENT_TIMEOUT, InMemoryClient, connect, listen
 from tests.spans import exception_types, server_span
+from tests.support.tasks import RESULT, TEXT, ended, hand_back, outcome_of, start_task
 
 RESULT_ONE = TaskResult(summary="One sentence.", keywords=["x", "y", "z"])
 RESULT_TWO = TaskResult(summary="Another one.", keywords=["p", "q", "r"])
 CREATED_LOG = "task created {task_id}"
+PROPAGATED = pytest.mark.filterwarnings(
+    "ignore:Found propagated context:RuntimeWarning"
+)
 
 
 class Schema(BaseModel):
@@ -84,12 +89,17 @@ def error_logs(caplog: pytest.LogCaptureFixture) -> list[str]:
 
 class TestCreateServer:
     @pytest.mark.asyncio
-    async def test_exposes_exactly_the_three_task_tools(self) -> None:
+    async def test_exposes_exactly_the_task_tools(self) -> None:
         async with connect(create_server()) as client:
             tools = await client.list_tools()
 
-        assert {tool.name for tool in tools} == {CREATE_TASK, GET_TASK, COMPLETE_TASK}
-        assert len(tools) == 3
+        assert {tool.name for tool in tools} == {
+            CREATE_TASK,
+            GET_TASK,
+            COMPLETE_TASK,
+            PROCESS_TASK,
+        }
+        assert len(tools) == 4
 
     @pytest.mark.asyncio
     async def test_create_task_stores_a_pending_task_and_emits_task_created(
@@ -115,6 +125,29 @@ class TestCreateServer:
         assert first.result is None
         assert first.description == "Some text."
         assert re.fullmatch(r"[0-9a-f]{32}", first.task_id)
+
+    @pytest.mark.asyncio
+    @PROPAGATED
+    async def test_process_task_announces_itself_and_returns_the_handed_back_result(
+        self, capfire: CaptureLogfire
+    ) -> None:
+        async with connect(create_server()) as client:
+            received = await listen(client, TASK_CREATED)
+            task = await start_task(client)
+            [occurrence] = await asyncio.wait_for(received, EVENT_TIMEOUT)
+            accepted = await hand_back(client, task.task_id)
+            final = await ended(task)
+            repeated = await hand_back(client, task.task_id)
+
+        assert occurrence.event_id == task.task_id
+        assert task_created_from(occurrence) == TaskCreated(
+            task_id=task.task_id, description=TEXT
+        )
+        assert accepted.is_error is False
+        assert final.status == "completed"
+        assert outcome_of(final).structured_content == RESULT
+        assert len(log_spans(capfire, "task completed {task_id}")) == 1
+        assert repeated.is_error is True
 
     @pytest.mark.asyncio
     async def test_create_task_logs_the_creation(self, capfire: CaptureLogfire) -> None:
