@@ -31,8 +31,8 @@ from tests.conftest import EVENT_TIMEOUT
 from tests.spans import logs
 
 REPLY = "created"
-LOST: Final = "MCP events connection lost"
-REOPENED: Final = "MCP events connection reopened"
+LOST: Final = "MCP connection lost"
+REOPENED: Final = "MCP connection reopened"
 INFO: Final = 9
 WARN: Final = 13
 ERROR: Final = 17
@@ -54,6 +54,16 @@ async def create_and_complete[TransportT: ClientTransport](
     )
     arguments = complete_task_arguments(created.task_id, RESULT)
     return task_from_result(await client.call_tool(COMPLETE_TASK, arguments))
+
+
+async def created_task_id[TransportT: ClientTransport](
+    client: Client[TransportT], description: str
+) -> str:
+    """Make the server emit one `task.created`; return the new task's id."""
+    created = task_from_result(
+        await client.call_tool(CREATE_TASK, create_task_arguments(description))
+    )
+    return created.task_id
 
 
 async def wait_for_logs(capfire: CaptureLogfire, template: str, count: int) -> None:
@@ -142,7 +152,7 @@ def assert_request_span_holds_its_subscription(capfire: CaptureLogfire) -> None:
 def connection_logs(
     capfire: CaptureLogfire,
 ) -> list[tuple[str, AttributeValue, AttributeValue | None]]:
-    """The events connection's logs: message, level number and `attempt`."""
+    """The session's connection logs: message, level number and `attempt`."""
     return [
         (
             span.name,
