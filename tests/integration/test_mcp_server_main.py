@@ -4,6 +4,7 @@ import pytest
 from fastmcp import FastMCP
 
 from mcp_harness.mcp_server import __main__ as entry
+from mcp_harness.mcp_server import create_server as real_create_server
 
 type Call = tuple[str, str, str | None, int | None, str | None]
 
@@ -19,6 +20,7 @@ def record(monkeypatch: pytest.MonkeyPatch) -> list[Call]:
     ) -> None:
         recorded.append(("run", transport, host, port, path))
 
+    monkeypatch.delenv(entry.RESULT_TIMEOUT_ENV, raising=False)
     monkeypatch.setattr("mcp_harness.telemetry.configure", configure)
     monkeypatch.setattr("fastmcp.FastMCP.run", run)
     return recorded
@@ -54,3 +56,52 @@ def test_module_runs_main_as_script(monkeypatch: pytest.MonkeyPatch) -> None:
     assert script.loader is not None
     script.loader.exec_module(importlib.util.module_from_spec(script))
     assert [call[0] for call in calls] == ["configure", "run"]
+
+
+def record_timeout(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    timeouts: list[float] = []
+
+    def create_server(*, result_timeout_seconds: float) -> FastMCP[None]:
+        timeouts.append(result_timeout_seconds)
+        return real_create_server(result_timeout_seconds=result_timeout_seconds)
+
+    monkeypatch.setattr("mcp_harness.mcp_server.__main__.create_server", create_server)
+    return timeouts
+
+
+@pytest.mark.parametrize("raw", [None, ""], ids=["unset", "blank"])
+def test_main_passes_the_default_result_timeout(
+    monkeypatch: pytest.MonkeyPatch, raw: str | None
+) -> None:
+    calls = record(monkeypatch)
+    timeouts = record_timeout(monkeypatch)
+    if raw is not None:
+        monkeypatch.setenv(entry.RESULT_TIMEOUT_ENV, raw)
+    entry.main()
+    assert timeouts == [300.0]
+    assert [call[0] for call in calls] == ["configure", "run"]
+
+
+@pytest.mark.parametrize("raw", ["2.5", "899.5"])
+def test_main_passes_the_result_timeout_from_the_environment(
+    monkeypatch: pytest.MonkeyPatch, raw: str
+) -> None:
+    calls = record(monkeypatch)
+    timeouts = record_timeout(monkeypatch)
+    monkeypatch.setenv(entry.RESULT_TIMEOUT_ENV, raw)
+    entry.main()
+    assert timeouts == [float(raw)]
+    assert [call[0] for call in calls] == ["configure", "run"]
+
+
+@pytest.mark.parametrize("raw", ["abc", "0", "-1", "900", "1e3", "nan", "inf"])
+def test_main_exits_on_an_invalid_result_timeout_before_serving(
+    monkeypatch: pytest.MonkeyPatch, raw: str
+) -> None:
+    calls = record(monkeypatch)
+    monkeypatch.setenv(entry.RESULT_TIMEOUT_ENV, raw)
+    with pytest.raises(SystemExit) as exited:
+        entry.main()
+    assert isinstance(exited.value.code, str)
+    assert "MCP_HARNESS_RESULT_TIMEOUT_SECONDS" in exited.value.code
+    assert calls == [("configure", "mcp-server", None, None, None)]
