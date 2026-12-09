@@ -45,23 +45,19 @@ class TaskStore:
         self._events = events
         self._tasks: dict[str, Task] = {}
 
-    async def create(self, description: str, source: TaskSource) -> Task:
+    async def create(self, description: str) -> Task:
         """Store a pending task and emit task.created."""
         task = Task(task_id=uuid4().hex, description=description, status="pending")
         self._tasks[task.task_id] = task
         await self._events.emit(
             TaskCreated(task_id=task.task_id), event_id=task.task_id
         )
-        logfire.info(
-            "task created {task_id} source={source}",
-            task_id=task.task_id,
-            source=source,
-        )
+        logfire.info("task created {task_id}", task_id=task.task_id)
         return task
 
     async def create_autonomous(self) -> None:
         """Create the predefined timer task through the shared creation path."""
-        _ = await self.create(AUTONOMOUS_DESCRIPTION, "timer")
+        _ = await self.create(AUTONOMOUS_DESCRIPTION)
 
     def find(self, task_id: str) -> Task | None:
         """Return the stored task, or None for an unknown ID."""
@@ -124,7 +120,7 @@ def create_server(*, autonomous_delay_seconds: float | None = None) -> FastMCP[N
 
     async def create_task(description: str) -> Task:
         """Create a pending task for the given text."""
-        return await store.create(description, "client")
+        return await store.create(description)
 
     def get_task(task_id: str) -> Task | ToolResult:
         """Return the stored task.
