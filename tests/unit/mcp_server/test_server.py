@@ -262,6 +262,33 @@ class TestCreateServer:
             assert log_spans(capfire, name) == []
 
     @pytest.mark.asyncio
+    @PROPAGATED
+    async def test_a_task_is_logged_and_waiting_before_its_event_is_emitted(
+        self, capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        emit = EventsExtension.emit
+        logged_at_emit: list[int] = []
+
+        async def recording_emit(
+            self: EventsExtension, payload: BaseModel, *, event_id: str
+        ) -> None:
+            logged_at_emit.append(len(log_spans(capfire, CREATED_LOG)))
+            await emit(self, payload, event_id=event_id)
+
+        monkeypatch.setattr(EventsExtension, "emit", recording_emit)
+        server = create_server(result_timeout_seconds=EVENT_TIMEOUT)
+        async with connect(server) as client:
+            received = await listen(client, TASK_CREATED, count=2)
+            _ = await create_task_id(client)
+            task = await start_task(client)
+            occurrences = await asyncio.wait_for(received, EVENT_TIMEOUT)
+            accepted = await hand_back(client, occurrences[1].event_id)
+            _ = await ended(task)
+
+        assert logged_at_emit == [1, 2]
+        assert accepted.is_error is False
+
+    @pytest.mark.asyncio
     async def test_process_task_runs_only_as_an_mcp_task(self) -> None:
         server = create_server()
         legacy = Client(FastMCPTransport(server), mode="legacy")
