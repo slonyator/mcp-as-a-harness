@@ -27,6 +27,7 @@ from mcp_harness.contract import (
 )
 
 SKILLS_DIR: Final = Path(__file__).parent / "skills"
+DEFAULT_RESULT_TIMEOUT_SECONDS: Final = 300.0
 
 
 class _AdvertisedOutput(BaseModel):
@@ -89,9 +90,10 @@ class TaskStore:
 class Waiters:
     """The process_task bodies waiting for a hand-back, one per server instance."""
 
-    def __init__(self, events: EventsExtension) -> None:
-        """Bind the waiters to the server's events extension."""
+    def __init__(self, events: EventsExtension, timeout_seconds: float) -> None:
+        """Bind the waiters to the server's events extension and the wait bound."""
         self._events = events
+        self._timeout_seconds = timeout_seconds
         self._futures: dict[str, asyncio.Future[TaskResult | str]] = {}
 
     async def wait(self, description: str) -> TaskResult:
@@ -109,7 +111,12 @@ class Waiters:
                 TaskCreated(task_id=task_id, description=description),
                 event_id=task_id,
             )
-            outcome = await future
+            async with asyncio.timeout(self._timeout_seconds):
+                outcome = await future
+        except TimeoutError:
+            logfire.warning("task timed out {task_id}", task_id=task_id)
+            msg = f"no result within {self._timeout_seconds:g}s"
+            raise ToolError(msg) from None
         finally:
             del self._futures[task_id]
         if isinstance(outcome, str):
@@ -165,7 +172,9 @@ def _add_hand_back_tools(
     _ = mcp.add_tool(fail_task)
 
 
-def create_server() -> FastMCP[None]:
+def create_server(
+    *, result_timeout_seconds: float = DEFAULT_RESULT_TIMEOUT_SECONDS
+) -> FastMCP[None]:
     """Build an isolated MCP server.
 
     FastMCP derives no output schema from a return type that includes
@@ -173,7 +182,7 @@ def create_server() -> FastMCP[None]:
     """
     events = EventsExtension()
     store = TaskStore(events)
-    waiters = Waiters(events)
+    waiters = Waiters(events, result_timeout_seconds)
 
     mcp: FastMCP[None] = FastMCP(
         "mcp-harness",

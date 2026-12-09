@@ -144,7 +144,9 @@ class TestCreateServer:
     async def test_process_task_announces_itself_and_returns_the_handed_back_result(
         self, capfire: CaptureLogfire
     ) -> None:
-        async with connect(create_server()) as client:
+        async with connect(
+            create_server(result_timeout_seconds=EVENT_TIMEOUT)
+        ) as client:
             received = await listen(client, TASK_CREATED)
             task = await start_task(client)
             [occurrence] = await asyncio.wait_for(received, EVENT_TIMEOUT)
@@ -167,7 +169,9 @@ class TestCreateServer:
     async def test_fail_task_ends_the_task_with_exactly_its_message(
         self, capfire: CaptureLogfire, caplog: pytest.LogCaptureFixture
     ) -> None:
-        async with connect(create_server()) as client:
+        async with connect(
+            create_server(result_timeout_seconds=EVENT_TIMEOUT)
+        ) as client:
             received = await listen(client, TASK_CREATED)
             task = await start_task(client)
             [occurrence] = await asyncio.wait_for(received, EVENT_TIMEOUT)

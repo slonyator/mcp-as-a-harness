@@ -139,7 +139,9 @@ class TestProcessTaskArguments:
     @pytest.mark.asyncio
     @PROPAGATED
     async def test_are_accepted_by_the_process_task_tool(self) -> None:
-        async with connect(create_server()) as client:
+        async with connect(
+            create_server(result_timeout_seconds=EVENT_TIMEOUT)
+        ) as client:
             received = await listen(client, TASK_CREATED)
             task = await call_tool_task(
                 client, PROCESS_TASK, process_task_arguments("Some text.")
@@ -157,7 +159,9 @@ class TestFailTaskArguments:
     @pytest.mark.asyncio
     @PROPAGATED
     async def test_are_accepted_by_the_fail_task_tool(self) -> None:
-        async with connect(create_server()) as client:
+        async with connect(
+            create_server(result_timeout_seconds=EVENT_TIMEOUT)
+        ) as client:
             received = await listen(client, TASK_CREATED)
             task = await call_tool_task(
                 client, PROCESS_TASK, process_task_arguments("Some text.")
