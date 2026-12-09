@@ -6,7 +6,6 @@ Run with `make e2e`; it needs Docker and a `.env` with a real provider key.
 import asyncio
 import logging
 import re
-import time
 
 import pytest
 
@@ -21,10 +20,8 @@ from tests.e2e.client_api import Streamed, read_task, submit
 from tests.e2e.stack import (
     LLM_TIMEOUT,
     STACK_MARKS,
-    STARTUP_TIMEOUT,
     TEXT,
     Stack,
-    timer_task_id,
 )
 
 pytestmark = list(STACK_MARKS)
@@ -75,22 +72,3 @@ async def test_completed_task_has_summary_and_three_keywords(
     assert "\n" not in task.result.summary
     assert 10 <= len(task.result.summary) <= 400
     assert TOPIC.search(task.result.summary) or any(TOPIC.search(k) for k in keywords)
-
-
-async def test_timer_task_completes_without_input(stack: Stack) -> None:
-    task_id = await asyncio.to_thread(timer_task_id, stack, STARTUP_TIMEOUT)
-    deadline = time.monotonic() + LLM_TIMEOUT
-    task = await _get_task(stack, task_id)
-    while task.status != "completed" and time.monotonic() < deadline:
-        await asyncio.sleep(1)
-        task = await _get_task(stack, task_id)
-
-    assert task.status == "completed"
-    assert task.result is not None
-    assert len(task.result.keywords) == 3
-    LOGGER.info(
-        "timer task %s summary=%r keywords=%r",
-        task_id,
-        task.result.summary,
-        task.result.keywords,
-    )

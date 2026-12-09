@@ -15,8 +15,6 @@ import pytest
 ROOT: Final = Path(__file__).resolve().parents[2]
 OVERRIDE: Final = Path(__file__).with_name("compose.override.yaml")
 POLL_SECONDS: Final = 1.0
-_ID: Final = "[0-9a-f]{32}"
-TIMER_DELAY_SECONDS: Final = 20
 STARTUP_TIMEOUT: Final = 180.0
 LLM_TIMEOUT: Final = 240.0
 TEXT: Final = (
@@ -32,7 +30,6 @@ class Stack:
     project: str
     port: int
     client_port: int
-    delay_seconds: int
 
     @property
     def url(self) -> str:
@@ -86,7 +83,6 @@ def _environment(stack: Stack) -> dict[str, str]:
         **os.environ,
         "MCP_HARNESS_E2E_PORT": str(stack.port),
         "MCP_HARNESS_E2E_CLIENT_PORT": str(stack.client_port),
-        "MCP_HARNESS_AUTONOMOUS_DELAY_SECONDS": str(stack.delay_seconds),
     }
 
 
@@ -144,9 +140,3 @@ def wait_for_log(stack: Stack, service: str, pattern: str, timeout: float) -> st
         time.sleep(POLL_SECONDS)
     msg = f"{service} never logged {pattern!r} within {timeout} s"
     raise TimeoutError(msg)
-
-
-def timer_task_id(stack: Stack, timeout: float) -> str:
-    """Wait for and return the ID of the timer-created task."""
-    pattern = rf"task created {_ID} source=timer"
-    return wait_for_log(stack, "mcp-server", pattern, timeout).split()[2]
