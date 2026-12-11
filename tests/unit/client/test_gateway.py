@@ -1,5 +1,4 @@
 import asyncio
-import json
 import secrets
 from contextlib import aclosing
 from typing import Final, final, override
@@ -12,8 +11,6 @@ from fastmcp.tools import ToolResult
 from fastmcp.utilities.tasks import TaskConfig
 from fastmcp_events import EventsExtension
 from fastmcp_tasks import TasksExtension
-from fastmcp_tasks.client import ToolTask
-from fastmcp_tasks.client_models import ClientCreateTaskResult
 from logfire.testing import CaptureLogfire
 from mcp import MCPError
 from mcp.types import INTERNAL_ERROR, INVALID_PARAMS
@@ -30,7 +27,6 @@ from mcp_harness.client.gateway import (
 from mcp_harness.contract import (
     CREATE_TASK,
     GET_TASK,
-    PROCESS_TASK,
     PROTOCOL_ERROR,
     TASK_COMPLETED,
     Session,
@@ -40,12 +36,17 @@ from mcp_harness.contract import (
 from mcp_harness.mcp_server import create_server
 from tests.conftest import (
     EVENT_TIMEOUT,
-    InMemoryClient,
     connect,
     tolerate_unclosed_push_stream,
 )
 from tests.support.client import create_and_complete, logged_task_ids
-from tests.support.tasks import RESULT, TEXT, hand_back, hand_back_failure
+from tests.support.tasks import (
+    RESULT,
+    TEXT,
+    cancel_task,
+    hand_back,
+    hand_back_failure,
+)
 
 READ_PAUSE: Final = 0.01
 
@@ -223,18 +224,6 @@ def docket_failing_server() -> FastMCP[None]:
     return server
 
 
-async def cancel(client: InMemoryClient, task_id: str) -> None:
-    fields = {
-        "taskId": task_id,
-        "status": "working",
-        "createdAt": "",
-        "lastUpdatedAt": "",
-        "resultType": "task",
-    }
-    created = ClientCreateTaskResult.model_validate_json(json.dumps(fields))
-    await ToolTask(client, PROCESS_TASK, created).cancel()
-
-
 async def settled(server: TaskServer, task_id: str) -> Snapshot:
     """Read the Task until it leaves `working`."""
     for _ in range(int(EVENT_TIMEOUT / READ_PAUSE)):
@@ -337,7 +326,7 @@ class TestRead:
         ):
             server = TaskServer(session)
             task_id = await server.start(client, TEXT)
-            await cancel(client, task_id)
+            await cancel_task(client, task_id)
             snapshot = await settled(server, task_id)
 
         assert snapshot == Snapshot(task_id=task_id, status="cancelled")

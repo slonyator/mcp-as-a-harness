@@ -1,13 +1,14 @@
 """Helpers that run process_task as an MCP Task and read how it ended."""
 
 import asyncio
+import json
 from typing import ClassVar, Final
 
 from fastmcp import Client
 from fastmcp.client.client import CallToolResult
 from fastmcp.client.transports import ClientTransport
 from fastmcp_tasks.client import ToolTask, call_tool_task
-from fastmcp_tasks.client_models import ClientGetTaskResult
+from fastmcp_tasks.client_models import ClientCreateTaskResult, ClientGetTaskResult
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
 from mcp_harness.contract import (
@@ -102,3 +103,18 @@ def text_of(result: CallToolResult) -> str:
     raw = _TOOL_RESULT.dump_json(result, include={"content"})
     [block] = _Content.model_validate_json(raw).content
     return block.text
+
+
+async def cancel_task[TransportT: ClientTransport](
+    client: Client[TransportT], task_id: str
+) -> None:
+    """Cancel a process_task Task by its id alone, as another client would."""
+    fields = {
+        "taskId": task_id,
+        "status": "working",
+        "createdAt": "",
+        "lastUpdatedAt": "",
+        "resultType": "task",
+    }
+    created = ClientCreateTaskResult.model_validate_json(json.dumps(fields))
+    await ToolTask(client, PROCESS_TASK, created).cancel()

@@ -221,3 +221,20 @@ class CreateTaskModel:
         if self._before_tool_call is not None:
             await self._before_tool_call(prompt)
         return tool_call(CREATE_TASK, create_task_arguments(prompt))
+
+
+@final
+class FastPolls:
+    """A pause between polls that records its length and sleeps a hundredth of it.
+
+    `polled` is set once the first pause starts, so the wait has read the Task.
+    """
+
+    def __init__(self) -> None:
+        self.seconds: list[float] = []
+        self.polled = asyncio.Event()
+
+    async def __call__(self, seconds: float) -> None:
+        self.seconds.append(seconds)
+        self.polled.set()
+        await asyncio.sleep(seconds / 100)

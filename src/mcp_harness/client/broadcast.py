@@ -15,16 +15,21 @@ from contextlib import (
     suppress,
 )
 from functools import partial
+from typing import final
 
 import anyio
 import logfire
+from fastmcp import Client
+from fastmcp.client.transports import ClientTransport
+from opentelemetry.trace import SpanContext
 
 from mcp_harness.client.gateway import (
+    Snapshot,
     Subscription,
     TaskServer,
     UnreadableError,
 )
-from mcp_harness.contract import Task, UnavailableError
+from mcp_harness.contract import Sleep, Task, UnavailableError
 
 
 class StoppedError(Exception):
@@ -187,3 +192,32 @@ class Listener:
                         yield task
             except _StreamEndedError:
                 return
+
+
+@final
+class Waits:
+    """One wait per started Task, and the open streams its outcomes go to."""
+
+    def __init__(self, *, sleep: Sleep = asyncio.sleep) -> None:
+        """Pause with `sleep` between polls."""
+        self._sleep = sleep
+
+    def running(self, server: TaskServer) -> AbstractAsyncContextManager[None]:
+        """Follow Tasks on `server` for as long as the context is open."""
+        del server
+        raise NotImplementedError
+
+    async def start[TransportT: ClientTransport](
+        self, client: Client[TransportT], description: str, link: SpanContext
+    ) -> str:
+        """Start a Task on `client`, start its wait and return its id."""
+        del client, description, link
+        raise NotImplementedError
+
+    def open(self) -> AsyncGenerator[Snapshot]:
+        """Return a stream of every outcome published from now on."""
+        raise NotImplementedError
+
+    def close(self) -> None:
+        """End every open stream, and any stream opened from now on."""
+        raise NotImplementedError
