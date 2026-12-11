@@ -1,4 +1,5 @@
 import asyncio
+import json
 import secrets
 from contextlib import aclosing
 from typing import Final, final, override
@@ -30,6 +31,7 @@ from mcp_harness.contract import (
     CREATE_TASK,
     GET_TASK,
     PROCESS_TASK,
+    PROTOCOL_ERROR,
     TASK_COMPLETED,
     Session,
     create_task_arguments,
@@ -222,24 +224,26 @@ def docket_failing_server() -> FastMCP[None]:
 
 
 async def cancel(client: InMemoryClient, task_id: str) -> None:
-    created = ClientCreateTaskResult.model_validate(
-        {
-            "taskId": task_id,
-            "status": "working",
-            "createdAt": "",
-            "lastUpdatedAt": "",
-            "resultType": "task",
-        }
-    )
+    fields = {
+        "taskId": task_id,
+        "status": "working",
+        "createdAt": "",
+        "lastUpdatedAt": "",
+        "resultType": "task",
+    }
+    created = ClientCreateTaskResult.model_validate_json(json.dumps(fields))
     await ToolTask(client, PROCESS_TASK, created).cancel()
 
 
 async def settled(server: TaskServer, task_id: str) -> Snapshot:
     """Read the Task until it leaves `working`."""
-    async with asyncio.timeout(EVENT_TIMEOUT):
-        while (snapshot := await server.read(task_id)).status == "working":
-            await asyncio.sleep(READ_PAUSE)
-    return snapshot
+    for _ in range(int(EVENT_TIMEOUT / READ_PAUSE)):
+        snapshot = await server.read(task_id)
+        if snapshot.status != "working":
+            return snapshot
+        await asyncio.sleep(READ_PAUSE)
+    msg = f"task {task_id} never left working"
+    raise AssertionError(msg)
 
 
 def task_reads(capfire: CaptureLogfire) -> list[str]:
@@ -372,7 +376,7 @@ class TestRead:
         ):
             server = TaskServer(session)
             task_id = await server.start(client, TEXT)
-            with pytest.raises(MCPError, match="bad params for test"):
+            with pytest.raises(PROTOCOL_ERROR, match="bad params for test"):
                 _ = await server.read(task_id)
 
 
