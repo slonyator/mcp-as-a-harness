@@ -21,6 +21,7 @@ import anyio
 import logfire
 from fastmcp import Client
 from fastmcp.client.transports import ClientTransport
+from opentelemetry import context
 from opentelemetry.trace import SpanContext
 
 from mcp_harness.client.gateway import (
@@ -196,28 +197,120 @@ class Listener:
 
 @final
 class Waits:
-    """One wait per started Task, and the open streams its outcomes go to."""
+    """One wait per started Task, and the open streams its outcomes go to.
+
+    Each wait polls its Task until it ends, then logs and publishes the outcome
+    once, whether or not a stream is open. A stream gets only what is published
+    while it is open.
+    """
 
     def __init__(self, *, sleep: Sleep = asyncio.sleep) -> None:
         """Pause with `sleep` between polls."""
         self._sleep = sleep
+        self._server: TaskServer | None = None
+        self._waits: dict[asyncio.Task[None], anyio.CancelScope] = {}
+        self._streams: set[asyncio.Queue[Snapshot | None]] = set()
+        self._closed = False
 
     def running(self, server: TaskServer) -> AbstractAsyncContextManager[None]:
         """Follow Tasks on `server` for as long as the context is open."""
-        del server
-        raise NotImplementedError
+        return self._running(server)
 
     async def start[TransportT: ClientTransport](
         self, client: Client[TransportT], description: str, link: SpanContext
     ) -> str:
-        """Start a Task on `client`, start its wait and return its id."""
-        del client, description, link
-        raise NotImplementedError
+        """Start a Task on `client`, start its wait and return its id.
+
+        The wait exists once this returns, linked to the span of `link`.
+
+        Raises:
+            StoppedError: The waits are not running.
+        """
+        server = self._server
+        if server is None:
+            raise StoppedError
+        task_id = await server.start(client, description)
+        scope = anyio.CancelScope()
+        wait = asyncio.create_task(self._follow(server, task_id, link, scope))
+        self._waits[wait] = scope
+        wait.add_done_callback(self._ended)
+        return task_id
 
     def open(self) -> AsyncGenerator[Snapshot]:
         """Return a stream of every outcome published from now on."""
-        raise NotImplementedError
+        queue = asyncio.Queue[Snapshot | None]()
+        if self._closed:
+            queue.put_nowait(None)
+        self._streams.add(queue)
+        return self._stream(queue)
 
     def close(self) -> None:
         """End every open stream, and any stream opened from now on."""
-        raise NotImplementedError
+        self._closed = True
+        for queue in self._streams:
+            queue.put_nowait(None)
+
+    @asynccontextmanager
+    async def _running(self, server: TaskServer) -> AsyncGenerator[None]:
+        """Hold `server`; on exit end every wait and let it finish.
+
+        A wait that already failed recorded that on its span, so it does not
+        fail the exit.
+        """
+        self._server = server
+        try:
+            yield
+        finally:
+            self._server = None
+            for scope in self._waits.values():
+                scope.cancel()
+            for wait in tuple(self._waits):
+                with suppress(Exception):
+                    await wait
+
+    async def _follow(
+        self,
+        server: TaskServer,
+        task_id: str,
+        link: SpanContext,
+        scope: anyio.CancelScope,
+    ) -> None:
+        """Poll the Task until it ends, in a trace of its own linked to `link`.
+
+        The scope sits inside the span, so ending the wait ends the span
+        without an error.
+        """
+        _ = context.attach(context.Context())
+        with (
+            logfire.span("task wait {task_id}", task_id=task_id, _links=[(link, None)]),
+            scope,
+        ):
+            snapshot, seconds = await server.poll(task_id)
+            while snapshot.status == "working":
+                await self._sleep(seconds)
+                snapshot, seconds = await server.poll(task_id)
+            self._report(snapshot)
+
+    def _report(self, snapshot: Snapshot) -> None:
+        if snapshot.status == "completed":
+            logfire.info("task result {task_id}", task_id=snapshot.task_id)
+        elif snapshot.status == "failed":
+            logfire.warning("task result failed {task_id}", task_id=snapshot.task_id)
+        else:
+            logfire.info("task cancelled {task_id}", task_id=snapshot.task_id)
+        for queue in self._streams:
+            queue.put_nowait(snapshot)
+
+    def _ended(self, wait: asyncio.Task[None]) -> None:
+        """Forget the wait and retrieve its failure, already on its span."""
+        del self._waits[wait]
+        _ = wait.cancelled() or wait.exception()
+
+    async def _stream(
+        self, queue: asyncio.Queue[Snapshot | None]
+    ) -> AsyncGenerator[Snapshot]:
+        try:
+            while (snapshot := await queue.get()) is not None:
+                yield snapshot
+        finally:
+            self._streams.discard(queue)
