@@ -11,7 +11,13 @@ from fastmcp_events import EventsClientExtension
 from pydantic_ai.exceptions import UserError
 
 from mcp_harness import telemetry
-from mcp_harness.contract import COMPLETE_TASK, FAIL_TASK, Session, UnavailableError
+from mcp_harness.contract import (
+    COMPLETE_TASK,
+    FAIL_TASK,
+    PROTOCOL_ERROR,
+    Session,
+    UnavailableError,
+)
 from mcp_harness.server_agent.events import Listener
 from mcp_harness.server_agent.settings import InvalidError, Settings
 from mcp_harness.server_agent.tasks import TASK_ERRORS, Agent
@@ -25,8 +31,12 @@ EXPECTED_OUTCOMES: Final = (
             telemetry.Outcome(
                 name=f"tools/call {tool}", message="task .+ is not waiting"
             ),
-            telemetry.Outcome(name=f"tools/call {tool}", code="-32000"),
-            telemetry.Outcome(name=f"tools/call {tool}", code="-32001"),
+            telemetry.Outcome(
+                name=f"tools/call {tool}", code="-32000", raised=(PROTOCOL_ERROR,)
+            ),
+            telemetry.Outcome(
+                name=f"tools/call {tool}", code="-32001", raised=(PROTOCOL_ERROR,)
+            ),
             telemetry.Outcome(
                 name=f"MCP send tools/call {tool}", raised=(TimeoutError,)
             ),
