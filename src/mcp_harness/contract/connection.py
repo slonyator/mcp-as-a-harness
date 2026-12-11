@@ -96,7 +96,7 @@ def is_loss(error: BaseException) -> bool:
         return _closed(error) or _timed_out(error) or _error_response(error)
     if isinstance(error, RuntimeError):
         return str(error).startswith(CONNECT_FAILURES)
-    return isinstance(error, LOST_ERRORS)
+    return isinstance(error, httpx2.TransportError | httpx2.HTTPStatusError)
 
 
 class UnavailableError(Exception):
