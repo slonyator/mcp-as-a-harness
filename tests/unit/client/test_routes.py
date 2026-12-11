@@ -30,7 +30,7 @@ from tests.spans import exception_types, server_span
 from tests.support.asgi import serving
 from tests.support.client import (
     REPLY,
-    CreateTaskModel,
+    StartTaskModel,
     assert_request_span_holds_its_subscription,
     create_and_complete,
     instrumented,
@@ -49,7 +49,7 @@ class TestCreate:
     @pytest.mark.asyncio
     async def test_post_tasks_creates_a_pending_task_and_returns_its_id(self) -> None:
         server = create_server()
-        scripted = CreateTaskModel()
+        scripted = StartTaskModel()
         app = App(lambda: connect(server), server, scripted.model, attempts=1).build()
         async with serving(app) as served, connect(server) as observer:
             response = await served.post_task({"text": "Summarize this text."})
@@ -68,7 +68,7 @@ class TestCreate:
         self, payload: dict[str, str]
     ) -> None:
         server = create_server()
-        scripted = CreateTaskModel()
+        scripted = StartTaskModel()
         app = App(lambda: connect(server), server, scripted.model, attempts=1).build()
         async with serving(app) as served:
             rejected = await served.post_task(payload)
@@ -206,7 +206,7 @@ class TestStream:
             task = await create_and_complete(worker, "Elsewhere.")
             delivered.append((task.task_id, (await stream.next_event())["id"]))
 
-        scripted = CreateTaskModel(before_tool_call=complete_elsewhere)
+        scripted = StartTaskModel(before_tool_call=complete_elsewhere)
         app = App(lambda: connect(server), server, scripted.model, attempts=1).build()
         with tolerate_unclosed_push_stream():
             async with (

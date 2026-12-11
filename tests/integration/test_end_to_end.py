@@ -19,7 +19,7 @@ from mcp_harness.server_agent.events import Listener
 from tests.conftest import connect, tolerate_unclosed_push_stream
 from tests.spans import logs
 from tests.support.asgi import serving
-from tests.support.client import REPLY, CreateTaskModel, wait_for_logs
+from tests.support.client import REPLY, StartTaskModel, wait_for_logs
 from tests.support.server_agent import RESULT, RecordingModel, connect_agent
 
 pytestmark = pytest.mark.asyncio
@@ -86,7 +86,7 @@ async def event_agent(
             await running
 
 
-def client_app(server: FastMCP[None], scripted: CreateTaskModel) -> FastAPI:
+def client_app(server: FastMCP[None], scripted: StartTaskModel) -> FastAPI:
     return App(lambda: connect(server), server, scripted.model, attempts=1).build()
 
 
@@ -98,7 +98,7 @@ def completed(task_id: str, description: str) -> Task:
 
 async def test_posted_text_is_processed_and_streamed(capfire: CaptureLogfire) -> None:
     model = RecordingModel()
-    scripted = CreateTaskModel()
+    scripted = StartTaskModel()
     server = create_server()
     app = client_app(server, scripted)
     with tolerate_unclosed_push_stream():

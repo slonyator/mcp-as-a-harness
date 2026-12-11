@@ -183,7 +183,7 @@ def user_prompt(request: ModelRequest) -> str | None:
 
 
 @final
-class CreateTaskModel:
+class StartTaskModel:
     """Scripted model: `calls` create_task calls per prompt, then a text reply."""
 
     def __init__(

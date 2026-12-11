@@ -18,7 +18,7 @@ from mcp_harness.contract import (
 from mcp_harness.mcp_server import create_server
 from tests.conftest import EVENT_TIMEOUT, connect
 from tests.e2e.stack import free_port
-from tests.support.client import REPLY, CreateTaskModel
+from tests.support.client import REPLY, StartTaskModel
 from tests.support.http_server import RestartableMcpServer
 
 
@@ -41,7 +41,7 @@ class TestCreate:
     @pytest.mark.asyncio
     async def test_returns_the_created_task_and_the_models_reply(self) -> None:
         server = create_server()
-        agent = Agent(server, CreateTaskModel().model)
+        agent = Agent(server, StartTaskModel().model)
         async with agent, connect(server) as observer:
             submission = await agent.create("Some text.")
             task = task_from_result(
@@ -71,7 +71,7 @@ class TestCreate:
             async with asyncio.timeout(EVENT_TIMEOUT):
                 _ = await both_prompted.wait()
 
-        scripted = CreateTaskModel(rendezvous)
+        scripted = StartTaskModel(rendezvous)
         agent = Agent(server, scripted.model)
         async with agent, connect(server) as observer:
             first, second = await asyncio.gather(
@@ -91,7 +91,7 @@ class TestCreate:
         self,
     ) -> None:
         server = create_server()
-        agent = Agent(server, CreateTaskModel(calls=2).model)
+        agent = Agent(server, StartTaskModel(calls=2).model)
         async with agent, connect(server) as observer:
             submission = await agent.create("Some text.")
             task = task_from_result(
@@ -105,7 +105,7 @@ class TestCreate:
     async def test_raises_unavailable_with_the_connect_error_as_cause(
         self,
     ) -> None:
-        agent = Agent(unreachable_url(), CreateTaskModel().model)
+        agent = Agent(unreachable_url(), StartTaskModel().model)
         with pytest.raises(UnavailableError) as raised:
             _ = await agent.create("Some text.")
         assert raised.value.__cause__ is not None
@@ -153,7 +153,7 @@ class TestCreate:
         self,
     ) -> None:
         server = create_server()
-        scripted = CreateTaskModel()
+        scripted = StartTaskModel()
         agent = Agent(server, scripted.model)
 
         async with agent:
@@ -164,7 +164,7 @@ class TestCreate:
     @pytest.mark.asyncio
     async def test_an_agent_built_from_a_url_sees_only_create_task(self) -> None:
         """Both ends share this process, so Logfire warns about its own context."""
-        scripted = CreateTaskModel()
+        scripted = StartTaskModel()
         async with RestartableMcpServer() as mcp:
             agent = Agent(mcp.url, scripted.model)
             async with agent, Session.http(mcp.url) as observer:

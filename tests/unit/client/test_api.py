@@ -27,7 +27,7 @@ from tests.spans import logs
 from tests.support.asgi import serving
 from tests.support.client import (
     ERROR,
-    CreateTaskModel,
+    StartTaskModel,
     instrumentation_undone,
     wait_for_logs,
 )
@@ -144,7 +144,7 @@ class TestBuild:
     @pytest.mark.asyncio
     async def test_post_tasks_is_503_when_the_agent_cannot_connect(self) -> None:
         server = create_server()
-        scripted = CreateTaskModel()
+        scripted = StartTaskModel()
         unreachable = f"http://127.0.0.1:{free_port()}/mcp"
         app = App(
             lambda: connect(server), unreachable, scripted.model, attempts=1
@@ -173,7 +173,7 @@ class TestBuild:
     @pytest.mark.asyncio
     async def test_openapi_lists_the_task_and_event_operations(self) -> None:
         server = create_server()
-        scripted = CreateTaskModel()
+        scripted = StartTaskModel()
         app = App(lambda: connect(server), server, scripted.model, attempts=1).build()
         async with serving(app) as served:
             response = await served.http.get("/openapi.json")
