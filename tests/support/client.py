@@ -1,7 +1,7 @@
 """Client-agent test support: a scripted model, a worker and telemetry checks."""
 
 import asyncio
-from collections.abc import Awaitable, Callable, Generator, Mapping
+from collections.abc import Awaitable, Callable, Generator, Mapping, Sequence
 from contextlib import AbstractContextManager, ExitStack, contextmanager
 from typing import Final, final
 
@@ -15,16 +15,24 @@ from logfire.testing import CaptureLogfire
 from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.util.types import AttributeValue
 from pydantic import JsonValue, TypeAdapter
-from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, TextPart
+from pydantic_ai.messages import (
+    ModelMessage,
+    ModelRequest,
+    ModelResponse,
+    TextPart,
+    ToolReturnPart,
+)
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from mcp_harness.contract import (
     COMPLETE_TASK,
     CREATE_TASK,
+    PROCESS_TASK,
     Task,
     TaskResult,
     complete_task_arguments,
     create_task_arguments,
+    process_task_arguments,
     task_from_result,
 )
 from tests.conftest import EVENT_TIMEOUT
@@ -175,6 +183,27 @@ def tool_call(tool_name: str, arguments: Mapping[str, JsonValue]) -> ModelRespon
     return RESPONSE.validate_python(response)
 
 
+def tool_calls(
+    tool_name: str, arguments: Sequence[Mapping[str, JsonValue]]
+) -> ModelResponse:
+    """One response with a call of `tool_name` for each of `arguments`."""
+    parts: list[JsonValue] = [
+        {"part_kind": "tool-call", "tool_name": tool_name, "args": dict(each)}
+        for each in arguments
+    ]
+    response: dict[str, JsonValue] = {"parts": parts}
+    return RESPONSE.validate_python(response)
+
+
+def tool_returns(message: ModelMessage) -> list[str]:
+    """The text of every tool return a request carries, in order."""
+    return [
+        part.model_response_str()
+        for part in message.parts
+        if isinstance(part, ToolReturnPart)
+    ]
+
+
 def user_prompt(request: ModelRequest) -> str | None:
     for part in request.parts:
         if part.part_kind == "user-prompt" and isinstance(part.content, str):
@@ -184,14 +213,22 @@ def user_prompt(request: ModelRequest) -> str | None:
 
 @final
 class StartTaskModel:
-    """Scripted model: `calls` create_task calls per prompt, then a text reply."""
+    """Scripted model: each response makes that many process_task calls, then a reply.
+
+    `calls_per_response` lists, response by response, how many parallel calls
+    the model makes before it answers with text. `returns` records, for each
+    request after the first, the tool returns it carried.
+    """
 
     def __init__(
-        self, before_tool_call: BeforeToolCall | None = None, calls: int = 1
+        self,
+        before_tool_call: BeforeToolCall | None = None,
+        calls_per_response: Sequence[int] = (1,),
     ) -> None:
-        self._calls = calls
+        self._calls_per_response = calls_per_response
         self.prompts: list[str] = []
         self.tool_names: list[list[str]] = []
+        self.returns: list[list[str]] = []
         self._before_tool_call = before_tool_call
         self.model = FunctionModel(self._respond)
 
@@ -199,28 +236,21 @@ class StartTaskModel:
         self, messages: list[ModelMessage], info: AgentInfo
     ) -> ModelResponse:
         self.tool_names.append([tool.name for tool in info.function_tools])
-        last = messages[-1]
-        assert last.kind == "request"
-        returned = sum(
-            part.part_kind == "tool-return"
-            for message in messages
-            for part in message.parts
-        )
-        if returned >= self._calls:
-            return ModelResponse(parts=[TextPart(REPLY)])
-        if returned:
-            opening = messages[0]
-            assert opening.kind == "request"
-            first = user_prompt(opening)
-            return tool_call(
-                CREATE_TASK, create_task_arguments(f"{first} (call {returned + 1})")
-            )
-        prompt = user_prompt(last)
+        opening = messages[0]
+        assert opening.kind == "request"
+        prompt = user_prompt(opening)
         assert prompt is not None
-        self.prompts.append(prompt)
-        if self._before_tool_call is not None:
-            await self._before_tool_call(prompt)
-        return tool_call(CREATE_TASK, create_task_arguments(prompt))
+        made = sum(message.kind == "response" for message in messages)
+        if made:
+            self.returns.append(tool_returns(messages[-1]))
+        else:
+            self.prompts.append(prompt)
+            if self._before_tool_call is not None:
+                await self._before_tool_call(prompt)
+        if made >= len(self._calls_per_response):
+            return ModelResponse(parts=[TextPart(REPLY)])
+        arguments = process_task_arguments(prompt)
+        return tool_calls(PROCESS_TASK, [arguments] * self._calls_per_response[made])
 
 
 @final
