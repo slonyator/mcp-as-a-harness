@@ -5,7 +5,7 @@ from logfire.testing import CaptureLogfire
 from mcp import MCPError
 from opentelemetry import trace
 from opentelemetry.sdk.trace import ReadableSpan
-from opentelemetry.trace import StatusCode
+from opentelemetry.trace import Status, StatusCode
 
 from mcp_harness import telemetry
 from mcp_harness.telemetry import ExpectedOutcomes, Outcome
@@ -208,3 +208,121 @@ class TestOnStart:
             pass
         raise_in_span(STREAM, CLOSED, MCPError(-32000, "closed"))
         assert_error(finished(capfire), "mcp.shared.exceptions.MCPError")
+
+    def test_a_named_outcome_matches_only_that_span_name(
+        self, capfire: CaptureLogfire
+    ) -> None:
+        outcomes = (Outcome(name="tools/call complete_task", code=CLOSED),)
+        with ExpectedOutcomes(outcomes):
+            end_named("tools/call complete_task", code=CLOSED)
+            end_named("tools/call fail_task", code=CLOSED)
+        assert_warning(finished(capfire, "tools/call complete_task"))
+        assert_error(
+            finished(capfire, "tools/call fail_task"),
+            "mcp.shared.exceptions.MCPError",
+        )
+
+    @pytest.mark.parametrize(
+        ("description", "matched"),
+        [
+            ("task a is not waiting", True),
+            ("task a is not waiting yet", False),
+            (None, False),
+        ],
+        ids=["full", "partial", "none"],
+    )
+    def test_a_message_must_match_the_whole_status_description(
+        self, capfire: CaptureLogfire, description: str | None, *, matched: bool
+    ) -> None:
+        outcomes = (Outcome(name="call", message=r"task .+ is not waiting"),)
+        with (
+            ExpectedOutcomes(outcomes),
+            trace.get_tracer("test").start_as_current_span("call") as span,
+        ):
+            span.set_status(Status(StatusCode.ERROR, description))
+        span = finished(capfire, "call")
+        assert span.status.status_code is (
+            StatusCode.UNSET if matched else StatusCode.ERROR
+        )
+        assert level(span) == (WARNING_LEVEL if matched else None)
+
+    def test_a_raised_outcome_covers_subclasses(self, capfire: CaptureLogfire) -> None:
+        with ExpectedOutcomes((Outcome(name="call", raised=(RuntimeError,)),)):
+            raise_named("call", NotImplementedError("later"))
+        assert_warning(finished(capfire, "call"))
+
+    def test_a_raised_outcome_needs_every_exception_covered(
+        self, capfire: CaptureLogfire
+    ) -> None:
+        with (
+            ExpectedOutcomes((Outcome(name="call", raised=(RuntimeError,)),)),
+            trace.get_tracer("test").start_as_current_span("call") as span,
+        ):
+            span.record_exception(RuntimeError("first"))
+            span.record_exception(LookupError("second"))
+            span.set_status(StatusCode.ERROR, "failed")
+        span = finished(capfire, "call")
+        assert span.status.status_code is StatusCode.ERROR
+        assert exception_types(span) == ["RuntimeError", "LookupError"]
+
+    def test_a_raised_outcome_needs_an_exception(self, capfire: CaptureLogfire) -> None:
+        with (
+            ExpectedOutcomes((Outcome(name="call", raised=(RuntimeError,)),)),
+            trace.get_tracer("test").start_as_current_span("call") as span,
+        ):
+            span.set_status(StatusCode.ERROR, "failed")
+        assert finished(capfire, "call").status.status_code is StatusCode.ERROR
+
+    def test_within_matches_the_span_and_every_descendant(
+        self, capfire: CaptureLogfire
+    ) -> None:
+        tracer = trace.get_tracer("test")
+        with ExpectedOutcomes((Outcome(within="run", raised=(RuntimeError,)),)):
+            with (
+                pytest.raises(RuntimeError),
+                tracer.start_as_current_span("run"),
+                tracer.start_as_current_span("child"),
+            ):
+                raise_named("grandchild", RuntimeError("deep"))
+            raise_named("sibling", RuntimeError("after"))
+        for name in ("run", "child", "grandchild"):
+            assert_warning(finished(capfire, name))
+        assert_error(finished(capfire, "sibling"), "RuntimeError")
+
+    def test_within_ignores_a_span_started_before_the_scope(
+        self, capfire: CaptureLogfire
+    ) -> None:
+        tracer = trace.get_tracer("test")
+        with (
+            pytest.raises(RuntimeError),
+            tracer.start_as_current_span("run"),
+            ExpectedOutcomes((Outcome(within="run", raised=(RuntimeError,)),)),
+        ):
+            raise_named("child", RuntimeError("under an older run"))
+        assert_error(finished(capfire, "child"), "RuntimeError")
+
+    def test_every_given_field_must_hold(self, capfire: CaptureLogfire) -> None:
+        outcomes = (Outcome(name="tools/call complete_task", code=CLOSED),)
+        with ExpectedOutcomes(outcomes):
+            end_named("tools/call complete_task", code=INVALID)
+        assert_error(
+            finished(capfire, "tools/call complete_task"),
+            "mcp.shared.exceptions.MCPError",
+        )
+
+
+def end_named(name: str, *, code: str) -> None:
+    with pytest.raises(MCPError):
+        fail_named(name, code, MCPError(int(code), "failed"))
+
+
+def fail_named(name: str, code: str | None, error: Exception) -> None:
+    with trace.get_tracer("test").start_as_current_span(name) as span:
+        if code is not None:
+            span.set_attribute("rpc.response.status_code", code)
+        raise error
+
+
+def raise_named(name: str, error: Exception) -> None:
+    with pytest.raises(type(error)):
+        fail_named(name, None, error)
