@@ -69,17 +69,19 @@ def finished(capfire: CaptureLogfire, name: str = "request") -> ReadableSpan:
     return span
 
 
-def raise_in_span(method: str, code: str | None, error: Exception) -> None:
-    """End a span the way the mcp SDK does: the exception lands before the status."""
-    with (
-        pytest.raises(type(error)),
-        trace.get_tracer("test").start_as_current_span(
-            "request", attributes={"mcp.method.name": method}
-        ) as span,
-    ):
+def fail_in_span(method: str, code: str | None, error: Exception) -> None:
+    with trace.get_tracer("test").start_as_current_span(
+        "request", attributes={"mcp.method.name": method}
+    ) as span:
         if code is not None:
             span.set_attribute("rpc.response.status_code", code)
         raise error
+
+
+def raise_in_span(method: str, code: str | None, error: Exception) -> None:
+    """End a span the way the mcp SDK does: the exception lands before the status."""
+    with pytest.raises(type(error)):
+        fail_in_span(method, code, error)
 
 
 def status_then_exception(method: str, code: str) -> None:
