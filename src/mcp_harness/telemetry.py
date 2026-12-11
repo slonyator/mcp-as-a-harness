@@ -14,11 +14,13 @@ both replayed. The decision runs inside the span's own `end`, because a span's
 attributes are frozen before any processor hears that it ended.
 """
 
+import re
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
+from functools import partial
 from time import time_ns
 from types import TracebackType
-from typing import Final, Self, cast, final, override
+from typing import Final, Protocol, Self, cast, final, override
 
 import logfire
 from opentelemetry.context import Context
@@ -37,6 +39,20 @@ type _AddEvent = Callable[[str, Attributes, int | None], None]
 type _End = Callable[[int | None], None]
 
 
+class _RecordException(Protocol):
+    def __call__(
+        self,
+        exception: BaseException,
+        attributes: Attributes = None,
+        timestamp: int | None = None,
+        *,
+        escaped: bool = False,
+    ) -> None: ...
+
+
+type _Patch = _SetStatus | _AddEvent | _End | _RecordException
+
+
 def configure(service_name: str, *, distributed_tracing: bool | None = None) -> None:
     """Configure Logfire for a service, sending only when a token is present."""
     _ = logfire.configure(
@@ -48,15 +64,53 @@ def configure(service_name: str, *, distributed_tracing: bool | None = None) -> 
 
 @dataclass(frozen=True, slots=True)
 class Outcome:
-    """One expected outcome: the request method and the response code it ends with.
+    """One expected outcome; every field given must hold.
 
-    `method` is the `mcp.method.name` attribute the mcp SDK sets when it starts
-    the span; `code` is the `rpc.response.status_code` attribute, such as
-    `"-32000"`.
+    Known when the span starts: `method`, the `mcp.method.name` attribute the
+    mcp SDK sets; `name`, the exact span name; `within`, the name of this span
+    or of an ancestor started in scope. Decided when it ends: `code`, the
+    `rpc.response.status_code` attribute, such as `"-32000"`; `message`, a
+    regular expression the status description must match in full; `raised`,
+    the types that cover every recorded exception, subclasses included, of
+    which at least one was recorded.
     """
 
-    method: str
-    code: str
+    method: str | None = None
+    code: str | None = None
+    name: str | None = None
+    within: str | None = None
+    message: str | None = None
+    raised: tuple[type[BaseException], ...] = ()
+
+    def starts(self, span: Span, inside: frozenset[str]) -> bool:
+        """Whether the fields known at start hold for `span`."""
+        method = (span.attributes or {}).get(_METHOD)
+        return all(
+            (
+                self.method is None or method == self.method,
+                self.name is None or span.name == self.name,
+                self.within is None or self.within in inside,
+            )
+        )
+
+    def ends(self, held: _Held) -> bool:
+        """Whether the fields decided at end hold for what the span recorded."""
+        code = (held.span.attributes or {}).get(_RESPONSE_CODE)
+        return all(
+            (
+                self.code is None or code == self.code,
+                self.message is None
+                or (
+                    held.description is not None
+                    and re.fullmatch(self.message, held.description) is not None
+                ),
+                not self.raised
+                or (
+                    bool(held.raised)
+                    and all(isinstance(error, self.raised) for error in held.raised)
+                ),
+            )
+        )
 
 
 @dataclass(slots=True)
@@ -72,16 +126,30 @@ class _Held:
 
     span: Span
     outcomes: tuple[Outcome, ...]
+    forget: Callable[[], None]
     set_status: _SetStatus
     add_event: _AddEvent
+    record_exception: _RecordException
     end: _End
     status: tuple[Status | StatusCode, str | None] | None = None
+    description: str | None = None
     events: list[_Event] = field(default_factory=list[_Event])
+    raised: list[BaseException] = field(default_factory=list[BaseException])
+
+    def install(self) -> None:
+        methods = cast("dict[str, _Patch]", vars(self.span))
+        methods["set_status"] = self.hold_status
+        methods["add_event"] = self.hold_event
+        methods["record_exception"] = self.note_exception
+        methods["end"] = self.decide
 
     def hold_status(
         self, status: Status | StatusCode, description: str | None = None
     ) -> None:
         self.status = (status, description)
+        self.description = (
+            status.description if isinstance(status, Status) else description
+        )
 
     def hold_event(
         self, name: str, attributes: Attributes = None, timestamp: int | None = None
@@ -91,15 +159,27 @@ class _Held:
         else:
             self.add_event(name, attributes, timestamp)
 
+    def note_exception(
+        self,
+        exception: BaseException,
+        attributes: Attributes = None,
+        timestamp: int | None = None,
+        *,
+        escaped: bool = False,
+    ) -> None:
+        self.raised.append(exception)
+        self.record_exception(exception, attributes, timestamp, escaped=escaped)
+
     def decide(self, end_time: int | None = None) -> None:
-        code = (self.span.attributes or {}).get(_RESPONSE_CODE)
-        if any(outcome.code == code for outcome in self.outcomes):
-            self.span.set_attribute(_LEVEL_NUM, _WARNING)
-        else:
-            for event in self.events:
-                self.add_event(event.name, event.attributes, event.timestamp)
-            if self.status is not None:
-                self.set_status(*self.status)
+        self.forget()
+        if self.status is not None or self.events:
+            if any(outcome.ends(self) for outcome in self.outcomes):
+                self.span.set_attribute(_LEVEL_NUM, _WARNING)
+            else:
+                for event in self.events:
+                    self.add_event(event.name, event.attributes, event.timestamp)
+                if self.status is not None:
+                    self.set_status(*self.status)
         self.end(end_time)
 
 
@@ -114,6 +194,7 @@ class ExpectedOutcomes(SpanProcessor):
     def __init__(self, outcomes: Iterable[Outcome]) -> None:
         """Match `outcomes`, starting enabled, outside any scope."""
         self._outcomes = tuple(outcomes)
+        self._inside: dict[int, frozenset[str]] = {}
         self.enabled = True
 
     def __enter__(self) -> Self:
@@ -140,18 +221,28 @@ class ExpectedOutcomes(SpanProcessor):
         """
         if not self.enabled:
             return
-        method = (span.attributes or {}).get(_METHOD)
-        outcomes = tuple(o for o in self._outcomes if o.method == method)
+        parent = span.parent
+        inside = frozenset[str]() if parent is None else self._ancestry(parent.span_id)
+        if any(o.within == span.name for o in self._outcomes):
+            inside |= {span.name}
+        outcomes = tuple(o for o in self._outcomes if o.starts(span, inside))
         if not outcomes:
             return
-        held = _Held(
+        span_id = span.get_span_context().span_id
+        if inside:
+            self._inside[span_id] = inside
+        _Held(
             span,
             outcomes,
+            partial(self._forget, span_id),
             cast("_SetStatus", span.set_status),
             cast("_AddEvent", span.add_event),
+            cast("_RecordException", span.record_exception),
             cast("_End", span.end),
-        )
-        methods = cast("dict[str, _SetStatus | _AddEvent | _End]", vars(span))
-        methods["set_status"] = held.hold_status
-        methods["add_event"] = held.hold_event
-        methods["end"] = held.decide
+        ).install()
+
+    def _ancestry(self, parent_id: int) -> frozenset[str]:
+        return self._inside.get(parent_id, frozenset[str]())
+
+    def _forget(self, span_id: int) -> None:
+        _ = self._inside.pop(span_id, frozenset[str]())

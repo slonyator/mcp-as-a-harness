@@ -240,11 +240,11 @@ class TestOnStart:
             trace.get_tracer("test").start_as_current_span("call") as span,
         ):
             span.set_status(Status(StatusCode.ERROR, description))
-        span = finished(capfire, "call")
-        assert span.status.status_code is (
+        exported = finished(capfire, "call")
+        assert exported.status.status_code is (
             StatusCode.UNSET if matched else StatusCode.ERROR
         )
-        assert level(span) == (WARNING_LEVEL if matched else None)
+        assert level(exported) == (WARNING_LEVEL if matched else ERROR_LEVEL)
 
     def test_a_raised_outcome_covers_subclasses(self, capfire: CaptureLogfire) -> None:
         with ExpectedOutcomes((Outcome(name="call", raised=(RuntimeError,)),)):
@@ -261,9 +261,21 @@ class TestOnStart:
             span.record_exception(RuntimeError("first"))
             span.record_exception(LookupError("second"))
             span.set_status(StatusCode.ERROR, "failed")
-        span = finished(capfire, "call")
-        assert span.status.status_code is StatusCode.ERROR
-        assert exception_types(span) == ["RuntimeError", "LookupError"]
+        exported = finished(capfire, "call")
+        assert exported.status.status_code is StatusCode.ERROR
+        assert exception_types(exported) == ["RuntimeError", "LookupError"]
+
+    def test_an_unmatched_exception_without_a_status_keeps_its_event(
+        self, capfire: CaptureLogfire
+    ) -> None:
+        with (
+            ExpectedOutcomes((Outcome(name="call", raised=(RuntimeError,)),)),
+            trace.get_tracer("test").start_as_current_span("call") as span,
+        ):
+            span.record_exception(LookupError("noted only"))
+        exported = finished(capfire, "call")
+        assert exported.status.status_code is StatusCode.UNSET
+        assert exception_types(exported) == ["LookupError"]
 
     def test_a_raised_outcome_needs_an_exception(self, capfire: CaptureLogfire) -> None:
         with (
@@ -283,7 +295,7 @@ class TestOnStart:
                 tracer.start_as_current_span("run"),
                 tracer.start_as_current_span("child"),
             ):
-                raise_named("grandchild", RuntimeError("deep"))
+                fail_named("grandchild", None, RuntimeError("deep"))
             raise_named("sibling", RuntimeError("after"))
         for name in ("run", "child", "grandchild"):
             assert_warning(finished(capfire, name))
@@ -298,7 +310,7 @@ class TestOnStart:
             tracer.start_as_current_span("run"),
             ExpectedOutcomes((Outcome(within="run", raised=(RuntimeError,)),)),
         ):
-            raise_named("child", RuntimeError("under an older run"))
+            fail_named("child", None, RuntimeError("under an older run"))
         assert_error(finished(capfire, "child"), "RuntimeError")
 
     def test_every_given_field_must_hold(self, capfire: CaptureLogfire) -> None:
@@ -312,8 +324,9 @@ class TestOnStart:
 
 
 def end_named(name: str, *, code: str) -> None:
-    with pytest.raises(MCPError):
-        fail_named(name, code, MCPError(int(code), "failed"))
+    error = MCPError(int(code), "failed")
+    with pytest.raises(type(error)):
+        fail_named(name, code, error)
 
 
 def fail_named(name: str, code: str | None, error: Exception) -> None:
