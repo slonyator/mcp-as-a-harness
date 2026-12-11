@@ -3,6 +3,7 @@
 import asyncio
 import os
 from functools import partial
+from typing import Final
 
 import logfire
 from fastmcp.skills import SkillsClientExtension
@@ -14,6 +15,9 @@ from mcp_harness.contract import Session, UnavailableError
 from mcp_harness.server_agent.events import Listener
 from mcp_harness.server_agent.settings import InvalidError, Settings
 from mcp_harness.server_agent.tasks import Agent
+
+EXPECTED_OUTCOMES: Final = (telemetry.Outcome("events/stream", "-32000"),)
+"""A server restart closes the task.created stream; the listener resumes."""
 
 
 def main() -> None:
@@ -37,7 +41,8 @@ def main() -> None:
             await Listener(session, agent).run()
 
     try:
-        asyncio.run(listen())
+        with telemetry.ExpectedOutcomes(EXPECTED_OUTCOMES):
+            asyncio.run(listen())
     except UnavailableError as error:
         raise SystemExit(str(error)) from error
 

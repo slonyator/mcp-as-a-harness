@@ -4,8 +4,8 @@ import asyncio
 import importlib.util
 from collections.abc import AsyncGenerator, Iterable
 from contextlib import asynccontextmanager
-from types import TracebackType
 from functools import partial
+from types import TracebackType
 from typing import Self, final
 
 import pytest
@@ -54,7 +54,7 @@ class Entry:
     def instrument_pydantic_ai(self) -> None:
         self.steps.append(("instrument",))
 
-    def expected_outcomes(self, outcomes: Iterable[Outcome]) -> "Expect":
+    def expected_outcomes(self, outcomes: Iterable[Outcome]) -> Expect:
         return Expect(self.steps, tuple(outcomes))
 
     @asynccontextmanager
@@ -118,11 +118,10 @@ def test_main_configures_before_instrumenting_and_serving(
     assert steps == [
         ("configure", "server-agent"),
         ("instrument",),
-        ("expect", entry.EXPECTED_OUTCOMES),
+        ("expect", (Outcome("events/stream", "-32000"),)),
         ("connect", "http://127.0.0.1:8000/mcp"),
         ("listen",),
     ]
-    assert entry.EXPECTED_OUTCOMES == (Outcome("events/stream", "-32000"),)
 
 
 def test_main_passes_environment(monkeypatch: pytest.MonkeyPatch) -> None:
