@@ -12,17 +12,23 @@ import httpx2
 import pytest
 from fastapi import FastAPI
 from logfire.testing import CaptureLogfire
+from opentelemetry.sdk.trace import ReadableSpan
+from opentelemetry.trace import SpanKind
+from opentelemetry.util.types import AttributeValue
 from pydantic import TypeAdapter
 
+from mcp_harness import telemetry
 from mcp_harness.client.api import App
 from mcp_harness.client.gateway import Snapshot
 from mcp_harness.client.tasks import Receipt
-from mcp_harness.contract import Session
+from mcp_harness.contract import PROTOCOL_ERROR, Session
+from mcp_harness.mcp_server import __main__ as server_entry
 from mcp_harness.mcp_server import create_server
 from tests.conftest import EVENT_TIMEOUT
-from tests.spans import logs
+from tests.spans import error_records, is_error, logs
 from tests.support.asgi import Served, serving
 from tests.support.client import (
+    WARN,
     FastPolls,
     StartTaskModel,
     connection_logs,
@@ -30,7 +36,7 @@ from tests.support.client import (
     wait_for_logs,
 )
 from tests.support.http_server import RestartableMcpServer
-from tests.support.tasks import hand_back
+from tests.support.tasks import RejectTaskReads, hand_back
 from tests.support.unreachable import error_responses
 
 pytestmark = pytest.mark.asyncio
@@ -76,6 +82,10 @@ def assert_unavailable(response: httpx2.Response) -> None:
     assert response.status_code == 503
     assert response.headers["content-type"] == "application/json"
     assert response.content == b'{"detail":"MCP server unavailable"}'
+
+
+def level_of(span: ReadableSpan) -> AttributeValue | None:
+    return (span.attributes or {}).get("logfire.level_num")
 
 
 def status_reads(capfire: CaptureLogfire) -> list[str]:
@@ -177,3 +187,48 @@ async def test_a_server_that_answers_with_an_http_error_gets_503_then_recovers(
         recovered = await get(served, f"/tasks/{task_id}")
     assert_unavailable(refused)
     assert recovered.status_code == 404
+
+
+def not_found_spans(capfire: CaptureLogfire) -> list[ReadableSpan]:
+    """The finished spans of a status read that answered -32602."""
+    return [
+        span
+        for span in capfire.exporter.exported_spans
+        if (span.attributes or {}).get("mcp.method.name") == "tasks/get"
+        and (span.attributes or {}).get("rpc.response.status_code") == "-32602"
+        and (span.attributes or {}).get("logfire.span_type") != "pending_span"
+    ]
+
+
+async def test_a_task_the_restarted_server_forgot_is_not_found_without_error(
+    capfire: CaptureLogfire,
+) -> None:
+    with telemetry.ExpectedOutcomes(server_entry.EXPECTED_OUTCOMES):
+        async with RestartableMcpServer() as mcp, serving(app_for(mcp)) as served:
+            task_id = await completed_and_followed(mcp, served, capfire, "Forgotten.")
+            await mcp.stop()
+            await mcp.start()
+            response = await get(served, f"/tasks/{task_id}")
+    spans = not_found_spans(capfire)
+    assert response.status_code == 404
+    assert error_records(capfire) == []
+    assert {span.kind for span in spans} == {SpanKind.SERVER, SpanKind.CLIENT}
+    assert len(spans) == 3
+    assert [(level_of(span), is_error(span)) for span in spans] == [(WARN, False)] * 3
+
+
+async def test_another_invalid_params_error_on_a_status_read_stays_an_error(
+    capfire: CaptureLogfire,
+) -> None:
+    server = create_server(result_timeout_seconds=EVENT_TIMEOUT)
+    server.add_middleware(RejectTaskReads())
+    with telemetry.ExpectedOutcomes(server_entry.EXPECTED_OUTCOMES):
+        async with RestartableMcpServer() as mcp, serving(app_for(mcp)) as served:
+            task_id = await post(served, "Rejected.")
+            await mcp.stop()
+            await mcp.start(server.http_app(path="/mcp"))
+            with pytest.raises(PROTOCOL_ERROR, match="bad params for test"):
+                _ = await get(served, f"/tasks/{task_id}")
+    spans = not_found_spans(capfire)
+    assert len(spans) == 3
+    assert all(is_error(span) for span in spans)

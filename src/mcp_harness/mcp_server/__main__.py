@@ -15,6 +15,10 @@ PORT = 8000
 PATH = "/mcp"
 DEFAULT_HOST = "127.0.0.1"
 RESULT_TIMEOUT_ENV: Final = "MCP_HARNESS_RESULT_TIMEOUT_SECONDS"
+EXPECTED_OUTCOMES: Final = (
+    telemetry.Outcome(method="tasks/get", code="-32602", message=r"Task .+ not found"),
+)
+"""A status read of a Task this server does not know is the client's miss."""
 
 
 def read_result_timeout(environ: Mapping[str, str]) -> float:
@@ -41,7 +45,8 @@ def main() -> None:
     telemetry.configure("mcp-server", distributed_tracing=True)
     host = os.environ.get("MCP_HARNESS_HOST", DEFAULT_HOST)
     server = create_server(result_timeout_seconds=read_result_timeout(os.environ))
-    server.run(transport="http", host=host, port=PORT, path=PATH)
+    with telemetry.ExpectedOutcomes(EXPECTED_OUTCOMES):
+        server.run(transport="http", host=host, port=PORT, path=PATH)
 
 
 if __name__ == "__main__":

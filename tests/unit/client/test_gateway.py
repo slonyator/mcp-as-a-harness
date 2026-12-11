@@ -1,15 +1,14 @@
 import asyncio
 import secrets
-from typing import Final, final, override
+from typing import Final
 
 import pytest
 from fastmcp import FastMCP
-from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
 from fastmcp.utilities.tasks import TaskConfig
 from fastmcp_tasks import TasksExtension
 from logfire.testing import CaptureLogfire
 from mcp import MCPError
-from mcp.types import INTERNAL_ERROR, INVALID_PARAMS
+from mcp.types import INTERNAL_ERROR
 
 from mcp_harness.client.gateway import (
     NotFoundError,
@@ -29,27 +28,13 @@ from tests.support.client import logged_task_ids
 from tests.support.tasks import (
     RESULT,
     TEXT,
+    RejectTaskReads,
     cancel_task,
     hand_back,
     hand_back_failure,
 )
 
 READ_PAUSE: Final = 0.01
-
-
-@final
-class RejectTaskReads(Middleware):
-    """Answer every tasks/get with an invalid-params error of its own."""
-
-    @override
-    async def on_message[MessageT, ResultT](
-        self,
-        context: MiddlewareContext[MessageT],
-        call_next: CallNext[MessageT, ResultT],
-    ) -> ResultT:
-        if context.method == "tasks/get":
-            raise MCPError(INVALID_PARAMS, "bad params for test")
-        return await call_next(context)
 
 
 def docket_failing_server() -> FastMCP[None]:

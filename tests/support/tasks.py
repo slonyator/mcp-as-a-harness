@@ -2,13 +2,16 @@
 
 import asyncio
 import json
-from typing import ClassVar, Final
+from typing import ClassVar, Final, final, override
 
 from fastmcp import Client
 from fastmcp.client.client import CallToolResult
 from fastmcp.client.transports import ClientTransport
+from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
 from fastmcp_tasks.client import ToolTask, call_tool_task
 from fastmcp_tasks.client_models import ClientCreateTaskResult, ClientGetTaskResult
+from mcp import MCPError
+from mcp.types import INVALID_PARAMS
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
 from mcp_harness.contract import (
@@ -105,10 +108,10 @@ def text_of(result: CallToolResult) -> str:
     return block.text
 
 
-async def cancel_task[TransportT: ClientTransport](
+def known_by_id[TransportT: ClientTransport](
     client: Client[TransportT], task_id: str
-) -> None:
-    """Cancel a process_task Task by its id alone, as another client would."""
+) -> ToolTask:
+    """A handle on a process_task Task by its id alone, as another client has it."""
     fields = {
         "taskId": task_id,
         "status": "working",
@@ -117,4 +120,26 @@ async def cancel_task[TransportT: ClientTransport](
         "resultType": "task",
     }
     created = ClientCreateTaskResult.model_validate_json(json.dumps(fields))
-    await ToolTask(client, PROCESS_TASK, created).cancel()
+    return ToolTask(client, PROCESS_TASK, created)
+
+
+async def cancel_task[TransportT: ClientTransport](
+    client: Client[TransportT], task_id: str
+) -> None:
+    """Cancel a process_task Task by its id alone, as another client would."""
+    await known_by_id(client, task_id).cancel()
+
+
+@final
+class RejectTaskReads(Middleware):
+    """Answer every tasks/get with an invalid-params error of its own."""
+
+    @override
+    async def on_message[MessageT, ResultT](
+        self,
+        context: MiddlewareContext[MessageT],
+        call_next: CallNext[MessageT, ResultT],
+    ) -> ResultT:
+        if context.method == "tasks/get":
+            raise MCPError(INVALID_PARAMS, "bad params for test")
+        return await call_next(context)
