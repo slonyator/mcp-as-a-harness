@@ -8,6 +8,7 @@ from mcp_harness.contract.connection import (
     Session,
     Sleep,
     UnavailableError,
+    is_loss,
 )
 from mcp_harness.contract.tasks import (
     COMPLETE_TASK,
@@ -68,6 +69,7 @@ __all__ = [
     "create_task_arguments",
     "fail_task_arguments",
     "get_task_arguments",
+    "is_loss",
     "process_task_arguments",
     "skill_instructions",
     "subscribe",
