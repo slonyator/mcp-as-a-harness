@@ -7,7 +7,8 @@ mirrors its defining module (`src/mcp_harness/pkg/mod.py` ->
 `tests/unit/pkg/test_mod.py`, `src/mcp_harness/mod.py` ->
 `tests/unit/test_mod.py`). In place of that test module, a mirror test package
 `tests/unit/pkg/test_mod/` may hold the classes in its top-level `test_*.py`
-modules, which count together. `<Name>` is the PascalCase of the last dotted
+modules, which count together; an expected class defined in more than one of
+them is a duplicate. `<Name>` is the PascalCase of the last dotted
 segment (`Listener.start` -> `TestStart`).
 
 Interface names are the exported functions, and the public methods of the
@@ -43,7 +44,8 @@ source package. A test function at module level of a unit test module is
 loose.
 
 Enforced on the real repo by `test_real_repo_has_no_gaps`,
-`test_real_repo_has_no_strays`, `test_real_repo_has_no_orphans`,
+`test_real_repo_has_no_strays`, `test_real_repo_has_no_duplicate_test_classes`,
+`test_real_repo_has_no_orphans`,
 `test_real_repo_has_a_test_module_for_every_source_module` and
 `test_real_repo_has_no_loose_tests` in `tests/lint/test_interface_scan.py`
 (`uv run pytest tests/lint --no-cov`).
@@ -155,6 +157,35 @@ class InterfaceScan:
         return gaps
 
     def strays(self) -> list[Stray]:
+        expected_by_module, source_by_module = self._expected_by_module()
+        return [
+            Stray(node.name, node.lineno, test_file, source_by_module[test_module])
+            for test_module, expected in expected_by_module.items()
+            for test_file, node in self._test_class_nodes(test_module)
+            if node.name.startswith("Test") and node.name not in expected
+        ]
+
+    def duplicates(self) -> list[Finding]:
+        expected_by_module, _ = self._expected_by_module()
+        findings: list[Finding] = []
+        for test_module, expected in expected_by_module.items():
+            first: dict[str, Path] = {}
+            for test_file, node in self._test_class_nodes(test_module):
+                if node.name not in expected:
+                    continue
+                if node.name in first:
+                    message = (
+                        f"{node.name} is also defined in {first[node.name].as_posix()}"
+                    )
+                    findings.append(Finding(test_file, node.lineno, message))
+                else:
+                    first[node.name] = test_file
+        return findings
+
+    def _expected_by_module(
+        self,
+    ) -> tuple[dict[Path, set[str]], dict[Path, Path]]:
+        """The expected test classes of each mirror, and the source it mirrors."""
         expected_by_module: dict[Path, set[str]] = {}
         source_by_module: dict[Path, Path] = {}
         for name in self.interface(self._repo_root / PACKAGE):
@@ -165,12 +196,7 @@ class InterfaceScan:
                 self.expected_class(name.qualname)
             )
             source_by_module[test_module] = name.module_path
-        return [
-            Stray(node.name, node.lineno, test_file, source_by_module[test_module])
-            for test_module, expected in expected_by_module.items()
-            for test_file, node in self._test_class_nodes(test_module)
-            if node.name.startswith("Test") and node.name not in expected
-        ]
+        return expected_by_module, source_by_module
 
     def missing_mirrors(self) -> list[Finding]:
         findings: list[Finding] = []
