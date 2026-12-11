@@ -14,7 +14,6 @@ from fastapi import FastAPI
 from logfire.testing import CaptureLogfire
 from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.trace import SpanKind
-from opentelemetry.util.types import AttributeValue
 from pydantic import TypeAdapter
 
 from mcp_harness import telemetry
@@ -82,10 +81,6 @@ def assert_unavailable(response: httpx2.Response) -> None:
     assert response.status_code == 503
     assert response.headers["content-type"] == "application/json"
     assert response.content == b'{"detail":"MCP server unavailable"}'
-
-
-def level_of(span: ReadableSpan) -> AttributeValue | None:
-    return (span.attributes or {}).get("logfire.level_num")
 
 
 def status_reads(capfire: CaptureLogfire) -> list[str]:
@@ -214,7 +209,10 @@ async def test_a_task_the_restarted_server_forgot_is_not_found_without_error(
     assert error_records(capfire) == []
     assert {span.kind for span in spans} == {SpanKind.SERVER, SpanKind.CLIENT}
     assert len(spans) == 3
-    assert [(level_of(span), is_error(span)) for span in spans] == [(WARN, False)] * 3
+    assert [
+        ((span.attributes or {}).get("logfire.level_num"), is_error(span))
+        for span in spans
+    ] == [(WARN, False)] * 3
 
 
 async def test_another_invalid_params_error_on_a_status_read_stays_an_error(
