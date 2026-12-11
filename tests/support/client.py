@@ -12,7 +12,9 @@ from fastmcp import Client
 from fastmcp.client.transports import ClientTransport
 from logfire import Logfire
 from logfire.testing import CaptureLogfire
+from opentelemetry import trace
 from opentelemetry.sdk.trace import ReadableSpan
+from opentelemetry.trace import SpanContext
 from opentelemetry.util.types import AttributeValue
 from pydantic import JsonValue, TypeAdapter
 from pydantic_ai.messages import (
@@ -20,7 +22,6 @@ from pydantic_ai.messages import (
     ModelRequest,
     ModelResponse,
     TextPart,
-    ToolReturnPart,
 )
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
@@ -200,7 +201,7 @@ def tool_returns(message: ModelMessage) -> list[str]:
     return [
         part.model_response_str()
         for part in message.parts
-        if isinstance(part, ToolReturnPart)
+        if part.part_kind == "tool-return"
     ]
 
 
@@ -251,6 +252,12 @@ class StartTaskModel:
             return ModelResponse(parts=[TextPart(REPLY)])
         arguments = process_task_arguments(prompt)
         return tool_calls(PROCESS_TASK, [arguments] * self._calls_per_response[made])
+
+
+def request_link() -> SpanContext:
+    """The span context of a request span, as a wait links to its POST."""
+    with logfire.span("request"):
+        return trace.get_current_span().get_span_context()
 
 
 @final

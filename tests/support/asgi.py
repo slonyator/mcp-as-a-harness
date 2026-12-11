@@ -23,7 +23,7 @@ from fastapi import FastAPI
 from opentelemetry.propagate import inject
 from pydantic import BaseModel, TypeAdapter
 
-from mcp_harness.client.broadcast import Listener
+from mcp_harness.client.broadcast import Waits
 from tests.conftest import EVENT_TIMEOUT, tolerate_unclosed_push_stream
 
 BASE_URL: Final = "http://client-agent"
@@ -34,7 +34,7 @@ type AsgiValue = (
     | bool
     | Sequence[AsgiValue]
     | Mapping[str, AsgiValue]
-    | Listener
+    | Waits
     | None
 )
 type Scope = MutableMapping[str, AsgiValue]
@@ -159,9 +159,9 @@ class Served:
                 start = START.validate_python(await sent.get())
             yield EventStream(start.status, dict(start.headers), sent, response)
         finally:
-            listener = self.state.get("listener")
-            if graceful and isinstance(listener, Listener):
-                listener.close()
+            waits = self.state.get("waits")
+            if graceful and isinstance(waits, Waits):
+                waits.close()
                 async with asyncio.timeout(EVENT_TIMEOUT):
                     await response
             disconnected.set()
@@ -196,10 +196,7 @@ async def propagate_context(request: httpx2.Request) -> None:
 
 @asynccontextmanager
 async def serving(app: FastAPI) -> AsyncGenerator[Served]:
-    """Run the app's lifespan and yield access to the running app.
-
-    The lifespan's completion listener holds a push stream in every app.
-    """
+    """Run the app's lifespan and yield access to the running app."""
     state: dict[str, AsgiValue] = {}
     served: ASGIApp = app
 

@@ -12,10 +12,10 @@ from mcp_harness.client.dependencies import (
     AgentDep,
     StreamDep,
     TaskServerDep,
+    WaitsDep,
 )
-from mcp_harness.client.gateway import NotFoundError
+from mcp_harness.client.gateway import NotFoundError, Snapshot
 from mcp_harness.client.tasks import NoTaskCreatedError, Receipt
-from mcp_harness.contract import TASK_COMPLETED, Task
 
 
 class NewTask(BaseModel):
@@ -26,28 +26,28 @@ class NewTask(BaseModel):
 
 @final
 class Tasks:
-    """The task routes: create a task from text and read a stored one."""
+    """The task routes: start a task from text and read one the service started."""
 
     router: ClassVar[APIRouter] = APIRouter(prefix="/tasks", tags=["tasks"])
 
     @staticmethod
     @router.post("", status_code=status.HTTP_201_CREATED)
-    async def create(new_task: NewTask, agent: AgentDep) -> Receipt:
-        """Run the agent once on the text and report the task it created."""
+    async def create(new_task: NewTask, agent: AgentDep, waits: WaitsDep) -> Receipt:
+        """Run the agent once on the text and report the task it started."""
         try:
-            return await agent.create(new_task.text)
+            return await agent.create(new_task.text, waits.start)
         except NoTaskCreatedError as error:
             raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(error)) from error
 
     @staticmethod
-    @router.get("/{task_id}", response_model=Task)
-    async def read(task_id: str, server: TaskServerDep) -> Task | JSONResponse:
-        """Return the task as stored on the MCP server.
+    @router.get("/{task_id}", response_model=Snapshot, response_model_exclude_none=True)
+    async def read(task_id: str, server: TaskServerDep) -> Snapshot | JSONResponse:
+        """Return the status of a task this service started, read once.
 
         An expected miss is returned: Logfire records whatever a route raises.
         """
         try:
-            return await server.get(task_id)
+            return await server.read(task_id)
         except NotFoundError as error:
             body: dict[str, str] = {"detail": str(error)}
             return JSONResponse(body, status.HTTP_404_NOT_FOUND)
@@ -55,13 +55,17 @@ class Tasks:
 
 @final
 class Events:
-    """The event routes: stream task completions as Server-Sent Events."""
+    """The event routes: stream task outcomes as Server-Sent Events."""
 
     router: ClassVar[APIRouter] = APIRouter(prefix="/events", tags=["events"])
 
     @staticmethod
     @router.get("", response_class=EventSourceResponse)
     async def stream(completions: StreamDep) -> AsyncIterable[ServerSentEvent]:
-        """Stream every task completed while the caller is connected."""
-        async for task in completions:
-            yield ServerSentEvent(data=task, event=TASK_COMPLETED, id=task.task_id)
+        """Stream every task outcome published while the caller is connected."""
+        async for snapshot in completions:
+            yield ServerSentEvent(
+                data=snapshot.model_dump(exclude_none=True),
+                event=f"task.{snapshot.status}",
+                id=snapshot.task_id,
+            )

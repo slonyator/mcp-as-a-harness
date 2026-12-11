@@ -93,8 +93,10 @@ def record(monkeypatch: pytest.MonkeyPatch) -> list[Call]:
     def instrument_pydantic_ai() -> None:
         calls.append(("instrument pydantic-ai",))
 
-    def http(url: str, *_extensions: ClientExtension) -> str:
-        return f"client for {url}"
+    def http(
+        url: str, *extensions: ClientExtension, timeout: float | None = None
+    ) -> str:
+        return f"client for {url} with {extensions} and timeout {timeout}"
 
     monkeypatch.setattr("mcp_harness.telemetry.configure", configure)
     monkeypatch.setattr("logfire.instrument_pydantic_ai", instrument_pydantic_ai)
@@ -111,10 +113,11 @@ def test_main_serves_the_instrumented_app_with_defaults(
     calls = record(monkeypatch)
     entry.main()
     url = "http://127.0.0.1:8000/mcp"
+    client = f"client for {url} with () and timeout 10.0"
     assert calls == [
         ("configure", "client-agent"),
         ("instrument pydantic-ai",),
-        ("create", f"client for {url}", url, MODEL, 20),
+        ("create", client, url, MODEL, 20),
         ("instrument fastapi",),
         ("run", "127.0.0.1", 8001, 5),
         ("flush",),
@@ -130,7 +133,8 @@ def test_main_reads_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("MCP_HARNESS_CLIENT_HOST", "::1")
     monkeypatch.setenv("MCP_HARNESS_CLIENT_PORT", "9000")
     entry.main()
-    assert ("create", f"client for {url}", url, MODEL, 3) in calls
+    client = f"client for {url} with () and timeout 10.0"
+    assert ("create", client, url, MODEL, 3) in calls
     assert calls[-2] == ("run", "::1", 9000, 5)
 
 
