@@ -118,7 +118,7 @@ def test_main_configures_before_instrumenting_and_serving(
     assert steps == [
         ("configure", "server-agent"),
         ("instrument",),
-        ("expect", (Outcome("events/stream", "-32000"),)),
+        ("expect", entry.EXPECTED_OUTCOMES),
         ("connect", "http://127.0.0.1:8000/mcp"),
         ("listen",),
     ]

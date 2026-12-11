@@ -5,12 +5,11 @@ wired as its entry point wires it, with its expected outcomes installed.
 """
 
 import asyncio
-from collections.abc import AsyncGenerator, Generator
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from typing import Final
 
 import logfire
-import pydantic_ai
 import pytest
 from logfire.testing import CaptureLogfire
 from opentelemetry.sdk.trace import ReadableSpan
@@ -68,11 +67,13 @@ class UncaughtError(LookupError):
 
 
 @pytest.fixture(name="instrumented")
-def instrument_pydantic_ai() -> Generator[None]:
-    """Turn on the Pydantic AI instrumentation the entry point turns on."""
+def instrument_pydantic_ai(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Turn on the Pydantic AI instrumentation the entry point turns on.
+
+    Teardown restores the default every later agent starts with.
+    """
+    monkeypatch.setattr("pydantic_ai.Agent._instrument_default", False)
     logfire.instrument_pydantic_ai()
-    yield
-    pydantic_ai.Agent.instrument_all(instrument=False)
 
 
 def finished(capfire: CaptureLogfire, prefix: str) -> list[ReadableSpan]:
