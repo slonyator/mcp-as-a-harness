@@ -17,14 +17,16 @@ from fastmcp.client.transports import ClientTransport
 from pydantic_ai.mcp import MCPToolsetClient
 from pydantic_ai.models import Model
 
+from mcp_harness import telemetry
 from mcp_harness.client.broadcast import Listener, StoppedError
 from mcp_harness.client.dependencies import State
 from mcp_harness.client.gateway import TaskServer
 from mcp_harness.client.routes import Events, Tasks
-from mcp_harness.client.spans import StreamLoss
 from mcp_harness.client.tasks import Agent
 from mcp_harness.contract import Session, UnavailableError
 
+EXPECTED_OUTCOMES: Final = (telemetry.Outcome("events/stream", "-32000"),)
+"""A server restart closes the completion stream; the listener reconnects."""
 SHUTDOWN_TIMEOUT_SECONDS: Final = 5
 """The server ends the event streams itself; this bounds any other request."""
 
@@ -123,7 +125,7 @@ class App[TransportT: ClientTransport]:
         already failed was handled then, and is not awaited.
         """
         agent = self.agent()
-        with StreamLoss():
+        with telemetry.ExpectedOutcomes(EXPECTED_OUTCOMES):
             async with (
                 Session(self.connect, attempts=self.attempts) as session,
                 agent,
