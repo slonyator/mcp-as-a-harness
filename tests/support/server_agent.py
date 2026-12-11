@@ -9,6 +9,7 @@ from fastmcp import Client, FastMCP
 from fastmcp.client.transports import FastMCPTransport
 from fastmcp.skills import SkillsClientExtension
 from fastmcp_events import EventOccurrence, EventsClientExtension
+from fastmcp_tasks.client import ToolTask
 from pydantic import JsonValue, TypeAdapter
 from pydantic_ai.messages import (
     ModelMessage,
@@ -16,14 +17,10 @@ from pydantic_ai.messages import (
 )
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
-from mcp_harness.contract import (
-    CREATE_TASK,
-    TASK_CREATED,
-    TaskResult,
-    create_task_arguments,
-)
+from mcp_harness.contract import TASK_CREATED, TaskResult
 from mcp_harness.server_agent.tasks import Agent
 from tests.conftest import EVENT_TIMEOUT, InMemoryClient, listen
+from tests.support.tasks import start_task
 
 
 @asynccontextmanager
@@ -45,11 +42,19 @@ class RecordingModel:
     """A FunctionModel body that records each request and returns a result."""
 
     def __init__(
-        self, result: TaskResult = RESULT, *, fail_on: str | None = None
+        self,
+        result: TaskResult = RESULT,
+        *,
+        fail_on: str | None = None,
+        error: Exception | None = None,
     ) -> None:
-        """Answer with `result`; raise for the prompt `fail_on`."""
+        """Answer with `result`; raise `error` for the prompt `fail_on`.
+
+        The default error is a `RuntimeError("model unavailable")`.
+        """
         self.result = result
         self.fail_on = fail_on
+        self.error = error or RuntimeError("model unavailable")
         self.instructions: list[str | None] = []
         self.prompts: list[str] = []
 
@@ -59,8 +64,7 @@ class RecordingModel:
         prompts = user_prompts(messages)
         self.prompts.extend(prompts)
         if self.fail_on in prompts:
-            msg = "model unavailable"
-            raise RuntimeError(msg)
+            raise self.error
         part: dict[str, JsonValue] = {
             "part_kind": "tool-call",
             "tool_name": info.output_tools[0].name,
@@ -87,9 +91,9 @@ def user_prompts(messages: Sequence[ModelMessage]) -> list[str]:
 
 async def created_occurrences(
     client: InMemoryClient, descriptions: Sequence[str]
-) -> list[EventOccurrence]:
-    """Create tasks and return their task.created occurrences in order."""
+) -> list[tuple[EventOccurrence, ToolTask]]:
+    """Start MCP Tasks in order; return each task.created occurrence and handle."""
     received = await listen(client, TASK_CREATED, count=len(descriptions))
-    for description in descriptions:
-        _ = await client.call_tool(CREATE_TASK, create_task_arguments(description))
-    return await asyncio.wait_for(received, EVENT_TIMEOUT)
+    tasks = [await start_task(client, description) for description in descriptions]
+    occurrences = await asyncio.wait_for(received, EVENT_TIMEOUT)
+    return list(zip(occurrences, tasks, strict=True))
