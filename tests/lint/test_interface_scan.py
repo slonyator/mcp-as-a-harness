@@ -467,6 +467,44 @@ class TestStrays:
         ]
 
 
+class TestDuplicates:
+    def test_reports_an_expected_class_in_two_modules_of_a_mirror_test_package(
+        self, repo: FakeRepo
+    ) -> None:
+        repo.write(f"{PACKAGE}/edits.py", "def apply_edits() -> None: ...\n")
+        repo.write(
+            "tests/unit/test_edits/test_apply_edits.py",
+            "class TestApplyEdits:\n    pass\n",
+        )
+        repo.write(
+            "tests/unit/test_edits/test_more.py",
+            "\n\nclass TestApplyEdits:\n    pass\n",
+        )
+
+        duplicates = InterfaceScan(repo.root).duplicates()
+
+        assert [duplicate.render() for duplicate in duplicates] == [
+            (
+                "tests/unit/test_edits/test_more.py:3 TestApplyEdits is also"
+                " defined in tests/unit/test_edits/test_apply_edits.py"
+            )
+        ]
+
+    def test_each_expected_class_defined_once_is_not_reported(
+        self, repo: FakeRepo
+    ) -> None:
+        write_store(repo)
+        repo.write(
+            "tests/unit/store/test_records/test_get.py", "class TestGet:\n    pass\n"
+        )
+        repo.write(
+            "tests/unit/store/test_records/test_put.py",
+            "class TestPut:\n    pass\n\n\nclass TestLoad:\n    pass\n",
+        )
+
+        assert InterfaceScan(repo.root).duplicates() == []
+
+
 class TestOrphans:
     def test_test_module_of_a_source_module_is_not_an_orphan(
         self, repo: FakeRepo
@@ -676,6 +714,12 @@ def test_real_repo_has_no_strays() -> None:
     strays = InterfaceScan(REPO_ROOT).strays()
 
     assert [stray.render() for stray in strays] == []
+
+
+def test_real_repo_has_no_duplicate_test_classes() -> None:
+    duplicates = InterfaceScan(REPO_ROOT).duplicates()
+
+    assert [duplicate.render() for duplicate in duplicates] == []
 
 
 def test_real_repo_has_no_orphans() -> None:
