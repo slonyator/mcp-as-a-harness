@@ -313,6 +313,10 @@ class TestOnStart:
             fail_named("child", None, RuntimeError("under an older run"))
         assert_error(finished(capfire, "child"), "RuntimeError")
 
+    def test_an_outcome_without_an_end_field_is_rejected(self) -> None:
+        with pytest.raises(ValueError, match="code, message or raised"):
+            _ = Outcome(name="x")
+
     def test_every_given_field_must_hold(self, capfire: CaptureLogfire) -> None:
         outcomes = (Outcome(name="tools/call complete_task", code=CLOSED),)
         with ExpectedOutcomes(outcomes):
