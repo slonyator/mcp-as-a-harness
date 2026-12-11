@@ -82,36 +82,6 @@ class Outcome:
     message: str | None = None
     raised: tuple[type[BaseException], ...] = ()
 
-    def starts(self, span: Span, inside: frozenset[str]) -> bool:
-        """Whether the fields known at start hold for `span`."""
-        method = (span.attributes or {}).get(_METHOD)
-        return all(
-            (
-                self.method is None or method == self.method,
-                self.name is None or span.name == self.name,
-                self.within is None or self.within in inside,
-            )
-        )
-
-    def ends(self, held: _Held) -> bool:
-        """Whether the fields decided at end hold for what the span recorded."""
-        code = (held.span.attributes or {}).get(_RESPONSE_CODE)
-        return all(
-            (
-                self.code is None or code == self.code,
-                self.message is None
-                or (
-                    held.description is not None
-                    and re.fullmatch(self.message, held.description) is not None
-                ),
-                not self.raised
-                or (
-                    bool(held.raised)
-                    and all(isinstance(error, self.raised) for error in held.raised)
-                ),
-            )
-        )
-
 
 @dataclass(slots=True)
 class _Event:
@@ -173,7 +143,7 @@ class _Held:
     def decide(self, end_time: int | None = None) -> None:
         self.forget()
         if self.status is not None or self.events:
-            if any(outcome.ends(self) for outcome in self.outcomes):
+            if any(_ends(outcome, self) for outcome in self.outcomes):
                 self.span.set_attribute(_LEVEL_NUM, _WARNING)
             else:
                 for event in self.events:
@@ -225,7 +195,7 @@ class ExpectedOutcomes(SpanProcessor):
         inside = frozenset[str]() if parent is None else self._ancestry(parent.span_id)
         if any(o.within == span.name for o in self._outcomes):
             inside |= {span.name}
-        outcomes = tuple(o for o in self._outcomes if o.starts(span, inside))
+        outcomes = tuple(o for o in self._outcomes if _starts(o, span, inside))
         if not outcomes:
             return
         span_id = span.get_span_context().span_id
@@ -246,3 +216,35 @@ class ExpectedOutcomes(SpanProcessor):
 
     def _forget(self, span_id: int) -> None:
         _ = self._inside.pop(span_id, frozenset[str]())
+
+
+def _starts(outcome: Outcome, span: Span, inside: frozenset[str]) -> bool:
+    """Whether the fields known at start hold for `span`."""
+    method = (span.attributes or {}).get(_METHOD)
+    return all(
+        (
+            outcome.method is None or method == outcome.method,
+            outcome.name is None or span.name == outcome.name,
+            outcome.within is None or outcome.within in inside,
+        )
+    )
+
+
+def _ends(outcome: Outcome, held: _Held) -> bool:
+    """Whether the fields decided at end hold for what the span recorded."""
+    code = (held.span.attributes or {}).get(_RESPONSE_CODE)
+    return all(
+        (
+            outcome.code is None or code == outcome.code,
+            outcome.message is None
+            or (
+                held.description is not None
+                and re.fullmatch(outcome.message, held.description) is not None
+            ),
+            not outcome.raised
+            or (
+                bool(held.raised)
+                and all(isinstance(error, outcome.raised) for error in held.raised)
+            ),
+        )
+    )
