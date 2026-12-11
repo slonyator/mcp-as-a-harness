@@ -19,6 +19,7 @@ class TestIsLoss:
             PROTOCOL_ERROR(REQUEST_TIMEOUT, "Request 'tools/call' timed out"),
             PROTOCOL_ERROR(INTERNAL_ERROR, ERROR_RESPONSE_MESSAGE),
             RuntimeError("Client failed to connect: refused"),
+            RuntimeError("Failed to initialize server session"),
             httpx2.ConnectError("refused"),
             httpx2.RemoteProtocolError("dropped"),
         ],
@@ -32,6 +33,7 @@ class TestIsLoss:
             PROTOCOL_ERROR(INVALID_PARAMS, "bad params"),
             PROTOCOL_ERROR(INTERNAL_ERROR, "internal for test"),
             ToolError("x"),
+            RuntimeError("Invalid structured content returned by tool get_task"),
             ValueError(),
         ],
     )
