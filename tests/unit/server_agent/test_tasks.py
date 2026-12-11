@@ -12,12 +12,13 @@ from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.util.types import AttributeValue
 from pydantic import JsonValue
 
-from mcp_harness.contract import COMPLETE_TASK, SKILL_URI, TaskResult
+from mcp_harness.contract import COMPLETE_TASK, PROTOCOL_ERROR, SKILL_URI, TaskResult
 from mcp_harness.mcp_server import create_server
 from mcp_harness.mcp_server.server import SKILLS_DIR
 from tests.conftest import EVENT_TIMEOUT
 from tests.spans import ERROR_LEVEL, error_records, exception_types, logs
 from tests.support.client import WARN
+from tests.support.hand_backs import InvalidHandBacks
 from tests.support.server_agent import (
     RESULT,
     RecordingModel,
@@ -178,6 +179,18 @@ class TestProcess:
             for span in error_records(capfire)
             if attribute(span, "logfire.span_type") == "log"
         ] == []
+
+    @pytest.mark.asyncio
+    async def test_a_protocol_error_answering_a_hand_back_propagates(
+        self, capfire: CaptureLogfire
+    ) -> None:
+        mcp = server()
+        mcp.add_middleware(InvalidHandBacks())
+        async with connect_agent(mcp) as client:
+            [(occurrence, _)] = await created_occurrences(client, ["Invalid."])
+            with pytest.raises(PROTOCOL_ERROR, match="invalid for test"):
+                await RecordingModel().agent().process(client, occurrence)
+        assert logs(capfire, "hand-back failed {task_id}") == []
 
     @pytest.mark.asyncio
     async def test_another_tool_error_on_a_hand_back_stays_an_error(

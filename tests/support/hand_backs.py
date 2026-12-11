@@ -1,14 +1,21 @@
-"""Serve an MCP app whose first hand-back call never gets its response.
+"""MCP servers whose hand-back calls fail.
 
-The app applies the hand-back; only its response is lost, in one of three ways:
-`cut` sends the response headers and then closes the connection, `stall` never
-answers, and `fail` drops the whole response, so the server answers `500`.
+`HandBackFault` serves an app that applies the first hand-back but loses its
+response, in one of three ways: `CUT` sends the response headers and then
+closes the connection, `STALL` never answers, and `FAIL` drops the whole
+response, so the server answers `500`. `InvalidHandBacks` answers every
+hand-back with a protocol error instead of applying it.
 """
 
 import asyncio
 from enum import Enum, auto
-from typing import Final, final
+from typing import Final, final, override
 
+from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
+from fastmcp.tools import ToolResult
+from mcp import MCPError
+from mcp.types import INVALID_PARAMS
+from mcp_types import CallToolRequestParams
 from pydantic import BaseModel, TypeAdapter, ValidationError
 
 from mcp_harness.contract import COMPLETE_TASK, FAIL_TASK
@@ -103,6 +110,21 @@ class HandBackFault:
             _ = await asyncio.Event().wait()
         msg = "response dropped for test"
         raise DroppedError(msg)
+
+
+@final
+class InvalidHandBacks(Middleware):
+    """Answer every hand-back call with a `-32602` protocol error."""
+
+    @override
+    async def on_call_tool(
+        self,
+        context: MiddlewareContext[CallToolRequestParams],
+        call_next: CallNext[CallToolRequestParams, ToolResult],
+    ) -> ToolResult:
+        if context.message.name in HAND_BACK_TOOLS:
+            raise MCPError(INVALID_PARAMS, "invalid for test")
+        return await call_next(context)
 
 
 def faulty_app(fault: Fault) -> HandBackFault:

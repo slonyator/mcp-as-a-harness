@@ -39,7 +39,7 @@ from tests.conftest import (
 )
 from tests.spans import logs
 from tests.support.client import WARN, logged_task_ids, wait_for_logs
-from tests.support.hand_backs import Fault, faulty_app
+from tests.support.hand_backs import Fault, InvalidHandBacks, faulty_app
 from tests.support.http_server import RestartableMcpServer
 from tests.support.server_agent import (
     RESULT,
@@ -52,6 +52,7 @@ from tests.support.server_agent import (
     wait_for_pending,
 )
 from tests.support.streams import Ending, Failing, Gated, Rejecting, Tracked
+from tests.support.tasks import start_task
 
 SUBSCRIBED = "subscribed to {event_type}"
 RETRY_SECONDS = 0.05
@@ -334,3 +335,21 @@ class TestRun:
         assert second in logged_task_ids(
             capfire, "event received {event_type} {task_id}"
         )
+
+    @pytest.mark.asyncio
+    async def test_a_protocol_error_answering_a_hand_back_stops_the_listener(
+        self, capfire: CaptureLogfire
+    ) -> None:
+        server = create_server(result_timeout_seconds=EVENT_TIMEOUT)
+        server.add_middleware(InvalidHandBacks())
+        model = RecordingModel()
+        session = Session(partial(connect_agent, server), attempts=1)
+        with tolerate_unclosed_push_stream():
+            async with session, connect_agent(server) as client:
+                listening = asyncio.create_task(Listener(session, model.agent()).run())
+                await wait_for_logs(capfire, SUBSCRIBED, 1)
+                _ = await start_task(client, "Invalid.")
+                with pytest.raises(connection.PROTOCOL_ERROR, match="invalid"):
+                    await asyncio.wait_for(listening, EVENT_TIMEOUT)
+        assert model.prompts == ["Invalid."]
+        assert logs(capfire, "hand-back failed {task_id}") == []
