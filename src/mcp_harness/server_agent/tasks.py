@@ -23,6 +23,7 @@ from mcp_harness.contract import (
     skill_instructions,
     task_created_from,
 )
+from mcp_harness.contract.connection import LOST_ERRORS
 
 TASK_ERRORS: Final = (RuntimeError, ValueError, FastMCPError)
 """Failures of one task.
@@ -59,15 +60,24 @@ class Agent:
         A successful run is handed back as its result, a failed run as its
         message. A hand-back the server rejects because the task is no longer
         waiting is a warning; any other tool error result on it is an error.
+        A hand-back that fails on the connection, or runs out of time, is a
+        warning too and is not retried: it never raises, so the session never
+        runs the step, and the model, again.
         """
         task_id = occurrence.event_id
         tool, arguments = await self._run(client, occurrence, task_id)
-        result = await client.call_tool(
-            tool,
-            arguments,
-            timeout=self._hand_back_seconds,
-            raise_on_error=False,
-        )
+        try:
+            result = await client.call_tool(
+                tool,
+                arguments,
+                timeout=self._hand_back_seconds,
+                raise_on_error=False,
+            )
+        except LOST_ERRORS as error:
+            logfire.warning(
+                "hand-back failed {task_id}", task_id=task_id, reason=str(error)
+            )
+            return
         if not result.is_error:
             return
         reason = " ".join(

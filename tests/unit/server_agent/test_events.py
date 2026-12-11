@@ -299,17 +299,17 @@ class TestRun:
     ) -> None:
         monkeypatch.setattr(connection, "RETRY_INTERVAL_SECONDS", RETRY_SECONDS)
         model = RecordingModel()
-        async with RestartableMcpServer() as mcp:
-            if isinstance(fault, Fault):
-                await mcp.stop()
-                await mcp.start(faulty_app(fault))
-            agent = Agent(
-                FunctionModel(
-                    stop_on_first_prompt(mcp, model, stop=fault == "refused")
-                ),
-                hand_back_seconds=HAND_BACK_SECONDS,
-            )
-            with tolerate_unclosed_push_stream():
+        with tolerate_unclosed_push_stream():
+            async with RestartableMcpServer() as mcp:
+                if isinstance(fault, Fault):
+                    await mcp.stop()
+                    await mcp.start(faulty_app(fault))
+                agent = Agent(
+                    FunctionModel(
+                        stop_on_first_prompt(mcp, model, stop=fault == "refused")
+                    ),
+                    hand_back_seconds=HAND_BACK_SECONDS,
+                )
                 async with event_agent(mcp, agent):
                     await wait_for_logs(capfire, SUBSCRIBED, 1)
                     first = await started(mcp, "First.")
