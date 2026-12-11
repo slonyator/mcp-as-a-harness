@@ -54,6 +54,8 @@ from tests.support.server_agent import (
 from tests.support.streams import Ending, Failing, Gated, Rejecting, Tracked
 
 SUBSCRIBED = "subscribed to {event_type}"
+RETRY_SECONDS = 0.05
+HAND_BACK_SECONDS = 0.2
 
 
 def attribute(span: ReadableSpan, key: str) -> AttributeValue | None:
@@ -332,7 +334,3 @@ class TestRun:
         assert second in logged_task_ids(
             capfire, "event received {event_type} {task_id}"
         )
-
-
-RETRY_SECONDS = 0.05
-HAND_BACK_SECONDS = 0.2
