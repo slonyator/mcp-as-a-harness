@@ -1,9 +1,13 @@
 """Task processing against in-memory servers running process_task as MCP Tasks."""
 
+from typing import final, override
+
 import pytest
 from fastmcp import FastMCP
-from fastmcp.exceptions import ToolError
+from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
+from fastmcp.tools import ToolResult
 from logfire.testing import CaptureLogfire
+from mcp_types import CallToolRequestParams
 from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.util.types import AttributeValue
 from pydantic import JsonValue
@@ -40,17 +44,24 @@ def server() -> FastMCP[None]:
     return create_server(result_timeout_seconds=EVENT_TIMEOUT)
 
 
+@final
+class RefuseHandBacks(Middleware):
+    """Answer every complete_task with a tool error result of its own."""
+
+    @override
+    async def on_call_tool(
+        self,
+        context: MiddlewareContext[CallToolRequestParams],
+        call_next: CallNext[CallToolRequestParams, ToolResult],
+    ) -> ToolResult:
+        if context.message.name == COMPLETE_TASK:
+            return ToolResult(content="refused for test", is_error=True)
+        return await call_next(context)
+
+
 def refusing_server() -> FastMCP[None]:
-    """A server whose complete_task refuses every hand-back with a tool error."""
     mcp = server()
-    mcp.remove_tool(COMPLETE_TASK)
-
-    def complete_task(task_id: str, result: TaskResult) -> None:
-        _ = (task_id, result)
-        msg = "refused for test"
-        raise ToolError(msg)
-
-    _ = mcp.add_tool(complete_task)
+    mcp.add_middleware(RefuseHandBacks())
     return mcp
 
 

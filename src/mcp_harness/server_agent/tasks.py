@@ -1,4 +1,4 @@
-"""Process one created task with the skill."""
+"""Process one created task with the skill and hand its outcome back."""
 
 from typing import Final, final
 
@@ -7,20 +7,21 @@ from fastmcp import Client
 from fastmcp.client.transports import ClientTransport
 from fastmcp.exceptions import FastMCPError
 from fastmcp_events import EventOccurrence
+from mcp.types import TextContent
+from pydantic import JsonValue
 from pydantic_ai import Agent as ModelAgent
 from pydantic_ai.models import Model
 
 from mcp_harness.contract import (
     COMPLETE_TASK,
-    GET_TASK,
+    FAIL_TASK,
     SKILL_URI,
     TASK_CREATED,
     TaskResult,
     complete_task_arguments,
-    get_task_arguments,
+    fail_task_arguments,
     skill_instructions,
     task_created_from,
-    task_from_result,
 )
 
 TASK_ERRORS: Final = (RuntimeError, ValueError, FastMCPError)
@@ -30,50 +31,77 @@ Agent and model errors are RuntimeErrors, invalid data and skills are
 ValueErrors, and failed tool calls raise ToolError.
 """
 
+HAND_BACK_TIMEOUT_SECONDS: Final = 10.0
+"""The bound of one hand-back call; the session itself has no request timeout."""
+
+type _HandBack = tuple[str, dict[str, JsonValue]]
+
 
 @final
 class Agent:
     """Runs a model over a task; the instructions arrive with each run."""
 
-    def __init__(self, model: str | Model[None]) -> None:
+    def __init__(
+        self,
+        model: str | Model[None],
+        *,
+        hand_back_seconds: float = HAND_BACK_TIMEOUT_SECONDS,
+    ) -> None:
         """Wrap a Pydantic AI agent that returns a task result."""
         self._agent = ModelAgent(model, output_type=TaskResult)
+        self._hand_back_seconds = hand_back_seconds
 
     async def process[TransportT: ClientTransport](
         self, client: Client[TransportT], occurrence: EventOccurrence
     ) -> None:
-        """Complete the created task unless it is already completed.
+        """Run the created task and hand its outcome back to the server.
 
-        A failure of the task is logged and leaves the task pending.
+        A successful run is handed back as its result, a failed run as its
+        message. A hand-back the server rejects because the task is no longer
+        waiting is a warning; any other tool error result on it is an error.
         """
-        try:
-            await self._complete(client, occurrence)
-        except TASK_ERRORS:
-            logfire.exception("task failed {task_id}", task_id=occurrence.event_id)
-
-    async def _complete[TransportT: ClientTransport](
-        self, client: Client[TransportT], occurrence: EventOccurrence
-    ) -> None:
-        task_id = task_created_from(occurrence).task_id
-        logfire.info(
-            "event received {event_type} {task_id}",
-            event_type=TASK_CREATED,
-            task_id=task_id,
+        task_id = occurrence.event_id
+        tool, arguments = await self._run(client, occurrence, task_id)
+        result = await client.call_tool(
+            tool,
+            arguments,
+            timeout=self._hand_back_seconds,
+            raise_on_error=False,
         )
-        task = task_from_result(
-            await client.call_tool(GET_TASK, get_task_arguments(task_id))
-        )
-        if task.status == "completed":
-            logfire.info("task skipped {task_id} already completed", task_id=task_id)
+        if not result.is_error:
             return
-        instructions = skill_instructions(await client.read_skill(SKILL_URI))
-        logfire.info(
-            "skill loaded {skill_uri} for {task_id}",
-            skill_uri=SKILL_URI,
-            task_id=task_id,
+        reason = " ".join(
+            block.text for block in result.content if isinstance(block, TextContent)
         )
-        with logfire.span("agent run {task_id}", task_id=task_id):
-            run = await self._agent.run(task.description, instructions=instructions)
-        _ = await client.call_tool(
-            COMPLETE_TASK, complete_task_arguments(task_id, run.output)
-        )
+        if reason == f"task {task_id} is not waiting":
+            logfire.warning(
+                "hand-back rejected {task_id}", task_id=task_id, reason=reason
+            )
+        else:
+            logfire.error("hand-back errored {task_id}", task_id=task_id, reason=reason)
+
+    async def _run[TransportT: ClientTransport](
+        self, client: Client[TransportT], occurrence: EventOccurrence, task_id: str
+    ) -> _HandBack:
+        try:
+            created = task_created_from(occurrence)
+            logfire.info(
+                "event received {event_type} {task_id}",
+                event_type=TASK_CREATED,
+                task_id=task_id,
+            )
+            instructions = skill_instructions(await client.read_skill(SKILL_URI))
+            logfire.info(
+                "skill loaded {skill_uri} for {task_id}",
+                skill_uri=SKILL_URI,
+                task_id=task_id,
+            )
+            with logfire.span("agent run {task_id}", task_id=task_id):
+                run = await self._agent.run(
+                    created.description, instructions=instructions
+                )
+        except TASK_ERRORS as error:
+            logfire.exception("task failed {task_id}", task_id=task_id)
+            message = str(error) or type(error).__name__
+            return FAIL_TASK, fail_task_arguments(task_id, message)
+        return COMPLETE_TASK, complete_task_arguments(task_id, run.output)
