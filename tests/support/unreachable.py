@@ -70,9 +70,12 @@ class ErrorResponses:
         self.remaining = count
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] != "http" or scope["method"] != "POST":
-            await self.app(scope, receive, send)
-            return
+        match scope:
+            case {"type": "http", "method": "POST"}:
+                pass
+            case _:
+                await self.app(scope, receive, send)
+                return
         body = await Request(scope, receive).body()
         if self.remaining and Named.model_validate_json(body).method == self.method:
             self.remaining -= 1

@@ -3,19 +3,19 @@ from collections.abc import Sequence
 from contextlib import (
     suppress,
 )
-from typing import Final
+from typing import Final, override
 
+import mcp_types
 import pytest
 from fastmcp import Client
 from fastmcp.client.transports import StreamableHttpTransport
 from fastmcp.exceptions import ToolError
+from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
+from fastmcp.tools import Tool
 from fastmcp_events import (
     EventSubscription,
 )
 from logfire.testing import CaptureLogfire
-import mcp_types
-from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
-from fastmcp.tools import Tool
 from mcp import MCPError
 from mcp.client.extension import ClientExtension
 from mcp.types import INTERNAL_ERROR
@@ -94,14 +94,24 @@ async def serve_error_responses(
     await mcp.start(error_responses(app, method, count=count))
 
 
+async def serve_for(case: str, mcp: RestartableMcpServer) -> None:
+    """Serve what loses a request in `case`; a closed connection needs the default."""
+    if case == "timeout":
+        await serve_stalling(mcp)
+    elif case == "error response":
+        await serve_error_responses(mcp, "tools/list", count=1)
+
+
 class InternalError(Middleware):
     """Answer every `tools/list` with the server's own -32603."""
 
+    @override
     async def on_list_tools(
         self,
         context: MiddlewareContext[mcp_types.ListToolsRequest],
         call_next: CallNext[mcp_types.ListToolsRequest, Sequence[Tool]],
     ) -> Sequence[Tool]:
+        _ = (context, call_next)
         raise MCPError(INTERNAL_ERROR, "internal for test")
 
 
@@ -433,8 +443,11 @@ class TestCall:
             await mcp.stop()
             await mcp.start(server.http_app(path="/mcp"))
             async with session_on(mcp, attempts=3) as session:
-                with pytest.raises(PROTOCOL_ERROR, match="internal for test"):
+                with pytest.raises(
+                    connection.MCP_ERROR, match="internal for test"
+                ) as raised:
                     _: set[str] = await session.call(operation)
+        assert raised.value.code == INTERNAL_ERROR
         assert len(runs) == 1
         assert connection_logs(capfire) == []
 
@@ -609,10 +622,7 @@ class TestOnce:
         runs: list[HttpClient] = []
         with tolerate_unclosed_push_stream():
             async with RestartableMcpServer() as mcp:
-                if case == "timeout":
-                    await serve_stalling(mcp)
-                if case == "error response":
-                    await serve_error_responses(mcp, "tools/list", count=1)
+                await serve_for(case, mcp)
                 async with session_on(mcp, timeout=STALL_TIMEOUT) as session:
 
                     async def operation(client: HttpClient) -> set[str]:
