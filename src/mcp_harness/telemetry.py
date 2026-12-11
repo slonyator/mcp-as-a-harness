@@ -82,6 +82,16 @@ class Outcome:
     message: str | None = None
     raised: tuple[type[BaseException], ...] = ()
 
+    def __post_init__(self) -> None:
+        """Reject an outcome that would turn any error of its spans into a warning.
+
+        Raises:
+            ValueError: None of the fields decided at end is given.
+        """
+        if self.code is None and self.message is None and not self.raised:
+            msg = "an expected outcome needs code, message or raised"
+            raise ValueError(msg)
+
 
 @dataclass(slots=True)
 class _Event:
