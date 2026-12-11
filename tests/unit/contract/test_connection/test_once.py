@@ -1,5 +1,6 @@
 import asyncio
 
+import httpx2
 import pytest
 from fastmcp.exceptions import ToolError
 from logfire.testing import CaptureLogfire
@@ -101,6 +102,23 @@ class TestOnce:
         assert raised.value.__cause__ is not None
         assert len(runs) == 1
         assert marked == [(LOST, WARN, None)]
+        assert second is not first
+        assert connection_logs(capfire) == [(LOST, WARN, None), (REOPENED, INFO, 1)]
+
+    @pytest.mark.asyncio
+    async def test_marks_a_client_whose_response_was_dropped_lost(
+        self, capfire: CaptureLogfire
+    ) -> None:
+        async def dropped(_client: HttpClient) -> str:
+            msg = "dropped"
+            raise httpx2.RemoteProtocolError(msg)
+
+        async with RestartableMcpServer() as mcp, session_on(mcp) as session:
+            first = await session.call(identity)
+            with pytest.raises(UnavailableError) as raised:
+                _: str = await session.once(dropped, deadline=EVENT_TIMEOUT)
+            second = await session.call(identity)
+        assert isinstance(raised.value.__cause__, httpx2.RemoteProtocolError)
         assert second is not first
         assert connection_logs(capfire) == [(LOST, WARN, None), (REOPENED, INFO, 1)]
 
