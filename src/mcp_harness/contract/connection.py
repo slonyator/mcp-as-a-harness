@@ -85,7 +85,13 @@ def _error_response(error: BaseException) -> bool:
 
 
 def is_loss(error: BaseException) -> bool:
-    """Whether `error` means a lost MCP server connection, not the server's answer."""
+    """Whether `error` means a lost MCP server connection, not the server's answer.
+
+    A caller holding a client treats `not client.is_connected() or is_loss(error)`
+    as a loss, as `Session` does: some failures, such as FastMCP's
+    `RuntimeError` for a session closed unexpectedly, only leave the client
+    disconnected.
+    """
     if isinstance(error, PROTOCOL_ERROR):
         return _closed(error) or _timed_out(error) or _error_response(error)
     if isinstance(error, RuntimeError):
