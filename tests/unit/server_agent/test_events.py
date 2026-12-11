@@ -1,7 +1,7 @@
 """The listener against in-memory servers with a push subscription."""
 
 import asyncio
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from functools import partial
 
@@ -38,7 +38,8 @@ from tests.conftest import (
     tolerate_unclosed_push_stream,
 )
 from tests.spans import logs
-from tests.support.client import wait_for_logs
+from tests.support.client import WARN, logged_task_ids, wait_for_logs
+from tests.support.hand_backs import Fault, faulty_app
 from tests.support.http_server import RestartableMcpServer
 from tests.support.server_agent import (
     RESULT,
@@ -46,6 +47,7 @@ from tests.support.server_agent import (
     connect_agent,
 )
 from tests.support.streams import Ending, Failing, Gated, Rejecting, Tracked
+from tests.support.tasks import start_task
 
 SUBSCRIBED = "subscribed to {event_type}"
 
@@ -283,3 +285,113 @@ class TestRun:
                     await mcp.stop()
                     with pytest.raises(UnavailableError):
                         await asyncio.wait_for(running_listener, EVENT_TIMEOUT)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("fault", ["refused", *Fault], ids=str)
+    @pytest.mark.filterwarnings(
+        "ignore:Unclosed <MemoryObjectSendStream:ResourceWarning"
+    )
+    async def test_a_failed_hand_back_is_a_warning_and_the_run_is_not_repeated(
+        self,
+        capfire: CaptureLogfire,
+        monkeypatch: pytest.MonkeyPatch,
+        fault: Fault | str,
+    ) -> None:
+        monkeypatch.setattr(connection, "RETRY_INTERVAL_SECONDS", RETRY_SECONDS)
+        model = RecordingModel()
+        async with RestartableMcpServer() as mcp:
+            if isinstance(fault, Fault):
+                await mcp.stop()
+                await mcp.start(faulty_app(fault))
+            agent = Agent(
+                FunctionModel(
+                    stop_on_first_prompt(mcp, model, stop=fault == "refused")
+                ),
+                hand_back_seconds=HAND_BACK_SECONDS,
+            )
+            with tolerate_unclosed_push_stream():
+                async with event_agent(mcp, agent):
+                    await wait_for_logs(capfire, SUBSCRIBED, 1)
+                    first = await started(mcp, "First.")
+                    await wait_for_logs(capfire, "hand-back failed {task_id}", 1)
+                    if fault == "refused":
+                        await mcp.start()
+                        await wait_for_pending(capfire, "events/stream", 2)
+                    second = await started(mcp, "Second.")
+                    await wait_for_completed(capfire, second)
+        assert model.prompts.count("First.") == 1
+        [failed] = logs(capfire, "hand-back failed {task_id}")
+        assert attribute(failed, "task_id") == first
+        assert attribute(failed, "logfire.level_num") == WARN
+        assert list(failed.events) == []
+        assert logs(capfire, "task failed {task_id}") == []
+        assert second in logged_task_ids(
+            capfire, "event received {event_type} {task_id}"
+        )
+
+
+RETRY_SECONDS = 0.05
+HAND_BACK_SECONDS = 0.2
+
+
+def stop_on_first_prompt(
+    mcp: RestartableMcpServer, model: RecordingModel, *, stop: bool
+) -> Callable[[list[ModelMessage], AgentInfo], Awaitable[ModelResponse]]:
+    """Answer as `model`; with `stop`, stop the server before the first answer."""
+    stopping = [stop]
+
+    async def answer(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        if stopping.pop() if stopping else False:
+            await mcp.stop()
+        return model(messages, info)
+
+    return answer
+
+
+@asynccontextmanager
+async def event_agent(mcp: RestartableMcpServer, agent: Agent) -> AsyncGenerator[None]:
+    """Run the event agent against `mcp` as its entry point wires it."""
+    extensions = [EventsClientExtension(), SkillsClientExtension()]
+    session = Session(partial(Session.http, mcp.url, *extensions), attempts=100)
+
+    async def listen() -> None:
+        async with session:
+            await Listener(session, agent).run()
+
+    running_listener = asyncio.create_task(listen())
+    try:
+        yield
+    finally:
+        _ = running_listener.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await running_listener
+
+
+async def started(mcp: RestartableMcpServer, description: str) -> str:
+    """Start an MCP Task through a client of its own and return its id."""
+    async with Session.http(mcp.url) as client:
+        return (await start_task(client, description)).task_id
+
+
+async def wait_for_completed(capfire: CaptureLogfire, task_id: str) -> None:
+    for _ in range(int(EVENT_TIMEOUT / RETRY_SECONDS)):
+        if task_id in logged_task_ids(capfire, "task completed {task_id}"):
+            return
+        await asyncio.sleep(RETRY_SECONDS)
+    msg = f"task {task_id} was never completed"
+    raise AssertionError(msg)
+
+
+async def wait_for_pending(capfire: CaptureLogfire, name: str, count: int) -> None:
+    for _ in range(int(EVENT_TIMEOUT / RETRY_SECONDS)):
+        pending = [
+            span
+            for span in capfire.exporter.exported_spans
+            if span.name == name
+            and attribute(span, "logfire.span_type") == "pending_span"
+        ]
+        if len(pending) >= count:
+            return
+        await asyncio.sleep(RETRY_SECONDS)
+    msg = f"fewer than {count} {name!r} spans were started"
+    raise AssertionError(msg)
