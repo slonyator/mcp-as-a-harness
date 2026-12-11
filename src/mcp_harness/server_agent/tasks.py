@@ -20,6 +20,7 @@ from mcp_harness.contract import (
     TaskResult,
     complete_task_arguments,
     fail_task_arguments,
+    is_loss,
     skill_instructions,
     task_created_from,
 )
@@ -61,8 +62,12 @@ class Agent:
         message. A hand-back the server rejects because the task is no longer
         waiting is a warning; any other tool error result on it is an error.
         A hand-back that fails on the connection, or runs out of time, is a
-        warning too and is not retried: it never raises, so the session never
+        warning too and is not retried: it does not raise, so the session never
         runs the step, and the model, again.
+
+        Raises:
+            MCPError: The server answered the hand-back with any other protocol
+                error, which ends the consumer.
         """
         task_id = occurrence.event_id
         tool, arguments = await self._run(client, occurrence, task_id)
@@ -74,6 +79,8 @@ class Agent:
                 raise_on_error=False,
             )
         except LOST_ERRORS as error:
+            if client.is_connected() and not is_loss(error):
+                raise
             logfire.warning(
                 "hand-back failed {task_id}", task_id=task_id, reason=str(error)
             )
