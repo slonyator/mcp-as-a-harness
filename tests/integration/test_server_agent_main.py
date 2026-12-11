@@ -2,10 +2,11 @@
 
 import asyncio
 import importlib.util
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Iterable
 from contextlib import asynccontextmanager
+from types import TracebackType
 from functools import partial
-from typing import final
+from typing import Self, final
 
 import pytest
 from fastmcp import Client, FastMCP
@@ -25,6 +26,7 @@ from mcp_harness.contract import (
 from mcp_harness.mcp_server import create_server
 from mcp_harness.server_agent import __main__ as entry
 from mcp_harness.server_agent.events import Listener
+from mcp_harness.telemetry import Outcome
 from tests.conftest import (
     EVENT_TIMEOUT,
     InMemoryClient,
@@ -35,7 +37,7 @@ from tests.support.client import wait_for_logs
 from tests.support.server_agent import RecordingModel, connect_agent
 from tests.support.unreachable import down_server
 
-type Step = tuple[str, ...]
+type Step = tuple[str, ...] | tuple[str, tuple[Outcome, ...]]
 
 
 @final
@@ -52,6 +54,9 @@ class Entry:
     def instrument_pydantic_ai(self) -> None:
         self.steps.append(("instrument",))
 
+    def expected_outcomes(self, outcomes: Iterable[Outcome]) -> "Expect":
+        return Expect(self.steps, tuple(outcomes))
+
     @asynccontextmanager
     async def http(
         self, url: str, *_extensions: ClientExtension
@@ -66,12 +71,36 @@ class Entry:
         self.steps.append(("listen",))
 
 
+@final
+class Expect:
+    """Records the outcomes the entry point expects when it enters the scope."""
+
+    def __init__(self, steps: list[Step], outcomes: tuple[Outcome, ...]) -> None:
+        self.steps = steps
+        self.outcomes = outcomes
+
+    def __enter__(self) -> Self:
+        self.steps.append(("expect", self.outcomes))
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
+        _ = (exc_type, exc, traceback)
+
+
 def record(
     monkeypatch: pytest.MonkeyPatch, server: FastMCP[None] | None = None
 ) -> list[Step]:
     fakes = Entry(server or create_server())
     monkeypatch.setattr("mcp_harness.telemetry.configure", fakes.configure)
     monkeypatch.setattr("logfire.instrument_pydantic_ai", fakes.instrument_pydantic_ai)
+    monkeypatch.setattr(
+        "mcp_harness.telemetry.ExpectedOutcomes", fakes.expected_outcomes
+    )
     monkeypatch.setattr(Session, "http", staticmethod(fakes.http))
     monkeypatch.setattr(connection, "RETRY_INTERVAL_SECONDS", 0.0)
     monkeypatch.setattr(Listener, "run", fakes.listen)
@@ -89,9 +118,11 @@ def test_main_configures_before_instrumenting_and_serving(
     assert steps == [
         ("configure", "server-agent"),
         ("instrument",),
+        ("expect", entry.EXPECTED_OUTCOMES),
         ("connect", "http://127.0.0.1:8000/mcp"),
         ("listen",),
     ]
+    assert entry.EXPECTED_OUTCOMES == (Outcome("events/stream", "-32000"),)
 
 
 def test_main_passes_environment(monkeypatch: pytest.MonkeyPatch) -> None:
