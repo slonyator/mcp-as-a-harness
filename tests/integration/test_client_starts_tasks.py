@@ -18,6 +18,7 @@ from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
 from fastmcp.tools import ToolResult
 from logfire.testing import CaptureLogfire
 from mcp_types import CallToolRequestParams
+from opentelemetry.sdk.trace import ReadableSpan
 from pydantic import TypeAdapter
 
 from mcp_harness import telemetry
@@ -107,25 +108,34 @@ def instrument_pydantic_ai(monkeypatch: pytest.MonkeyPatch) -> None:
     logfire.instrument_pydantic_ai()
 
 
-def span_names_by_trace(capfire: CaptureLogfire) -> dict[int, list[str]]:
-    names: dict[int, list[str]] = {}
-    for span in capfire.exporter.exported_spans:
-        context = span.get_span_context()
-        if (
-            context is not None
-            and (span.attributes or {}).get("logfire.span_type") != "pending_span"
-        ):
-            names.setdefault(context.trace_id, []).append(span.name)
-    return names
+def span_id_of(span: ReadableSpan) -> int:
+    context = span.get_span_context()
+    assert context is not None
+    span_id = context.span_id
+    assert isinstance(span_id, int)
+    return span_id
 
 
-def post_trace_ids(capfire: CaptureLogfire) -> list[int]:
-    ids: list[int] = []
-    for span in request_spans(capfire, "POST /tasks"):
-        context = span.get_span_context()
-        assert context is not None
-        ids.append(context.trace_id)
-    return ids
+def descendant_names(capfire: CaptureLogfire, root: ReadableSpan) -> list[str]:
+    """The names of the finished spans below `root`, however deep."""
+    spans = [
+        span
+        for span in capfire.exporter.exported_spans
+        if (span.attributes or {}).get("logfire.span_type") != "pending_span"
+    ]
+    below = {span_id_of(root)}
+    grew = True
+    while grew:
+        grew = False
+        for span in spans:
+            if (
+                span.parent is not None
+                and span.parent.span_id in below
+                and span_id_of(span) not in below
+            ):
+                below.add(span_id_of(span))
+                grew = True
+    return [span.name for span in spans if span_id_of(span) in below]
 
 
 async def post_text(served: Served, text: str) -> str:
@@ -179,14 +189,13 @@ async def test_overlapping_posts_start_their_own_tasks(
                     served.post_task({"text": "Second."}),
                 )
     ids = [SUBMISSION.validate_json(r.content).task_id for r in (first, second)]
-    by_trace = span_names_by_trace(capfire)
     assert [first.status_code, second.status_code] == [201, 201]
     assert len(set(ids)) == 2
     assert sorted(logged_task_ids(capfire, CREATED)) == sorted(ids)
-    traces = post_trace_ids(capfire)
-    assert len(set(traces)) == 2
-    for trace_id in traces:
-        names = by_trace[trace_id]
+    requests = request_spans(capfire, "POST /tasks")
+    assert len(requests) == 2
+    for request in requests:
+        names = descendant_names(capfire, request)
         assert names.count("MCP send server/discover") == 1
         assert names.count(f"MCP send tools/call {PROCESS_TASK}") == 1
 
