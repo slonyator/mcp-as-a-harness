@@ -10,20 +10,21 @@ Docker stack belong in `tests/e2e/`.
 
 ## File layout is an exact mirror of `src/mcp_harness/`
 
-Every source module has exactly one test file, name matched exactly
-(`src/mcp_harness/client/routes.py` →
-`tests/unit/client/test_routes.py`,
-`src/mcp_harness/contract.py` → `tests/unit/test_contract.py`); the test
-lives where the tested code lives, never in a file named after a feature,
-a test kind or an event. The only other Python files in the tree are a
-`conftest.py` and an `__init__.py` in a directory that mirrors a source
-package. A helper
-module that tests import lives in `tests/support/`, never here. A source
-module whose name starts with an underscore (`__init__.py`,
+Every source module has exactly one mirror: a test file, name matched
+exactly (`src/mcp_harness/client/routes.py` →
+`tests/unit/client/test_routes.py`, `src/mcp_harness/contract.py` →
+`tests/unit/test_contract.py`), or the test package that replaces it
+(below). The test lives where the tested code lives, never in a file or
+package named after a feature, a test kind or an event. The only other
+Python files in the tree are a `conftest.py` and an `__init__.py` in a
+directory that mirrors a source package or at the top of a mirror test
+package. A helper module that tests import lives in `tests/support/`,
+never here, and never as a `test_*.py` module of a mirror test package. A
+source module whose name starts with an underscore (`__init__.py`,
 `__main__.py`) has no mirror test module; entry points are proven in
 `tests/integration/`.
 
-- **One source module may be mirrored by a test package instead of one file.** `tests/unit/<pkg>/test_<mod>/` holds the `Test<Name>` classes of `<pkg>/<mod>.py` across its top-level `test_*.py` modules and replaces `test_<mod>.py`, never sits beside it.
+- **One source module may be mirrored by a test package instead of one file.** `tests/unit/<pkg>/test_<mod>/` holds the `Test<Name>` classes of `<pkg>/<mod>.py` across its top-level `test_*.py` modules, each named after an interface name it tests, and replaces `test_<mod>.py`, never sits beside it.
 
 ## One class per interface name
 
