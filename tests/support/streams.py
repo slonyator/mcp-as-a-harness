@@ -9,7 +9,7 @@ from fastmcp import Client
 from fastmcp.client.transports import ClientTransport
 from fastmcp_events import EventOccurrence
 from mcp import MCPError
-from mcp.types import INVALID_REQUEST
+from mcp.types import INTERNAL_ERROR, INVALID_REQUEST
 
 from mcp_harness.contract import Unconfirmed, subscribe
 
@@ -53,6 +53,17 @@ class Rejecting[TransportT: ClientTransport](Ending[TransportT]):
         for occurrence in tuple[EventOccurrence, ...]():
             yield occurrence
         raise MCPError(INVALID_REQUEST, "events/stream rejected")
+
+
+@final
+class ErrorResponding[TransportT: ClientTransport](Ending[TransportT]):
+    """A stream whose request got an HTTP error status without a JSON-RPC body."""
+
+    @override
+    async def __aiter__(self) -> AsyncGenerator[EventOccurrence]:
+        for occurrence in tuple[EventOccurrence, ...]():
+            yield occurrence
+        raise MCPError(INTERNAL_ERROR, "Server returned an error response")
 
 
 @final

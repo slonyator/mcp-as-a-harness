@@ -48,6 +48,9 @@ the server stays away.
 CLOSED_MESSAGE: Final = "Connection closed"
 """What the SDK answers a request that was open when its connection closed."""
 
+ERROR_RESPONSE_MESSAGE: Final = "Server returned an error response"
+"""What the SDK answers a request whose HTTP response was an error status without a JSON-RPC body."""
+
 LOST_ERRORS: Final = (
     RuntimeError,
     httpx2.TransportError,

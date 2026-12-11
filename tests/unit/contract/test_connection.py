@@ -1,4 +1,5 @@
 import asyncio
+from collections.abc import Sequence
 from contextlib import (
     suppress,
 )
@@ -12,7 +13,12 @@ from fastmcp_events import (
     EventSubscription,
 )
 from logfire.testing import CaptureLogfire
+import mcp_types
+from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
+from fastmcp.tools import Tool
+from mcp import MCPError
 from mcp.client.extension import ClientExtension
+from mcp.types import INTERNAL_ERROR
 
 from mcp_harness.contract import (
     COMPLETE_TASK,
@@ -26,11 +32,13 @@ from mcp_harness.contract import (
     subscribe,
 )
 from mcp_harness.contract.connection import (
+    ERROR_RESPONSE_MESSAGE,
     PROTOCOL_ERROR,
     Loss,
     Session,
     UnavailableError,
 )
+from mcp_harness.mcp_server import create_server
 from tests.conftest import EVENT_TIMEOUT, tolerate_unclosed_push_stream
 from tests.spans import logs
 from tests.support.client import (
@@ -63,8 +71,8 @@ from tests.support.sessions import (
     tool_names,
     worker,
 )
-from tests.support.streams import Ending, Failing, Gated, Rejecting
-from tests.support.unreachable import STALL, silent_app, stalling_app
+from tests.support.streams import Ending, ErrorResponding, Failing, Gated, Rejecting
+from tests.support.unreachable import STALL, error_responses, silent_app, stalling_app
 
 STALL_TIMEOUT: Final = 0.2
 TIMED_OUT: Final = "Request 'tools/call' timed out"
@@ -76,6 +84,25 @@ pytestmark = [
         "ignore:Unclosed <MemoryObjectSendStream:ResourceWarning"
     ),
 ]
+
+
+async def serve_error_responses(
+    mcp: RestartableMcpServer, method: str, *, count: int
+) -> None:
+    await mcp.stop()
+    app = create_server().http_app(path="/mcp")
+    await mcp.start(error_responses(app, method, count=count))
+
+
+class InternalError(Middleware):
+    """Answer every `tools/list` with the server's own -32603."""
+
+    async def on_list_tools(
+        self,
+        context: MiddlewareContext[mcp_types.ListToolsRequest],
+        call_next: CallNext[mcp_types.ListToolsRequest, Sequence[Tool]],
+    ) -> Sequence[Tool]:
+        raise MCPError(INTERNAL_ERROR, "internal for test")
 
 
 class TestHttp:
@@ -372,6 +399,45 @@ class TestCall:
         assert replacement_connected
         assert connection_logs(capfire) == [(LOST, WARN, None), (REOPENED, INFO, 1)]
 
+    @pytest.mark.asyncio
+    async def test_replaces_a_client_answered_with_an_error_response(
+        self, capfire: CaptureLogfire
+    ) -> None:
+        runs: list[HttpClient] = []
+
+        async def operation(client: HttpClient) -> set[str]:
+            runs.append(client)
+            return await tool_names(client)
+
+        async with RestartableMcpServer() as mcp:
+            await serve_error_responses(mcp, "tools/list", count=1)
+            async with session_on(mcp, attempts=3) as session:
+                names = await session.call(operation)
+        assert names == {CREATE_TASK, GET_TASK, COMPLETE_TASK, PROCESS_TASK, FAIL_TASK}
+        assert runs[1] is not runs[0]
+        assert connection_logs(capfire) == [(LOST, WARN, None), (REOPENED, INFO, 1)]
+
+    @pytest.mark.asyncio
+    async def test_passes_on_a_servers_own_internal_error(
+        self, capfire: CaptureLogfire
+    ) -> None:
+        runs: list[HttpClient] = []
+
+        async def operation(client: HttpClient) -> set[str]:
+            runs.append(client)
+            return await tool_names(client)
+
+        server = create_server()
+        server.add_middleware(InternalError())
+        async with RestartableMcpServer() as mcp:
+            await mcp.stop()
+            await mcp.start(server.http_app(path="/mcp"))
+            async with session_on(mcp, attempts=3) as session:
+                with pytest.raises(PROTOCOL_ERROR, match="internal for test"):
+                    _: set[str] = await session.call(operation)
+        assert len(runs) == 1
+        assert connection_logs(capfire) == []
+
 
 class TestRepeat:
     @pytest.mark.asyncio
@@ -479,6 +545,36 @@ class TestRepeat:
         assert losses == []
         assert connection_logs(capfire) == []
 
+    @pytest.mark.asyncio
+    async def test_counts_an_error_response_as_a_loss(self) -> None:
+        runs: list[HttpClient] = []
+        losses: list[Exception] = []
+
+        async def operation(client: HttpClient) -> set[str]:
+            runs.append(client)
+            return await tool_names(client)
+
+        async with RestartableMcpServer() as mcp:
+            await serve_error_responses(mcp, "tools/list", count=1)
+            async with session_on(mcp, attempts=3) as session:
+                names = await session.repeat(operation, lost=losses.append)
+        assert STALL not in names
+        assert [str(error) for error in losses] == [ERROR_RESPONSE_MESSAGE]
+        assert len(runs) == 2
+        assert runs[1] is not runs[0]
+
+    @pytest.mark.asyncio
+    async def test_gives_up_after_as_many_error_responses_as_connect_attempts(
+        self,
+    ) -> None:
+        losses: list[Exception] = []
+        async with RestartableMcpServer() as mcp:
+            await serve_error_responses(mcp, "tools/list", count=3)
+            async with session_on(mcp, attempts=3) as session:
+                with pytest.raises(UnavailableError, match="lost 3 times in a row"):
+                    _: set[str] = await session.repeat(tool_names, lost=losses.append)
+        assert [str(error) for error in losses] == [ERROR_RESPONSE_MESSAGE] * 3
+
 
 class TestOnce:
     @pytest.mark.asyncio
@@ -506,7 +602,7 @@ class TestOnce:
         assert connection_logs(capfire) == []
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("case", ["timeout", "closed"])
+    @pytest.mark.parametrize("case", ["timeout", "closed", "error response"])
     async def test_marks_a_lost_client_and_gives_up_without_rerunning(
         self, case: str, capfire: CaptureLogfire
     ) -> None:
@@ -515,13 +611,15 @@ class TestOnce:
             async with RestartableMcpServer() as mcp:
                 if case == "timeout":
                     await serve_stalling(mcp)
+                if case == "error response":
+                    await serve_error_responses(mcp, "tools/list", count=1)
                 async with session_on(mcp, timeout=STALL_TIMEOUT) as session:
 
                     async def operation(client: HttpClient) -> set[str]:
                         runs.append(client)
                         if case == "timeout":
                             _ = await stall_on(client)
-                        else:
+                        elif case == "closed":
                             await stop_under_open_feed(session, mcp)
                             await mcp.start()
                         return await tool_names(client)
@@ -834,6 +932,31 @@ class TestFollow:
             ):
                 async with asyncio.timeout(EVENT_TIMEOUT):
                     await drain(aiter(feed))
+
+    @pytest.mark.parametrize("on_loss", ["resume", "end"])
+    @pytest.mark.asyncio
+    async def test_raises_an_error_response_on_its_stream(
+        self, monkeypatch: pytest.MonkeyPatch, capfire: CaptureLogfire, on_loss: Loss
+    ) -> None:
+        subscribed: list[HttpClient] = []
+
+        def answered_with_an_error_response(
+            client: HttpClient, event_type: str, *, cursor: str | None
+        ) -> ErrorResponding[StreamableHttpTransport]:
+            subscribed.append(client)
+            return ErrorResponding(client, event_type, cursor=cursor)
+
+        monkeypatch.setattr(connection, "subscribe", answered_with_an_error_response)
+        async with RestartableMcpServer() as mcp, session_on(mcp) as session:
+            first = await session.call(identity)
+            feed = await session.follow(TASK_CREATED, on_loss=on_loss)
+            with pytest.raises(PROTOCOL_ERROR, match=ERROR_RESPONSE_MESSAGE):
+                async with asyncio.timeout(EVENT_TIMEOUT):
+                    await drain(aiter(feed))
+            current = await session.call(identity)
+        assert len(subscribed) == 1
+        assert connection_logs(capfire) == []
+        assert current is first
 
     @pytest.mark.asyncio
     async def test_ends_when_its_stream_fails_with_a_lost_client(
