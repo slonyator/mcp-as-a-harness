@@ -3,12 +3,13 @@
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import aclosing
 from functools import partial
-from typing import Protocol, final
+from typing import Final, Literal, Protocol, final
 
 from fastmcp import Client
 from fastmcp.client.transports import ClientTransport
 from fastmcp.exceptions import ToolError
 from fastmcp_events import EventOccurrence
+from pydantic import BaseModel
 
 from mcp_harness.contract import (
     GET_TASK,
@@ -17,10 +18,24 @@ from mcp_harness.contract import (
     Loss,
     Session,
     Task,
+    TaskResult,
     get_task_arguments,
     task_completed_from,
     task_from_result,
 )
+
+
+TIMEOUT_SECONDS: Final = 10.0
+"""The bound of every MCP request the client agent makes."""
+
+
+class Snapshot(BaseModel):
+    """What the client agent knows about one Task: the GET body and a frame."""
+
+    task_id: str
+    status: Literal["working", "completed", "failed", "cancelled"]
+    result: TaskResult | None = None
+    error: str | None = None
 
 
 class UnreadableError(Exception):
@@ -70,6 +85,24 @@ class TaskServer:
         self._feed: Callable[[Loss], Awaitable[Occurrences]] = partial(
             self._feed_on, session
         )
+
+    async def start[TransportT: ClientTransport](
+        self, client: Client[TransportT], description: str
+    ) -> str:
+        """Start process_task as an MCP Task on `client` and return its id."""
+        raise NotImplementedError
+
+    async def read(self, task_id: str) -> Snapshot:
+        """Read a Task this service started, once, within `TIMEOUT_SECONDS`.
+
+        Raises:
+            NotFoundError: This service never started it, or the server forgot it.
+        """
+        raise NotImplementedError
+
+    async def poll(self, task_id: str) -> tuple[Snapshot, float]:
+        """Read a Task this service started; also return the pause before the next."""
+        raise NotImplementedError
 
     async def get(self, task_id: str) -> Task:
         """Call get_task on the server."""
