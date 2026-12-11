@@ -313,6 +313,25 @@ class TestOnStart:
             fail_named("child", None, RuntimeError("under an older run"))
         assert_error(finished(capfire, "child"), "RuntimeError")
 
+    @pytest.mark.parametrize("code", [CLOSED, INVALID], ids=["matched", "unmatched"])
+    def test_a_second_end_replays_nothing(
+        self, capfire: CaptureLogfire, caplog: pytest.LogCaptureFixture, code: str
+    ) -> None:
+        with ExpectedOutcomes(LOST_STREAM):
+            span = trace.get_tracer("test").start_span(
+                "request", attributes={"mcp.method.name": STREAM}
+            )
+        span.set_attribute("rpc.response.status_code", code)
+        span.record_exception(MCPError(int(code), "failed"))
+        span.set_status(StatusCode.ERROR, "failed")
+        span.end()
+        with caplog.at_level("WARNING", logger="opentelemetry.sdk.trace"):
+            span.end()
+        assert [record.getMessage() for record in caplog.records] == [
+            "Calling end() on an ended span."
+        ]
+        assert len(finished(capfire).events) == (0 if code == CLOSED else 1)
+
     def test_an_outcome_without_an_end_field_is_rejected(self) -> None:
         with pytest.raises(ValueError, match="code, message or raised"):
             _ = Outcome(name="x")
