@@ -1,0 +1,330 @@
+"""The event agent hands every outcome back, and an expected one is no error.
+
+The MCP server is real: Streamable HTTP on a loopback port. The event agent is
+wired as its entry point wires it, with its expected outcomes installed.
+"""
+
+import asyncio
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
+from typing import Final
+
+import logfire
+import pytest
+from logfire.testing import CaptureLogfire
+from opentelemetry import trace
+from opentelemetry.sdk.trace import ReadableSpan
+from opentelemetry.trace import SpanKind, StatusCode
+from pydantic_ai.messages import ModelMessage, ModelResponse
+from pydantic_ai.models.function import AgentInfo, FunctionModel
+
+from mcp_harness import telemetry
+from mcp_harness.contract import Session, TaskResult, connection
+from mcp_harness.mcp_server import create_server
+from mcp_harness.server_agent import __main__ as entry
+from mcp_harness.server_agent.tasks import Agent
+from tests.conftest import tolerate_unclosed_push_stream
+from tests.spans import error_records, exception_types, is_error, logs
+from tests.support.client import WARN, wait_for_logs
+from tests.support.hand_backs import Fault, faulty_app
+from tests.support.http_server import RestartableMcpServer
+from tests.support.server_agent import (
+    RESULT,
+    RecordingModel,
+    connect_agent,
+    created_occurrences,
+    event_agent,
+    started,
+    stop_on_first_prompt,
+    wait_for_completed,
+    wait_for_pending,
+)
+from tests.support.tasks import (
+    ended,
+    hand_back,
+    hand_back_failure,
+    outcome_of,
+    start_task,
+    text_of,
+)
+
+pytestmark = [
+    pytest.mark.asyncio,
+    pytest.mark.filterwarnings(
+        "ignore:Unclosed <MemoryObjectSendStream:ResourceWarning"
+    ),
+]
+
+HAND_BACK_SECONDS: Final = 0.2
+RETRY_SECONDS: Final = 0.05
+EARLIER: Final = TaskResult(summary="Done earlier.", keywords=["x", "y", "z"])
+RUN_SPANS: Final = ("agent run {task_id}", "invoke_agent agent", "chat function:")
+COMPLETE: Final = "tools/call complete_task"
+SEND_COMPLETE: Final = "MCP send tools/call complete_task"
+
+
+class UncaughtError(LookupError):
+    """A failure of a type the event agent does not catch."""
+
+
+@pytest.fixture(name="instrumented")
+def instrument_pydantic_ai(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Turn on the Pydantic AI instrumentation the entry point turns on.
+
+    Teardown restores the default every later agent starts with.
+    """
+    monkeypatch.setattr("pydantic_ai.Agent._instrument_default", False)
+    logfire.instrument_pydantic_ai()
+
+
+def finished(capfire: CaptureLogfire, prefix: str) -> list[ReadableSpan]:
+    return [
+        span
+        for span in capfire.exporter.exported_spans
+        if span.name.startswith(prefix)
+        and (span.attributes or {}).get("logfire.span_type") != "pending_span"
+    ]
+
+
+def client_spans(capfire: CaptureLogfire, name: str) -> list[ReadableSpan]:
+    return [
+        span
+        for span in finished(capfire, name)
+        if span.name == name and span.kind is SpanKind.CLIENT
+    ]
+
+
+def code(span: ReadableSpan) -> str | None:
+    value = (span.attributes or {}).get("rpc.response.status_code")
+    return None if value is None else str(value)
+
+
+def failed_hand_back(capfire: CaptureLogfire, name: str) -> ReadableSpan:
+    """The one hand-back call called `name` that did not answer normally."""
+    [span] = [
+        span
+        for span in client_spans(capfire, name)
+        if span.events
+        or span.status.status_code is not StatusCode.UNSET
+        or (span.attributes or {}).get("logfire.level_num") == WARN
+    ]
+    return span
+
+
+def assert_warning(span: ReadableSpan) -> None:
+    assert (span.attributes or {}).get("logfire.level_num") == WARN
+    assert span.status.status_code is StatusCode.UNSET
+    assert exception_types(span) == []
+
+
+def error_names(capfire: CaptureLogfire) -> list[str]:
+    return [span.name for span in error_records(capfire)]
+
+
+@asynccontextmanager
+async def serving(
+    capfire: CaptureLogfire, agent: Agent, fault: Fault | None = None
+) -> AsyncGenerator[RestartableMcpServer]:
+    """Serve an MCP server, with `fault` on its first hand-back, to the agent."""
+    with (
+        telemetry.ExpectedOutcomes(entry.EXPECTED_OUTCOMES),
+        tolerate_unclosed_push_stream(),
+    ):
+        async with RestartableMcpServer() as mcp:
+            if fault is not None:
+                await mcp.stop()
+                await mcp.start(faulty_app(fault))
+            async with event_agent(mcp, agent):
+                await wait_for_logs(capfire, "subscribed to {event_type}", 1)
+                yield mcp
+
+
+@pytest.mark.usefixtures("instrumented")
+@pytest.mark.parametrize(
+    ("error", "text"),
+    [
+        (RuntimeError("model unavailable"), "model unavailable"),
+        (RuntimeError(), "RuntimeError"),
+    ],
+    ids=["message", "empty"],
+)
+async def test_a_failed_run_is_handed_back_and_exports_one_error(
+    capfire: CaptureLogfire, error: RuntimeError, text: str
+) -> None:
+    model = RecordingModel(fail_on="Will fail.", error=error)
+    async with (
+        serving(capfire, model.agent()) as mcp,
+        Session.http(mcp.url) as client,
+    ):
+        task = await start_task(client, "Will fail.")
+        outcome = outcome_of(await ended(task))
+    assert outcome.is_error
+    assert outcome.text == text
+    [failed] = error_records(capfire)
+    assert (failed.attributes or {}).get("logfire.msg_template") == (
+        "task failed {task_id}"
+    )
+    assert exception_types(failed) == ["RuntimeError"]
+    for name in RUN_SPANS:
+        [span] = finished(capfire, name)
+        assert_warning(span)
+
+
+@pytest.mark.usefixtures("instrumented")
+async def test_a_run_that_fails_with_an_uncaught_type_stays_an_error(
+    capfire: CaptureLogfire,
+) -> None:
+    model = RecordingModel(fail_on="Will fail.", error=UncaughtError("unexpected"))
+    with (
+        telemetry.ExpectedOutcomes(entry.EXPECTED_OUTCOMES),
+        tolerate_unclosed_push_stream(),
+    ):
+        async with connect_agent(create_server()) as client:
+            [(occurrence, _)] = await created_occurrences(client, ["Will fail."])
+            with pytest.raises(UncaughtError):
+                await model.agent().process(client, occurrence)
+    for name in RUN_SPANS:
+        [span] = finished(capfire, name)
+        assert is_error(span)
+
+
+async def test_an_unreachable_server_is_a_warning_and_the_agent_continues(
+    capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(connection, "RETRY_INTERVAL_SECONDS", RETRY_SECONDS)
+    model = RecordingModel()
+    with (
+        telemetry.ExpectedOutcomes(entry.EXPECTED_OUTCOMES),
+        tolerate_unclosed_push_stream(),
+    ):
+        async with RestartableMcpServer() as mcp:
+            agent = Agent(FunctionModel(stop_on_first_prompt(mcp, model, stop=True)))
+            async with event_agent(mcp, agent):
+                await wait_for_logs(capfire, "subscribed to {event_type}", 1)
+                _ = await started(mcp, "First.")
+                await wait_for_logs(capfire, "hand-back failed {task_id}", 1)
+                await mcp.start()
+                await wait_for_pending(capfire, "events/stream", 2)
+                second = await started(mcp, "Second.")
+                await wait_for_completed(capfire, second)
+    [failed] = logs(capfire, "hand-back failed {task_id}")
+    assert_warning(failed)
+    span = failed_hand_back(capfire, COMPLETE)
+    assert code(span) == "-32000"
+    assert_warning(span)
+    assert error_names(capfire) == []
+
+
+async def test_a_dropped_response_is_a_warning_and_the_task_keeps_its_result(
+    capfire: CaptureLogfire,
+) -> None:
+    async with (
+        serving(capfire, RecordingModel().agent(), Fault.CUT) as mcp,
+        Session.http(mcp.url) as client,
+    ):
+        task = await start_task(client)
+        outcome = outcome_of(await ended(task))
+        await wait_for_logs(capfire, "hand-back failed {task_id}", 1)
+    assert not outcome.is_error
+    assert outcome.structured_content == RESULT
+    [failed] = logs(capfire, "hand-back failed {task_id}")
+    assert_warning(failed)
+    span = failed_hand_back(capfire, COMPLETE)
+    assert code(span) == "-32000"
+    assert_warning(span)
+    assert error_names(capfire) == []
+
+
+async def test_a_timed_out_hand_back_is_a_warning(capfire: CaptureLogfire) -> None:
+    timed = Agent(FunctionModel(RecordingModel()), hand_back_seconds=HAND_BACK_SECONDS)
+    async with (
+        serving(capfire, timed, Fault.STALL) as mcp,
+        Session.http(mcp.url) as client,
+    ):
+        task = await start_task(client)
+        outcome = outcome_of(await ended(task))
+        await wait_for_logs(capfire, "hand-back failed {task_id}", 1)
+    assert outcome.structured_content == RESULT
+    span = failed_hand_back(capfire, COMPLETE)
+    assert code(span) == "-32001"
+    assert_warning(span)
+    assert_warning(failed_hand_back(capfire, SEND_COMPLETE))
+    assert error_names(capfire) == []
+
+
+async def test_a_rejected_hand_back_is_a_warning(capfire: CaptureLogfire) -> None:
+    gate = asyncio.Event()
+    model = RecordingModel()
+
+    async def held(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        _ = await gate.wait()
+        return model(messages, info)
+
+    async with (
+        serving(capfire, Agent(FunctionModel(held))) as mcp,
+        Session.http(mcp.url) as client,
+    ):
+        task = await start_task(client)
+        await wait_for_logs(capfire, "skill loaded {skill_uri} for {task_id}", 1)
+        _ = await hand_back(client, task.task_id, EARLIER)
+        gate.set()
+        await wait_for_logs(capfire, "hand-back rejected {task_id}", 1)
+        outcome = outcome_of(await ended(task))
+    assert outcome.structured_content == EARLIER
+    [rejected] = logs(capfire, "hand-back rejected {task_id}")
+    assert (rejected.attributes or {}).get("logfire.level_num") == WARN
+    assert_warning(failed_hand_back(capfire, COMPLETE))
+    assert error_names(capfire) == []
+
+
+async def test_another_tool_error_on_a_hand_back_stays_an_error(
+    capfire: CaptureLogfire,
+) -> None:
+    async with (
+        serving(capfire, RecordingModel().agent()) as mcp,
+        Session.http(mcp.url) as client,
+    ):
+        refused = await hand_back_failure(client, "no-such-task", "")
+    assert refused.is_error
+    assert "not waiting" not in text_of(refused)
+    [span] = client_spans(capfire, "tools/call fail_task")
+    assert is_error(span)
+
+
+async def test_a_server_error_response_on_a_hand_back_stays_an_error(
+    capfire: CaptureLogfire,
+) -> None:
+    async with (
+        serving(capfire, RecordingModel().agent(), Fault.FAIL) as mcp,
+        Session.http(mcp.url) as client,
+    ):
+        _ = await start_task(client)
+        await wait_for_logs(capfire, "hand-back failed {task_id}", 1)
+    [failed] = logs(capfire, "hand-back failed {task_id}")
+    assert_warning(failed)
+    for name in (COMPLETE, SEND_COMPLETE):
+        [span] = client_spans(capfire, name)
+        assert code(span) == "-32603"
+        assert is_error(span)
+
+
+@pytest.mark.parametrize("closed", ["-32000", "-32001"])
+async def test_a_hand_back_code_with_an_unrelated_exception_stays_an_error(
+    capfire: CaptureLogfire, closed: str
+) -> None:
+    with (
+        telemetry.ExpectedOutcomes(entry.EXPECTED_OUTCOMES),
+        pytest.raises(ValueError, match="unrelated"),
+    ):
+        fail_hand_back(closed)
+    [ended_span] = finished(capfire, COMPLETE)
+    assert is_error(ended_span)
+    assert exception_types(ended_span) == ["ValueError"]
+
+
+def fail_hand_back(closed: str) -> None:
+    """End a hand-back span with a hand-back code but an unrelated exception."""
+    with trace.get_tracer("test").start_as_current_span(COMPLETE) as span:
+        span.set_attribute("rpc.response.status_code", closed)
+        msg = "unrelated"
+        raise ValueError(msg)

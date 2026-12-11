@@ -19,8 +19,6 @@ from fastmcp.tools import ToolResult
 from fastmcp_events import EventsClientExtension
 from logfire.testing import CaptureLogfire
 from mcp_types import CallToolRequestParams
-from opentelemetry.sdk.trace import ReadableSpan
-from opentelemetry.trace import StatusCode
 from pydantic import TypeAdapter
 
 from mcp_harness.client.api import App
@@ -35,10 +33,9 @@ from mcp_harness.contract import (
 )
 from mcp_harness.mcp_server import create_server
 from tests.conftest import EVENT_TIMEOUT, tolerate_unclosed_push_stream
-from tests.spans import logs
+from tests.spans import error_records, is_error, logs
 from tests.support.asgi import Served, serving
 from tests.support.client import (
-    ERROR,
     INFO,
     LOST,
     REOPENED,
@@ -251,29 +248,6 @@ async def test_a_server_that_answers_with_an_http_error_gets_503_then_recovers(
     assert_unavailable(refused)
     assert_unavailable(followed)
     assert recovered.status_code == 404
-
-
-def is_error(span: ReadableSpan) -> bool:
-    attributes = span.attributes or {}
-    level = attributes.get("logfire.level_num")
-    return (
-        span.status.status_code is StatusCode.ERROR
-        or (isinstance(level, int) and level >= ERROR)
-        or any(event.name == "exception" for event in span.events)
-    )
-
-
-def error_records(capfire: CaptureLogfire) -> list[str]:
-    """The finished spans and logs the client agent and its MCP client record
-    as errors or with an exception.
-
-    """
-    return [
-        span.name
-        for span in capfire.exporter.exported_spans
-        if (span.attributes or {}).get("logfire.span_type") != "pending_span"
-        and is_error(span)
-    ]
 
 
 async def test_a_server_restart_leaves_no_error_level_record(

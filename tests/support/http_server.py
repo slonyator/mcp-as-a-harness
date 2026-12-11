@@ -10,6 +10,7 @@ from starlette.applications import Starlette
 from mcp_harness.mcp_server import create_server
 from tests.conftest import EVENT_TIMEOUT
 from tests.e2e.stack import free_port
+from tests.support.asgi import ASGIApp
 
 STARTUP_POLLS: Final = 500
 STARTUP_POLL_SECONDS: Final = 0.01
@@ -46,7 +47,7 @@ class RestartableMcpServer:
     ) -> None:
         await self.stop()
 
-    async def start(self, app: Starlette | None = None) -> None:
+    async def start(self, app: Starlette | ASGIApp | None = None) -> None:
         """Serve `app`, by default a new MCP server that knows no earlier task."""
         config = uvicorn.Config(
             app or create_server().http_app(path="/mcp"),
