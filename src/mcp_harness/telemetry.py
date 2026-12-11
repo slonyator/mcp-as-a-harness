@@ -160,6 +160,8 @@ class _Held:
                     self.add_event(event.name, event.attributes, event.timestamp)
                 if self.status is not None:
                     self.set_status(*self.status)
+        self.status = None
+        self.events.clear()
         self.end(end_time)
 
 
