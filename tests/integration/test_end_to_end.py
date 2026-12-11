@@ -20,13 +20,14 @@ from mcp_harness.contract import Session
 from mcp_harness.mcp_server import create_server
 from mcp_harness.server_agent.events import Listener
 from tests.conftest import EVENT_TIMEOUT, connect, tolerate_unclosed_push_stream
-from tests.spans import error_records, logs, server_span
+from tests.spans import error_records, logs
 from tests.support.asgi import serving
 from tests.support.client import (
     REPLY,
     FastPolls,
     StartTaskModel,
     instrumentation_undone,
+    request_spans,
     wait_for_logs,
 )
 from tests.support.server_agent import RESULT, RecordingModel, connect_agent
@@ -143,7 +144,7 @@ async def test_posted_text_is_processed_and_streamed(
             gate.set()
             event = await stream.next_event()
             fetched = await served.http.get(f"/tasks/{task_id}")
-    request = server_span(capfire, "POST /tasks")
+    [request] = request_spans(capfire, "POST /tasks")
     span = wait_span(capfire, task_id)
     assert posted.status_code == 201
     assert STRINGS.validate_json(posted.content)["reply"] == REPLY

@@ -101,12 +101,14 @@ def instrumented(app: FastAPI) -> Generator[None]:
         yield
 
 
-def request_spans(capfire: CaptureLogfire) -> list[ReadableSpan]:
-    """The exported, finished `GET /events` request spans."""
+def request_spans(
+    capfire: CaptureLogfire, name: str = REQUEST_SPAN
+) -> list[ReadableSpan]:
+    """The exported, finished request spans called `name`, `GET /events` by default."""
     return [
         span
         for span in capfire.exporter.exported_spans
-        if span.name == REQUEST_SPAN
+        if span.name == name
         and span.instrumentation_scope is not None
         and (span.instrumentation_scope.name == INSTRUMENTATION)
         and (span.attributes is not None)

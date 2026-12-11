@@ -18,7 +18,6 @@ from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
 from fastmcp.tools import ToolResult
 from logfire.testing import CaptureLogfire
 from mcp_types import CallToolRequestParams
-from opentelemetry.trace import SpanKind
 from pydantic import TypeAdapter
 
 from mcp_harness import telemetry
@@ -38,6 +37,7 @@ from tests.support.client import (
     StartTaskModel,
     instrumentation_undone,
     logged_task_ids,
+    request_spans,
     wait_for_logs,
 )
 from tests.support.http_server import RestartableMcpServer
@@ -121,15 +121,10 @@ def span_names_by_trace(capfire: CaptureLogfire) -> dict[int, list[str]]:
 
 def post_trace_ids(capfire: CaptureLogfire) -> list[int]:
     ids: list[int] = []
-    for span in capfire.exporter.exported_spans:
+    for span in request_spans(capfire, "POST /tasks"):
         context = span.get_span_context()
-        if (
-            span.name == "POST /tasks"
-            and span.kind is SpanKind.SERVER
-            and context is not None
-            and (span.attributes or {}).get("logfire.span_type") != "pending_span"
-        ):
-            ids.append(context.trace_id)
+        assert context is not None
+        ids.append(context.trace_id)
     return ids
 
 
