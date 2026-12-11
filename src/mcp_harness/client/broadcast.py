@@ -61,7 +61,7 @@ class Waits:
             raise StoppedError
         task_id = await server.start(client, description)
         scope = anyio.CancelScope()
-        wait = asyncio.create_task(self._follow(server, task_id, link, scope))
+        wait = asyncio.create_task(self._run_wait(server, task_id, link, scope))
         self._waits[wait] = scope
         wait.add_done_callback(self._ended)
         return task_id
@@ -98,7 +98,7 @@ class Waits:
                 with suppress(Exception):
                     await wait
 
-    async def _follow(
+    async def _run_wait(
         self,
         server: TaskServer,
         task_id: str,
