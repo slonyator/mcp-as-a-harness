@@ -12,6 +12,7 @@ from typing import Final
 import logfire
 import pytest
 from logfire.testing import CaptureLogfire
+from opentelemetry import trace
 from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.trace import SpanKind, StatusCode
 from pydantic_ai.messages import ModelMessage, ModelResponse
@@ -305,3 +306,25 @@ async def test_a_server_error_response_on_a_hand_back_stays_an_error(
         [span] = client_spans(capfire, name)
         assert code(span) == "-32603"
         assert is_error(span)
+
+
+@pytest.mark.parametrize("closed", ["-32000", "-32001"])
+async def test_a_hand_back_code_with_an_unrelated_exception_stays_an_error(
+    capfire: CaptureLogfire, closed: str
+) -> None:
+    with (
+        telemetry.ExpectedOutcomes(entry.EXPECTED_OUTCOMES),
+        pytest.raises(ValueError, match="unrelated"),
+    ):
+        fail_hand_back(closed)
+    [ended_span] = finished(capfire, COMPLETE)
+    assert is_error(ended_span)
+    assert exception_types(ended_span) == ["ValueError"]
+
+
+def fail_hand_back(closed: str) -> None:
+    """End a hand-back span with a hand-back code but an unrelated exception."""
+    with trace.get_tracer("test").start_as_current_span(COMPLETE) as span:
+        span.set_attribute("rpc.response.status_code", closed)
+        msg = "unrelated"
+        raise ValueError(msg)
