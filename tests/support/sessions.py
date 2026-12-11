@@ -20,13 +20,23 @@ from opentelemetry.util.types import AttributeValue
 
 from mcp_harness.contract import TASK_CREATED, connection, subscribe, task_created_from
 from mcp_harness.contract.connection import Session
-from tests.conftest import EVENT_TIMEOUT
+from mcp_harness.mcp_server import create_server
+from tests.conftest import EVENT_TIMEOUT, tolerate_unclosed_push_stream
+from tests.support.client import INFO, LOST, REOPENED, WARN
 from tests.support.http_server import RestartableMcpServer
-from tests.support.unreachable import STALL, stalling_app
+from tests.support.unreachable import STALL, error_responses, stalling_app
 
 type HttpClient = Client[StreamableHttpTransport]
 
 POLL_SECONDS: Final = 0.01
+STALL_TIMEOUT: Final = 0.2
+GIVE_UP: Final = "could not connect to the MCP server after 3 attempts"
+RECONNECTED_TWICE: Final = [
+    (LOST, WARN, None),
+    (REOPENED, INFO, 1),
+    (LOST, WARN, None),
+    (REOPENED, INFO, 1),
+]
 
 
 def worker(mcp: RestartableMcpServer) -> AbstractAsyncContextManager[HttpClient]:
@@ -48,6 +58,40 @@ def session_on(
     return Session(connect, attempts=attempts, sleep=sleep)
 
 
+async def serve_error_responses(
+    mcp: RestartableMcpServer, method: str, *, count: int
+) -> None:
+    await mcp.stop()
+    app = create_server().http_app(path="/mcp")
+    await mcp.start(error_responses(app, method, count=count))
+
+
+@asynccontextmanager
+async def error_responding_session(
+    method: str, *, count: int
+) -> AsyncGenerator[Session[StreamableHttpTransport]]:
+    """A session of three attempts on a server whose next `count` `method`
+    requests get an HTTP error response."""
+    async with RestartableMcpServer() as mcp:
+        await serve_error_responses(mcp, method, count=count)
+        async with session_on(mcp, attempts=3) as session:
+            yield session
+
+
+@asynccontextmanager
+async def session_and_worker() -> AsyncGenerator[
+    tuple[Session[StreamableHttpTransport], HttpClient]
+]:
+    """A session and a separate worker client on one server."""
+    with tolerate_unclosed_push_stream():
+        async with (
+            RestartableMcpServer() as mcp,
+            session_on(mcp) as session,
+            worker(mcp) as other,
+        ):
+            yield session, other
+
+
 async def serve_stalling(mcp: RestartableMcpServer) -> None:
     await mcp.stop()
     await mcp.start(stalling_app())
@@ -62,6 +106,18 @@ async def tool_names[TransportT: ClientTransport](
     client: Client[TransportT],
 ) -> set[str]:
     return {tool.name for tool in await client.list_tools()}
+
+
+def recording_tool_names(
+    runs: list[HttpClient],
+) -> Callable[[HttpClient], Awaitable[set[str]]]:
+    """An operation that records its client in `runs` and lists the tool names."""
+
+    async def operation(client: HttpClient) -> set[str]:
+        runs.append(client)
+        return await tool_names(client)
+
+    return operation
 
 
 async def identity(client: HttpClient) -> HttpClient:
@@ -109,6 +165,19 @@ def attempt_of(
 ) -> tuple[AttributeValue | None, AttributeValue | None]:
     assert log.attributes is not None
     return (log.attributes.get("attempt"), log.attributes.get("logfire.level_num"))
+
+
+@final
+class HeldSleep:
+    """A sleep that sets `entered` and returns once `release` is set."""
+
+    def __init__(self) -> None:
+        self.entered = asyncio.Event()
+        self.release = asyncio.Event()
+
+    async def __call__(self, _seconds: float) -> None:
+        self.entered.set()
+        _ = await self.release.wait()
 
 
 @final

@@ -363,7 +363,9 @@ class TestGaps:
 
         assert len(InterfaceScan(repo.root).gaps()) == 3
 
-    def test_classes_of_a_split_test_package_do_not_count(self, repo: FakeRepo) -> None:
+    def test_classes_of_a_mirror_test_package_count_together(
+        self, repo: FakeRepo
+    ) -> None:
         write_store(repo)
         repo.write(
             "tests/unit/store/test_records/test_reads.py",
@@ -374,7 +376,41 @@ class TestGaps:
             "class TestPut:\n    pass\n",
         )
 
-        assert len(InterfaceScan(repo.root).gaps()) == 3
+        assert InterfaceScan(repo.root).gaps() == []
+
+    def test_reports_the_missing_test_class_of_a_mirror_test_package(
+        self, repo: FakeRepo
+    ) -> None:
+        write_store(repo)
+        repo.write(
+            "tests/unit/store/test_records/test_reads.py",
+            "class TestGet:\n    pass\n\n\nclass TestLoad:\n    pass\n",
+        )
+
+        gaps = InterfaceScan(repo.root).gaps()
+
+        assert [gap.render() for gap in gaps] == [
+            (
+                "src/mcp_harness/store/records.py:6 Records.put -> TestPut missing in"
+                " tests/unit/store/test_records"
+            )
+        ]
+
+    def test_classes_of_a_nested_or_helper_module_do_not_count(
+        self, repo: FakeRepo
+    ) -> None:
+        write_store(repo)
+        repo.write(
+            "tests/unit/store/test_records/test_reads.py",
+            "class TestGet:\n    pass\n\n\nclass TestLoad:\n    pass\n",
+        )
+        repo.write("tests/unit/store/test_records/writes.py", "class TestPut: ...\n")
+        repo.write(
+            "tests/unit/store/test_records/deeper/test_writes.py",
+            "class TestPut: ...\n",
+        )
+
+        assert len(InterfaceScan(repo.root).gaps()) == 1
 
     def test_no_gaps_when_every_name_has_its_class(self, repo: FakeRepo) -> None:
         repo.write(f"{PACKAGE}/edits.py", "def apply_edits() -> None: ...\n")
@@ -408,6 +444,66 @@ class TestStrays:
             )
         ]
 
+    def test_class_of_a_mirror_test_package_named_after_no_interface_is_a_stray(
+        self, repo: FakeRepo
+    ) -> None:
+        repo.write(f"{PACKAGE}/edits.py", "def apply_edits() -> None: ...\n")
+        repo.write("tests/unit/test_edits/__init__.py", "")
+        repo.write(
+            "tests/unit/test_edits/test_apply.py", "class TestApplyEdits:\n    pass\n"
+        )
+        repo.write(
+            "tests/unit/test_edits/test_pause.py",
+            "\n\nclass TestPaused:\n    pass\n",
+        )
+
+        strays = InterfaceScan(repo.root).strays()
+
+        assert [stray.render() for stray in strays] == [
+            (
+                "tests/unit/test_edits/test_pause.py:3 TestPaused matches no"
+                " interface name of src/mcp_harness/edits.py"
+            )
+        ]
+
+
+class TestDuplicates:
+    def test_reports_an_expected_class_in_two_modules_of_a_mirror_test_package(
+        self, repo: FakeRepo
+    ) -> None:
+        repo.write(f"{PACKAGE}/edits.py", "def apply_edits() -> None: ...\n")
+        repo.write(
+            "tests/unit/test_edits/test_apply_edits.py",
+            "class TestApplyEdits:\n    pass\n",
+        )
+        repo.write(
+            "tests/unit/test_edits/test_more.py",
+            "\n\nclass TestApplyEdits:\n    pass\n",
+        )
+
+        duplicates = InterfaceScan(repo.root).duplicates()
+
+        assert [duplicate.render() for duplicate in duplicates] == [
+            (
+                "tests/unit/test_edits/test_more.py:3 TestApplyEdits is also"
+                " defined in tests/unit/test_edits/test_apply_edits.py"
+            )
+        ]
+
+    def test_each_expected_class_defined_once_is_not_reported(
+        self, repo: FakeRepo
+    ) -> None:
+        write_store(repo)
+        repo.write(
+            "tests/unit/store/test_records/test_get.py", "class TestGet:\n    pass\n"
+        )
+        repo.write(
+            "tests/unit/store/test_records/test_put.py",
+            "class TestPut:\n    pass\n\n\nclass TestLoad:\n    pass\n",
+        )
+
+        assert InterfaceScan(repo.root).duplicates() == []
+
 
 class TestOrphans:
     def test_test_module_of_a_source_module_is_not_an_orphan(
@@ -420,14 +516,64 @@ class TestOrphans:
 
         assert InterfaceScan(repo.root).orphans() == []
 
-    def test_split_test_package_is_an_orphan(self, repo: FakeRepo) -> None:
+    def test_mirror_test_package_of_a_source_module_is_not_an_orphan(
+        self, repo: FakeRepo
+    ) -> None:
         repo.write(f"{PACKAGE}/store/records.py", STORE_RECORDS)
+        repo.write("tests/unit/store/__init__.py", "")
+        repo.write("tests/unit/store/test_records/__init__.py", "")
+        repo.write("tests/unit/store/test_records/conftest.py", "")
+        repo.write("tests/unit/store/test_records/test_reads.py", "")
+        repo.write("tests/unit/store/test_records/test_writes.py", "")
+
+        assert InterfaceScan(repo.root).orphans() == []
+
+    def test_test_package_of_no_source_module_is_an_orphan(
+        self, repo: FakeRepo
+    ) -> None:
+        repo.write(f"{PACKAGE}/store/records.py", STORE_RECORDS)
+        repo.write("tests/unit/store/test_spans/test_reads.py", "")
+        repo.write("tests/unit/store/test_spans/__init__.py", "")
+
+        orphans = InterfaceScan(repo.root).orphans()
+
+        assert [orphan.render() for orphan in orphans] == [
+            "tests/unit/store/test_spans/__init__.py:1 mirrors no source package",
+            "tests/unit/store/test_spans/test_reads.py:1 mirrors no source module",
+        ]
+
+    def test_helper_or_nested_file_of_a_mirror_test_package_is_an_orphan(
+        self, repo: FakeRepo
+    ) -> None:
+        repo.write(f"{PACKAGE}/store/records.py", STORE_RECORDS)
+        repo.write("tests/unit/store/test_records/test_reads.py", "")
+        repo.write("tests/unit/store/test_records/builders.py", "")
+        repo.write("tests/unit/store/test_records/deeper/test_writes.py", "")
+
+        orphans = InterfaceScan(repo.root).orphans()
+
+        assert [orphan.render() for orphan in orphans] == [
+            f"tests/unit/store/test_records/builders.py:1 {_NOT_MIRRORED}",
+            (
+                "tests/unit/store/test_records/deeper/test_writes.py:1"
+                " mirrors no source module"
+            ),
+        ]
+
+    def test_mirror_test_package_beside_its_test_module_is_an_orphan(
+        self, repo: FakeRepo
+    ) -> None:
+        repo.write(f"{PACKAGE}/store/records.py", STORE_RECORDS)
+        repo.write("tests/unit/store/test_records.py", "")
         repo.write("tests/unit/store/test_records/test_reads.py", "")
 
         orphans = InterfaceScan(repo.root).orphans()
 
         assert [orphan.render() for orphan in orphans] == [
-            "tests/unit/store/test_records/test_reads.py:1 mirrors no source module",
+            (
+                "tests/unit/store/test_records/test_reads.py:1 mirrors a source"
+                " module that has tests/unit/store/test_records.py"
+            ),
         ]
 
     def test_feature_named_test_module_is_an_orphan(self, repo: FakeRepo) -> None:
@@ -514,6 +660,14 @@ class TestMissingMirrors:
 
         assert InterfaceScan(repo.root).missing_mirrors() == []
 
+    def test_module_mirrored_by_a_test_package_is_not_reported(
+        self, repo: FakeRepo
+    ) -> None:
+        repo.write(f"{PACKAGE}/edits.py", "def apply_edits() -> None: ...\n")
+        repo.write("tests/unit/test_edits/test_apply.py", "")
+
+        assert InterfaceScan(repo.root).missing_mirrors() == []
+
 
 class TestLooseTests:
     def test_reports_test_functions_at_module_level(self, repo: FakeRepo) -> None:
@@ -560,6 +714,12 @@ def test_real_repo_has_no_strays() -> None:
     strays = InterfaceScan(REPO_ROOT).strays()
 
     assert [stray.render() for stray in strays] == []
+
+
+def test_real_repo_has_no_duplicate_test_classes() -> None:
+    duplicates = InterfaceScan(REPO_ROOT).duplicates()
+
+    assert [duplicate.render() for duplicate in duplicates] == []
 
 
 def test_real_repo_has_no_orphans() -> None:

@@ -1,15 +1,17 @@
-"""MCP servers whose sessions never open, or whose requests are never answered."""
+"""MCP servers whose sessions never open, or whose requests fail or go unanswered."""
 
 import asyncio
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
-from typing import Final
+from typing import Final, final
 
 from fastmcp import FastMCP
+from pydantic import BaseModel
 from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import Response
 from starlette.routing import Route
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 DOWN: Final = "down"
 STALL: Final = "stall"
@@ -50,3 +52,52 @@ async def never_answer(_request: Request) -> Response:
 def silent_app() -> Starlette:
     """A server that accepts every request on `/mcp` and never answers."""
     return Starlette(routes=[Route("/mcp", never_answer, methods=["GET", "POST"])])
+
+
+class Named(BaseModel):
+    """The JSON-RPC method a POST names, if any."""
+
+    method: str | None = None
+
+
+@final
+class ErrorResponses:
+    """Answer the next `count` POSTs naming `method` with a bare HTTP 500."""
+
+    def __init__(self, app: ASGIApp, *, method: str, count: int) -> None:
+        self.app = app
+        self.method = method
+        self.remaining = count
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        match scope:
+            case {"type": "http", "method": "POST"}:
+                pass
+            case _:
+                await self.app(scope, receive, send)
+                return
+        body = await Request(scope, receive).body()
+        if self.remaining and Named.model_validate_json(body).method == self.method:
+            self.remaining -= 1
+            await Response(status_code=500)(scope, receive, send)
+            return
+        replayed = False
+
+        async def replay() -> Message:
+            nonlocal replayed
+            if replayed:
+                return await receive()
+            replayed = True
+            return {"type": "http.request", "body": body, "more_body": False}
+
+        await self.app(scope, replay, send)
+
+
+def error_responses(app: Starlette, method: str, *, count: int) -> Starlette:
+    """`app`, but the next `count` POSTs naming `method` get a bare HTTP 500.
+
+    The MCP SDK turns that 500 into a -32603 "Server returned an error
+    response" on a client that stays connected.
+    """
+    app.add_middleware(ErrorResponses, method=method, count=count)
+    return app

@@ -21,7 +21,7 @@ from fastmcp.exceptions import ToolError
 from fastmcp_events import EventOccurrence, EventSubscription, models
 from mcp import MCPError
 from mcp.client.extension import ClientExtension
-from mcp.types import REQUEST_TIMEOUT
+from mcp.types import INTERNAL_ERROR, REQUEST_TIMEOUT
 
 from mcp_harness.contract.tasks import Unconfirmed, subscribe
 
@@ -48,6 +48,17 @@ the server stays away.
 CLOSED_MESSAGE: Final = "Connection closed"
 """What the SDK answers a request that was open when its connection closed."""
 
+ERROR_RESPONSE_MESSAGE: Final = "Server returned an error response"
+"""What the SDK answers a request whose HTTP error status had no JSON-RPC body."""
+
+MCP_ERROR: Final[type[MCPError]] = MCPError
+
+CONNECT_FAILURES: Final = (
+    "Client failed to connect",
+    "Failed to initialize server session",
+)
+"""How FastMCP's `RuntimeError` begins for a failed connect or a timed-out handshake."""
+
 LOST_ERRORS: Final = (
     RuntimeError,
     httpx2.TransportError,
@@ -57,11 +68,39 @@ LOST_ERRORS: Final = (
 """What a client raises when it connects to, or leaves, a server that is gone."""
 
 
+def _closed(error: BaseException | None) -> bool:
+    return isinstance(error, PROTOCOL_ERROR) and str(error) == CLOSED_MESSAGE
+
+
+def _timed_out(error: BaseException | None) -> bool:
+    return isinstance(error, MCP_ERROR) and error.code == REQUEST_TIMEOUT
+
+
+def _error_response(error: BaseException) -> bool:
+    return (
+        isinstance(error, MCP_ERROR)
+        and error.code == INTERNAL_ERROR
+        and str(error) == ERROR_RESPONSE_MESSAGE
+    )
+
+
+def is_loss(error: BaseException) -> bool:
+    """Whether `error` means a lost MCP server connection, not the server's answer.
+
+    A caller holding a client treats `not client.is_connected() or is_loss(error)`
+    as a loss, as `Session` does: some failures, such as FastMCP's
+    `RuntimeError` for a session closed unexpectedly, only leave the client
+    disconnected.
+    """
+    if isinstance(error, PROTOCOL_ERROR):
+        return _closed(error) or _timed_out(error) or _error_response(error)
+    if isinstance(error, RuntimeError):
+        return str(error).startswith(CONNECT_FAILURES)
+    return isinstance(error, httpx2.TransportError | httpx2.HTTPStatusError)
+
+
 class UnavailableError(Exception):
     """The MCP server stayed unreachable for every allowed attempt."""
-
-
-MCP_ERROR: Final[type[MCPError]] = MCPError
 
 
 @final
@@ -293,7 +332,7 @@ class Session[TransportT: ClientTransport]:
         except ToolError:
             raise
         except Exception as error:
-            if not await self._lost(client, error):
+            if not await self._request_lost(client, error):
                 raise
         return await self._rerun(operation)
 
@@ -428,7 +467,7 @@ class Session[TransportT: ClientTransport]:
         except ToolError:
             raise
         except Exception as error:
-            if not await self._lost(client, error):
+            if not await self._request_lost(client, error):
                 raise
             raise _LostError(error) from error
 
@@ -441,27 +480,34 @@ class Session[TransportT: ClientTransport]:
         except ToolError:
             raise
         except Exception as error:
-            if not await self._lost(client, error):
+            if not await self._request_lost(client, error):
                 raise
             raise UnavailableError from error
 
-    @staticmethod
-    def _closed(error: Exception | None) -> bool:
-        return isinstance(error, PROTOCOL_ERROR) and str(error) == CLOSED_MESSAGE
+    async def _request_lost(self, client: Client[TransportT], error: Exception) -> bool:
+        """Whether a request on `client` lost its server, given the `error` it raised.
 
-    @staticmethod
-    def _timed_out(error: Exception | None) -> bool:
-        return isinstance(error, MCP_ERROR) and error.code == REQUEST_TIMEOUT
+        A request that fails because the connection was lost is a loss even
+        when the client has not noticed it yet; the client is then closed.
+        """
+        return await self._marked(
+            client, lost=not client.is_connected() or is_loss(error)
+        )
 
     async def _lost(self, client: Client[TransportT], error: Exception | None) -> bool:
-        """Whether `client` has lost its server, given the `error` it raised.
+        """Whether an event stream's `client` has lost its server, given its `error`.
 
-        A request that fails because the connection closed is a loss even when
-        the client has not noticed it yet; the client is then closed.
+        Only a closed connection or a request timeout counts: an error response
+        is the server's answer to the stream, which it would give every new
+        subscription too.
         """
-        lost = (
-            not client.is_connected() or self._closed(error) or self._timed_out(error)
+        return await self._marked(
+            client,
+            lost=not client.is_connected() or _closed(error) or _timed_out(error),
         )
+
+    async def _marked(self, client: Client[TransportT], *, lost: bool) -> bool:
+        """Close `client` when it is the session's and `lost`; return `lost`."""
         if lost and client is self._client:
             await self._mark_lost()
         return lost
