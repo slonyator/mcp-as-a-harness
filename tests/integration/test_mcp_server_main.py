@@ -1,12 +1,40 @@
 import importlib.util
+from collections.abc import Iterable
+from types import TracebackType
+from typing import Self, final
 
 import pytest
 from fastmcp import FastMCP
 
 from mcp_harness.mcp_server import __main__ as entry
 from mcp_harness.mcp_server import create_server as real_create_server
+from mcp_harness.telemetry import Outcome
 
-type Call = tuple[str, str, str | bool | None, int | None, str | None]
+type Call = (
+    tuple[str, str, str | bool | None, int | None, str | None]
+    | tuple[str, tuple[Outcome, ...]]
+)
+
+
+@final
+class Expect:
+    """Records the outcomes the entry point expects when it enters the scope."""
+
+    def __init__(self, calls: list[Call], outcomes: Iterable[Outcome]) -> None:
+        self.calls = calls
+        self.outcomes = tuple(outcomes)
+
+    def __enter__(self) -> Self:
+        self.calls.append(("expect", self.outcomes))
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
+        _ = (exc_type, exc, traceback)
 
 
 def record(monkeypatch: pytest.MonkeyPatch) -> list[Call]:
@@ -22,8 +50,12 @@ def record(monkeypatch: pytest.MonkeyPatch) -> list[Call]:
     ) -> None:
         recorded.append(("run", transport, host, port, path))
 
+    def expected_outcomes(outcomes: Iterable[Outcome]) -> Expect:
+        return Expect(recorded, outcomes)
+
     monkeypatch.delenv(entry.RESULT_TIMEOUT_ENV, raising=False)
     monkeypatch.setattr("mcp_harness.telemetry.configure", configure)
+    monkeypatch.setattr("mcp_harness.telemetry.ExpectedOutcomes", expected_outcomes)
     monkeypatch.setattr("fastmcp.FastMCP.run", run)
     return recorded
 
@@ -36,6 +68,7 @@ def test_main_configures_telemetry_before_serving(
     entry.main()
     assert calls == [
         ("configure", "mcp-server", True, None, None),
+        ("expect", entry.EXPECTED_OUTCOMES),
         ("run", "http", "127.0.0.1", 8000, "/mcp"),
     ]
 
@@ -57,7 +90,7 @@ def test_module_runs_main_as_script(monkeypatch: pytest.MonkeyPatch) -> None:
     assert script is not None
     assert script.loader is not None
     script.loader.exec_module(importlib.util.module_from_spec(script))
-    assert [call[0] for call in calls] == ["configure", "run"]
+    assert [call[0] for call in calls] == ["configure", "expect", "run"]
 
 
 def record_timeout(monkeypatch: pytest.MonkeyPatch) -> list[float]:
@@ -81,7 +114,7 @@ def test_main_passes_the_default_result_timeout(
         monkeypatch.setenv(entry.RESULT_TIMEOUT_ENV, raw)
     entry.main()
     assert timeouts == [300.0]
-    assert [call[0] for call in calls] == ["configure", "run"]
+    assert [call[0] for call in calls] == ["configure", "expect", "run"]
 
 
 @pytest.mark.parametrize("raw", ["2.5", "899.5"])
@@ -93,7 +126,7 @@ def test_main_passes_the_result_timeout_from_the_environment(
     monkeypatch.setenv(entry.RESULT_TIMEOUT_ENV, raw)
     entry.main()
     assert timeouts == [float(raw)]
-    assert [call[0] for call in calls] == ["configure", "run"]
+    assert [call[0] for call in calls] == ["configure", "expect", "run"]
 
 
 @pytest.mark.parametrize("raw", ["abc", "0", "-1", "900", "1e3", "nan", "inf"])
