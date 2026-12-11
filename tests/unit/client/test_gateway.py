@@ -184,13 +184,15 @@ class TestRead:
     @pytest.mark.asyncio
     async def test_another_invalid_params_error_is_raised_as_itself(self) -> None:
         mcp = create_server(result_timeout_seconds=EVENT_TIMEOUT)
-        mcp.add_middleware(RejectTaskReads())
+        rejecting = RejectTaskReads()
+        mcp.add_middleware(rejecting)
         async with (
             Session(lambda: connect(mcp), attempts=1) as session,
             connect(mcp) as client,
         ):
             server = TaskServer(session)
             task_id = await server.start(client, TEXT)
+            rejecting.armed = True
             with pytest.raises(PROTOCOL_ERROR, match="bad params for test"):
                 _ = await server.read(task_id)
 

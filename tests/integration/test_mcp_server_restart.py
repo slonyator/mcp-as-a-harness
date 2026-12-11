@@ -218,15 +218,20 @@ async def test_a_task_the_restarted_server_forgot_is_not_found_without_error(
 async def test_another_invalid_params_error_on_a_status_read_stays_an_error(
     capfire: CaptureLogfire,
 ) -> None:
+    rejecting = RejectTaskReads()
     server = create_server(result_timeout_seconds=EVENT_TIMEOUT)
-    server.add_middleware(RejectTaskReads())
+    server.add_middleware(rejecting)
     with telemetry.ExpectedOutcomes(server_entry.EXPECTED_OUTCOMES):
-        async with RestartableMcpServer() as mcp, serving(app_for(mcp)) as served:
-            task_id = await post(served, "Rejected.")
+        async with RestartableMcpServer() as mcp:
             await mcp.stop()
             await mcp.start(server.http_app(path="/mcp"))
-            with pytest.raises(PROTOCOL_ERROR, match="bad params for test"):
-                _ = await get(served, f"/tasks/{task_id}")
+            async with serving(app_for(mcp)) as served:
+                task_id = await completed_and_followed(
+                    mcp, served, capfire, "Rejected."
+                )
+                rejecting.armed = True
+                with pytest.raises(PROTOCOL_ERROR, match="bad params for test"):
+                    _ = await get(served, f"/tasks/{task_id}")
     spans = not_found_spans(capfire)
     assert len(spans) == 3
     assert all(is_error(span) for span in spans)

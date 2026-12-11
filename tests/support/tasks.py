@@ -132,7 +132,10 @@ async def cancel_task[TransportT: ClientTransport](
 
 @final
 class RejectTaskReads(Middleware):
-    """Answer every tasks/get with an invalid-params error of its own."""
+    """Answer every tasks/get with an invalid-params error of its own once armed."""
+
+    def __init__(self) -> None:
+        self.armed = False
 
     @override
     async def on_message[MessageT, ResultT](
@@ -140,6 +143,6 @@ class RejectTaskReads(Middleware):
         context: MiddlewareContext[MessageT],
         call_next: CallNext[MessageT, ResultT],
     ) -> ResultT:
-        if context.method == "tasks/get":
+        if self.armed and context.method == "tasks/get":
             raise MCPError(INVALID_PARAMS, "bad params for test")
         return await call_next(context)
