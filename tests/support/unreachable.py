@@ -1,11 +1,13 @@
 """MCP servers whose sessions never open, or whose requests fail or go unanswered."""
 
 import asyncio
+from collections import Counter
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
-from typing import Final, final
+from typing import Final, final, override
 
 from fastmcp import FastMCP
+from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
 from pydantic import BaseModel
 from starlette.applications import Starlette
 from starlette.requests import Request
@@ -101,3 +103,41 @@ def error_responses(app: Starlette, method: str, *, count: int) -> Starlette:
     """
     app.add_middleware(ErrorResponses, method=method, count=count)
     return app
+
+
+@final
+class Unanswered(Middleware):
+    """Hold chosen MCP methods without answering, and count every request seen.
+
+    `hold` starts holding the next `count` requests naming `method`, or every one
+    when `count` is None; `release` stops holding them.
+    """
+
+    def __init__(self) -> None:
+        self.seen: Counter[str] = Counter()
+        self._held: dict[str, int | None] = {}
+
+    def hold(self, method: str, count: int | None = None) -> None:
+        """Hold the next `count` requests naming `method`, or all of them."""
+        self._held[method] = count
+
+    def release(self) -> None:
+        """Answer every request again."""
+        self._held.clear()
+
+    @override
+    async def on_message[MessageT, ResultT](
+        self,
+        context: MiddlewareContext[MessageT],
+        call_next: CallNext[MessageT, ResultT],
+    ) -> ResultT:
+        method = context.method or ""
+        self.seen[method] += 1
+        if method in self._held:
+            remaining = self._held[method]
+            if remaining is None:
+                _ = await asyncio.Event().wait()
+            elif remaining > 0:
+                self._held[method] = remaining - 1
+                _ = await asyncio.Event().wait()
+        return await call_next(context)
