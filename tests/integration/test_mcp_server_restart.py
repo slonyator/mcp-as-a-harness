@@ -184,6 +184,21 @@ async def test_a_server_that_answers_with_an_http_error_gets_503_then_recovers(
     assert recovered.status_code == 404
 
 
+async def test_a_server_that_answers_404_to_a_status_read_gets_503_then_recovers(
+    capfire: CaptureLogfire,
+) -> None:
+    async with RestartableMcpServer() as mcp, serving(app_for(mcp)) as served:
+        task_id = await completed_and_followed(mcp, served, capfire, "Then 404.")
+        await mcp.stop()
+        await mcp.start(FastAPI())
+        refused = await get(served, f"/tasks/{task_id}")
+        await mcp.stop()
+        await mcp.start()
+        recovered = await get(served, f"/tasks/{task_id}")
+    assert_unavailable(refused)
+    assert recovered.status_code == 404
+
+
 def not_found_spans(capfire: CaptureLogfire) -> list[ReadableSpan]:
     """The finished spans of a status read that answered -32602."""
     return [
