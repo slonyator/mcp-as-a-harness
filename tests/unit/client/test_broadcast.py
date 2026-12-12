@@ -32,6 +32,7 @@ from tests.support.tasks import (
     TEXT,
     RejectTaskReads,
     cancel_task,
+    ending_tasks,
     hand_back,
     hand_back_failure,
 )
@@ -106,7 +107,7 @@ class TestRunning:
     ) -> None:
         polls = FastPolls()
         mcp = create_server(result_timeout_seconds=EVENT_TIMEOUT)
-        async with following(mcp, polls) as (waits, client):
+        async with ending_tasks(mcp, capfire), following(mcp, polls) as (waits, client):
             stream = waits.open()
             _ = await waits.start(client, TEXT, request_link())
             await polled(polls)
@@ -187,7 +188,7 @@ class TestStart:
         mcp = create_server(result_timeout_seconds=EVENT_TIMEOUT)
         rejecting = RejectTaskReads()
         mcp.add_middleware(rejecting)
-        async with following(mcp, polls) as (waits, client):
+        async with ending_tasks(mcp, capfire), following(mcp, polls) as (waits, client):
             rejecting.armed = True
             _ = await waits.start(client, TEXT, request_link())
             await wait_for_logs(capfire, WAIT_SPAN, 1)
@@ -214,6 +215,7 @@ class TestStart:
         async with (
             Session(lambda: connect(mcp), attempts=1) as session,
             connect(mcp) as client,
+            ending_tasks(mcp, capfire),
         ):
             async with waits.running(TaskServer(session)):
                 held.hold("tools/call")

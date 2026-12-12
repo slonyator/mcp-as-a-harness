@@ -30,7 +30,7 @@ from tests.support.client import (
     tool_returns,
 )
 from tests.support.http_server import RestartableMcpServer
-from tests.support.tasks import TEXT, start_task
+from tests.support.tasks import TEXT, ending_tasks, start_task
 
 CREATED: Final = "task created {task_id}"
 ALREADY: Final = "a task was already started"
@@ -117,7 +117,7 @@ class TestCreate:
         scripted = StartTaskModel()
         starts = Starts()
         agent = Agent(server, scripted.model)
-        async with connect(server):
+        async with connect(server), ending_tasks(server, capfire):
             with logfire.span("request"):
                 link = trace.get_current_span().get_span_context()
                 receipt = await agent.create(TEXT, starts)
@@ -131,13 +131,13 @@ class TestCreate:
 
     @pytest.mark.asyncio
     async def test_bounds_the_handshake_and_every_request_of_its_client(
-        self, monkeypatch: pytest.MonkeyPatch
+        self, monkeypatch: pytest.MonkeyPatch, capfire: CaptureLogfire
     ) -> None:
         recorded = RecordedClients()
         monkeypatch.setattr("mcp_harness.client.tasks.Client", recorded)
         server = held_server()
         agent = Agent(server, StartTaskModel().model)
-        async with connect(server):
+        async with connect(server), ending_tasks(server, capfire):
             _ = await agent.create(TEXT, Starts())
 
         assert recorded.timeouts == [(5.0, 300.0)]
@@ -149,7 +149,7 @@ class TestCreate:
         server = held_server()
         scripted = StartTaskModel(calls_per_response=(2, 1))
         agent = Agent(server, scripted.model)
-        async with connect(server):
+        async with connect(server), ending_tasks(server, capfire):
             receipt = await agent.create(TEXT, Starts())
 
         task_id = receipt.task_id
@@ -170,7 +170,7 @@ class TestCreate:
             reply(),
         )
         agent = Agent(server, scripted.model)
-        async with connect(server):
+        async with connect(server), ending_tasks(server, capfire):
             receipt = await agent.create(TEXT, Starts())
 
         [_, [rejected], started] = scripted.returns
@@ -202,7 +202,9 @@ class TestCreate:
                 _ = await agent.create(TEXT, Starts())
 
     @pytest.mark.asyncio
-    async def test_concurrent_submissions_each_start_their_own_task(self) -> None:
+    async def test_concurrent_submissions_each_start_their_own_task(
+        self, capfire: CaptureLogfire
+    ) -> None:
         server = held_server()
         both_prompted = asyncio.Barrier(2)
 
@@ -212,7 +214,7 @@ class TestCreate:
 
         starts = Starts()
         agent = Agent(server, StartTaskModel(rendezvous).model)
-        async with connect(server):
+        async with connect(server), ending_tasks(server, capfire):
             first, second = await asyncio.gather(
                 agent.create("First text.", starts),
                 agent.create("Second text.", starts),

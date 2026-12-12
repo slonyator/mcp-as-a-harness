@@ -2,14 +2,17 @@
 
 import asyncio
 import json
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
 from typing import ClassVar, Final, final, override
 
-from fastmcp import Client
+from fastmcp import Client, FastMCP
 from fastmcp.client.client import CallToolResult
 from fastmcp.client.transports import ClientTransport
 from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
 from fastmcp_tasks.client import ToolTask, call_tool_task
 from fastmcp_tasks.client_models import ClientCreateTaskResult, ClientGetTaskResult
+from logfire.testing import CaptureLogfire
 from mcp import MCPError
 from mcp.types import INVALID_PARAMS
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
@@ -23,7 +26,8 @@ from mcp_harness.contract import (
     fail_task_arguments,
     process_task_arguments,
 )
-from tests.conftest import EVENT_TIMEOUT
+from tests.conftest import EVENT_TIMEOUT, connect
+from tests.support.client import logged_task_ids
 
 RESULT = TaskResult(summary="One sentence.", keywords=["a", "b", "c"])
 TEXT = "Some text."
@@ -128,6 +132,26 @@ async def cancel_task[TransportT: ClientTransport](
 ) -> None:
     """Cancel a process_task Task by its id alone, as another client would."""
     await known_by_id(client, task_id).cancel()
+
+
+CREATED: Final = "task created {task_id}"
+
+
+@asynccontextmanager
+async def ending_tasks(
+    server: FastMCP[None], capfire: CaptureLogfire
+) -> AsyncGenerator[None]:
+    """Keep an observer connected; on exit cancel every Task the server created.
+
+    A server whose last client leaves waits for the bodies of its running Tasks,
+    so a test that never hands a Task back would sit through the result timeout.
+    The observer outlives the code under test, so ending the Tasks proves nothing
+    less than leaving them running did.
+    """
+    async with connect(server) as observer:
+        yield
+        for task_id in logged_task_ids(capfire, CREATED):
+            await cancel_task(observer, task_id)
 
 
 @final

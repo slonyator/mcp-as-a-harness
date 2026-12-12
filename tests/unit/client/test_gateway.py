@@ -26,7 +26,7 @@ from tests.conftest import (
     EVENT_TIMEOUT,
     connect,
 )
-from tests.support.client import logged_task_ids
+from tests.support.client import logged_task_ids, wait_for_logs
 from tests.support.http_server import RestartableMcpServer
 from tests.support.sessions import STALL_TIMEOUT, serve_holding, session_on
 from tests.support.tasks import (
@@ -34,6 +34,7 @@ from tests.support.tasks import (
     TEXT,
     RejectTaskReads,
     cancel_task,
+    ending_tasks,
     hand_back,
     hand_back_failure,
 )
@@ -85,17 +86,22 @@ class TestStart:
             connect(mcp) as client,
         ):
             task_id = await TaskServer(session).start(client, TEXT)
+            await wait_for_logs(capfire, "task created {task_id}", 1)
+            await cancel_task(client, task_id)
 
         assert logged_task_ids(capfire, "task created {task_id}") == [task_id]
 
 
 class TestRead:
     @pytest.mark.asyncio
-    async def test_reads_a_task_still_waiting_as_working(self) -> None:
+    async def test_reads_a_task_still_waiting_as_working(
+        self, capfire: CaptureLogfire
+    ) -> None:
         mcp = create_server(result_timeout_seconds=EVENT_TIMEOUT)
         async with (
             Session(lambda: connect(mcp), attempts=1) as session,
             connect(mcp) as client,
+            ending_tasks(mcp, capfire),
         ):
             server = TaskServer(session)
             task_id = await server.start(client, TEXT)
@@ -174,12 +180,15 @@ class TestRead:
         assert task_reads(capfire) == []
 
     @pytest.mark.asyncio
-    async def test_a_task_the_server_forgot_is_not_found(self) -> None:
+    async def test_a_task_the_server_forgot_is_not_found(
+        self, capfire: CaptureLogfire
+    ) -> None:
         started_on = create_server(result_timeout_seconds=EVENT_TIMEOUT)
         asked = create_server()
         async with (
             Session(lambda: connect(asked), attempts=1) as session,
             connect(started_on) as client,
+            ending_tasks(started_on, capfire),
         ):
             server = TaskServer(session)
             task_id = await server.start(client, TEXT)
@@ -187,13 +196,16 @@ class TestRead:
                 _ = await server.read(task_id)
 
     @pytest.mark.asyncio
-    async def test_another_invalid_params_error_is_raised_as_itself(self) -> None:
+    async def test_another_invalid_params_error_is_raised_as_itself(
+        self, capfire: CaptureLogfire
+    ) -> None:
         mcp = create_server(result_timeout_seconds=EVENT_TIMEOUT)
         rejecting = RejectTaskReads()
         mcp.add_middleware(rejecting)
         async with (
             Session(lambda: connect(mcp), attempts=1) as session,
             connect(mcp) as client,
+            ending_tasks(mcp, capfire),
         ):
             server = TaskServer(session)
             task_id = await server.start(client, TEXT)
@@ -208,11 +220,14 @@ TIMED_OUT: Final = "Request 'tasks/get' timed out"
 
 class TestPoll:
     @pytest.mark.asyncio
-    async def test_returns_the_status_and_the_servers_poll_interval(self) -> None:
+    async def test_returns_the_status_and_the_servers_poll_interval(
+        self, capfire: CaptureLogfire
+    ) -> None:
         mcp = create_server(result_timeout_seconds=EVENT_TIMEOUT)
         async with (
             Session(lambda: connect(mcp), attempts=1) as session,
             connect(mcp) as client,
+            ending_tasks(mcp, capfire),
         ):
             server = TaskServer(session)
             losses: list[Exception] = []
@@ -314,7 +329,9 @@ class TestPoll:
         assert [str(error) for error in losses] == [ERROR_RESPONSE_MESSAGE]
 
     @pytest.mark.asyncio
-    async def test_raises_a_servers_own_error_as_itself(self) -> None:
+    async def test_raises_a_servers_own_error_as_itself(
+        self, capfire: CaptureLogfire
+    ) -> None:
         losses: list[Exception] = []
         mcp = create_server(result_timeout_seconds=EVENT_TIMEOUT)
         rejecting = RejectTaskReads()
@@ -322,6 +339,7 @@ class TestPoll:
         async with (
             Session(lambda: connect(mcp), attempts=3) as session,
             connect(mcp) as client,
+            ending_tasks(mcp, capfire),
         ):
             server = TaskServer(session)
             task_id = await server.start(client, TEXT)
@@ -379,12 +397,15 @@ class TestCancel:
         ] == []
 
     @pytest.mark.asyncio
-    async def test_a_task_the_server_forgot_is_not_found(self) -> None:
+    async def test_a_task_the_server_forgot_is_not_found(
+        self, capfire: CaptureLogfire
+    ) -> None:
         started_on = create_server(result_timeout_seconds=EVENT_TIMEOUT)
         asked = create_server()
         async with (
             Session(lambda: connect(asked), attempts=1) as session,
             connect(started_on) as client,
+            ending_tasks(started_on, capfire),
         ):
             server = TaskServer(session)
             task_id = await server.start(client, TEXT)
@@ -409,15 +430,19 @@ class TestCancel:
         assert held.seen["tasks/cancel"] == 1
 
     @pytest.mark.asyncio
-    async def test_another_invalid_params_error_is_raised_as_itself(self) -> None:
+    async def test_another_invalid_params_error_is_raised_as_itself(
+        self, capfire: CaptureLogfire
+    ) -> None:
         mcp = create_server(result_timeout_seconds=EVENT_TIMEOUT)
         mcp.add_middleware(rejecting := RejectTaskReads("tasks/cancel"))
         async with (
             Session(lambda: connect(mcp), attempts=1) as session,
             connect(mcp) as client,
+            ending_tasks(mcp, capfire),
         ):
             server = TaskServer(session)
             task_id = await server.start(client, TEXT)
             rejecting.armed = True
             with pytest.raises(PROTOCOL_ERROR, match="bad params for test"):
                 await server.cancel(task_id)
+            rejecting.armed = False

@@ -10,6 +10,7 @@ from typing import Annotated, Final
 
 import pytest
 from fastmcp import FastMCP
+from logfire.testing import CaptureLogfire
 from pydantic import BaseModel, Field, JsonValue, TypeAdapter
 
 from mcp_harness.client.api import App
@@ -26,6 +27,7 @@ from tests.support.client import (
     StartTaskModel,
     instrumentation_undone,
 )
+from tests.support.tasks import ending_tasks
 
 
 def recording_server(events: list[str]) -> FastMCP[None]:
@@ -91,15 +93,18 @@ def signal_once_listening(port: int, signum: signal.Signals) -> None:
 
 class TestBuild:
     @pytest.mark.asyncio
-    async def test_startup_connects_the_client_before_serving(self) -> None:
+    async def test_startup_connects_the_client_before_serving(
+        self, capfire: CaptureLogfire
+    ) -> None:
         events: list[str] = []
+        source = create_server()
 
         def events_connect() -> AbstractAsyncContextManager[InMemoryClient]:
             events.append("client connect")
             return connect(create_server())
 
-        app = App(events_connect, create_server(), "test", attempts=1).build()
-        async with serving(app) as served:
+        app = App(events_connect, source, "test", attempts=1).build()
+        async with serving(app) as served, ending_tasks(source, capfire):
             assert events == ["client connect"]
             for text in ("first", "second"):
                 response = await served.post_task({"text": text})
