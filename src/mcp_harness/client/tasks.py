@@ -24,6 +24,10 @@ INSTRUCTIONS = (
     "description, then reply with one short line confirming the task ID."
 )
 ALREADY_STARTED: Final = "a task was already started"
+INIT_TIMEOUT_SECONDS: Final = 5.0
+"""How long a POST's client waits for the MCP handshake."""
+READ_TIMEOUT_SECONDS: Final = 300.0
+"""How long a POST's client waits for the answer to one request."""
 
 type Source = str | FastMCP[None]
 """Where the agent's MCP server is: a URL, or a server in this process."""
@@ -113,8 +117,24 @@ class Agent:
             NoTaskCreatedError: The model started no task.
         """
         if isinstance(self._source, str):
-            return await self._create(Client(self._source), text, start)
-        return await self._create(Client(self._source), text, start)
+            return await self._create(
+                Client(
+                    self._source,
+                    init_timeout=INIT_TIMEOUT_SECONDS,
+                    timeout=READ_TIMEOUT_SECONDS,
+                ),
+                text,
+                start,
+            )
+        return await self._create(
+            Client(
+                self._source,
+                init_timeout=INIT_TIMEOUT_SECONDS,
+                timeout=READ_TIMEOUT_SECONDS,
+            ),
+            text,
+            start,
+        )
 
     async def _create[TransportT: ClientTransport](
         self, client: Client[TransportT], text: str, start: Start
