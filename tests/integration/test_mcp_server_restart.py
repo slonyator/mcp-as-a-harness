@@ -10,6 +10,7 @@ import time
 from typing import Final
 
 import httpx2
+import logfire
 import pytest
 from fastapi import FastAPI
 from logfire.testing import CaptureLogfire
@@ -35,6 +36,7 @@ from tests.support.client import (
     FastPolls,
     StartTaskModel,
     connection_logs,
+    instrumentation_undone,
     logged_task_ids,
     wait_for_logs,
 )
@@ -113,18 +115,19 @@ async def test_a_read_after_the_server_stopped_gets_503(
     assert len(status_reads(capfire)) == before + 1
 
 
-async def test_a_post_during_an_outage_gets_503(capfire: CaptureLogfire) -> None:
-    async with RestartableMcpServer() as mcp, serving(app_for(mcp)) as served:
-        await mcp.stop()
-        async with asyncio.timeout(EVENT_TIMEOUT):
-            response = await served.post_task({"text": "During the outage."})
+async def test_a_post_during_an_outage_gets_503(
+    capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with instrumentation_undone(monkeypatch):
+        async with RestartableMcpServer() as mcp:
+            app = app_for(mcp)
+            _ = logfire.instrument_fastapi(app)
+            async with serving(app) as served:
+                await mcp.stop()
+                async with asyncio.timeout(EVENT_TIMEOUT):
+                    response = await served.post_task({"text": "During the outage."})
     assert_unavailable(response)
-    assert not [
-        span
-        for span in capfire.exporter.exported_spans
-        if span.name.startswith("POST /tasks")
-        and any(event.name == "exception" for event in span.events)
-    ]
+    assert error_records(capfire) == []
 
 
 async def test_a_post_after_an_outage_creates_a_task() -> None:
