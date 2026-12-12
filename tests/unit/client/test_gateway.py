@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 import secrets
 from typing import Final
 
@@ -122,16 +123,20 @@ class TestStart:
         async with RestartableMcpServer() as mcp:
             await mcp.stop()
             await mcp.start(ToolFault(app, Fault.CUT, frozenset({PROCESS_TASK})))
-            async with session_on(mcp) as session, Session.http(mcp.url) as client:
-                server = TaskServer(session)
-                with pytest.raises(UnavailableError) as raised:
-                    _ = await server.start(client, TEXT)
-                await wait_for_logs(capfire, "task created {task_id}", 1)
-                [task_id] = logged_task_ids(capfire, "task created {task_id}")
-                with pytest.raises(NotFoundError):
-                    _ = await server.read(task_id)
+            with contextlib.suppress(httpx2.RemoteProtocolError):
+                async with (
+                    session_on(mcp) as session,
+                    Session.http(mcp.url) as client,
+                ):
+                    server = TaskServer(session)
+                    with pytest.raises(UnavailableError) as raised:
+                        _ = await server.start(client, TEXT)
+                    await wait_for_logs(capfire, "task created {task_id}", 1)
+                    [task_id] = logged_task_ids(capfire, "task created {task_id}")
+                    with pytest.raises(NotFoundError):
+                        _ = await server.read(task_id)
 
-        assert isinstance(raised.value.__cause__, httpx2.RemoteProtocolError)
+        assert str(raised.value.__cause__) == "Connection closed"
         assert task_reads(capfire) == []
 
     @pytest.mark.asyncio

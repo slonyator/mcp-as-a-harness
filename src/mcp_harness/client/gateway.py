@@ -17,6 +17,8 @@ from mcp_harness.contract import (
     PROTOCOL_ERROR,
     Session,
     TaskResult,
+    UnavailableError,
+    is_loss,
     process_task_arguments,
 )
 
@@ -150,10 +152,19 @@ class TaskServer:
 
         The start is never retried and never goes through the session: the
         caller's client is the connection of the request that starts it.
+
+        Raises:
+            UnavailableError: The submission was lost or never answered, so
+                whether the Task exists is unknown and no handle is stored.
         """
-        task = await call_tool_task(
-            client, PROCESS_TASK, process_task_arguments(description)
-        )
+        try:
+            task = await call_tool_task(
+                client, PROCESS_TASK, process_task_arguments(description)
+            )
+        except Exception as error:
+            if not client.is_connected() or is_loss(error):
+                raise UnavailableError from error
+            raise
         self._started[task.task_id] = task.create_result
         return task.task_id
 
