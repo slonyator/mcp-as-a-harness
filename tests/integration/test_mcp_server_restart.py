@@ -44,6 +44,7 @@ from tests.support.following import (
     GET,
     LOST_LOG,
     Rig,
+    agent_run_errors,
     post,
     rig,
 )
@@ -346,6 +347,7 @@ async def test_a_read_or_cancel_of_an_unresponsive_server_gets_503_after_one_req
     assert_unavailable(response)
     assert after[0] - before[0] == 1
     assert after[1] - before[1] == 1
+    assert agent_run_errors(capfire) == []
 
 
 @pytest.mark.parametrize(("http_method", "mcp_method"), METHODS)
@@ -370,6 +372,7 @@ async def test_a_read_or_cancel_during_the_waits_reconnect_gets_503_at_the_deadl
     assert_unavailable(response)
     assert 0.5 <= elapsed < EVENT_TIMEOUT
     assert sent(capfire, mcp_method) == before
+    assert agent_run_errors(capfire) == []
 
 
 @pytest.mark.parametrize(("http_method", "mcp_method"), METHODS)
@@ -384,3 +387,4 @@ async def test_a_read_or_cancel_answered_with_an_error_response_gets_503(
         r.gate.set()
     assert_unavailable(response)
     assert connection_logs(capfire)[0][0] == LOST
+    assert agent_run_errors(capfire) == []

@@ -8,6 +8,8 @@ from dataclasses import dataclass
 from typing import Final
 
 import pytest
+from logfire.testing import CaptureLogfire
+from opentelemetry.sdk.trace import ReadableSpan
 from pydantic import TypeAdapter
 from starlette.applications import Starlette
 
@@ -18,6 +20,7 @@ from mcp_harness.contract import Session
 from mcp_harness.mcp_server import __main__ as server_entry
 from mcp_harness.server_agent import __main__ as agent_entry
 from tests.conftest import tolerate_unclosed_push_stream
+from tests.spans import error_records
 from tests.support.asgi import ASGIApp, Served, serving
 from tests.support.client import FastPolls, StartTaskModel
 from tests.support.http_server import RestartableMcpServer
@@ -33,6 +36,7 @@ RESULT_LOG: Final = "task result {task_id}"
 FAILED_LOG: Final = "task result failed {task_id}"
 CANCELLED_LOG: Final = "task cancelled {task_id}"
 SETTLE: Final = 0.3
+AGENT_RUN: Final = "agent run {task_id}"
 
 
 @dataclass(frozen=True, slots=True)
@@ -105,6 +109,11 @@ async def post(served: Served, text: str = "Some text.") -> str:
     response = await served.post_task({"text": text})
     assert response.status_code == 201
     return SUBMISSION.validate_json(response.content).task_id
+
+
+def agent_run_errors(capfire: CaptureLogfire) -> list[ReadableSpan]:
+    """The event agent's runs that ended as an error."""
+    return [span for span in error_records(capfire) if span.name == AGENT_RUN]
 
 
 async def quiet(seconds: float = SETTLE) -> None:
