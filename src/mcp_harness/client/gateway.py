@@ -36,7 +36,8 @@ class Snapshot(BaseModel):
 DEFAULT_POLL_MS: Final = 1000
 """The pause between polls, in milliseconds, when the server advertises none."""
 
-_INVALID_PARAMS: Final[type[MCPError]] = MCPError
+_MCP_ERROR: Final[type[MCPError]] = MCPError
+"""The MCP protocol error, as a type the strict type check can name."""
 
 
 class _Block(BaseModel):
@@ -108,7 +109,7 @@ def _status_of(answer: ClientGetTaskResult) -> _Status:
 def _forgot(error: Exception, task_id: str) -> bool:
     """Whether `error` is the server's answer for a Task it does not know."""
     return (
-        isinstance(error, _INVALID_PARAMS)
+        isinstance(error, _MCP_ERROR)
         and error.code == INVALID_PARAMS
         and str(error) == f"Task {task_id} not found"
     )
