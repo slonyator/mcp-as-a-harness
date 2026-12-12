@@ -17,7 +17,7 @@ from tests.conftest import EVENT_TIMEOUT, connect
 from tests.spans import exception_types, server_span
 from tests.support.asgi import Served, serving
 from tests.support.client import REPLY, FastPolls, StartTaskModel, wait_for_logs
-from tests.support.tasks import RESULT, hand_back, hand_back_failure
+from tests.support.tasks import RESULT, ending_tasks, hand_back, hand_back_failure
 
 STRINGS: Final = TypeAdapter(dict[str, str])
 JSON_OBJECT: Final = TypeAdapter(dict[str, object])
@@ -56,11 +56,17 @@ async def read_when_settled(served: Served, task_id: str) -> bytes:
 
 class TestCreate:
     @pytest.mark.asyncio
-    async def test_post_tasks_starts_a_task_and_returns_its_id(self) -> None:
+    async def test_post_tasks_starts_a_task_and_returns_its_id(
+        self, capfire: CaptureLogfire
+    ) -> None:
         server = held_server()
         scripted = StartTaskModel()
         app = app_on(server, scripted)
-        async with connect(server), serving(app) as served:
+        async with (
+            connect(server),
+            ending_tasks(server, capfire),
+            serving(app) as served,
+        ):
             response = await served.post_task({"text": "Summarize this text."})
             body = STRINGS.validate_json(response.content)
             read = await served.http.get(f"/tasks/{body['task_id']}")
@@ -73,12 +79,16 @@ class TestCreate:
     @pytest.mark.parametrize("payload", [{"text": ""}, {"text": " \n\t "}, {}])
     @pytest.mark.asyncio
     async def test_post_tasks_rejects_blank_text_without_running_the_model(
-        self, payload: dict[str, str]
+        self, payload: dict[str, str], capfire: CaptureLogfire
     ) -> None:
         server = held_server()
         scripted = StartTaskModel()
         app = app_on(server, scripted)
-        async with connect(server), serving(app) as served:
+        async with (
+            connect(server),
+            ending_tasks(server, capfire),
+            serving(app) as served,
+        ):
             rejected = await served.post_task(payload)
             assert scripted.tool_names == []
             accepted = await served.post_task({"text": "  Some text.  "})
@@ -125,9 +135,15 @@ class TestCreate:
 
 class TestRead:
     @pytest.mark.asyncio
-    async def test_get_task_reads_a_waiting_task_as_working(self) -> None:
+    async def test_get_task_reads_a_waiting_task_as_working(
+        self, capfire: CaptureLogfire
+    ) -> None:
         server = held_server()
-        async with connect(server), serving(app_on(server)) as served:
+        async with (
+            connect(server),
+            ending_tasks(server, capfire),
+            serving(app_on(server)) as served,
+        ):
             task_id = await posted(served)
             response = await served.http.get(f"/tasks/{task_id}")
         assert response.status_code == 200
@@ -179,6 +195,60 @@ class TestRead:
         assert response.content == b'{"detail":"task nope not found"}'
         assert span.attributes is not None
         assert span.attributes["http.status_code"] == 404
+        assert exception_types(span) == []
+
+
+class TestCancel:
+    @pytest.mark.asyncio
+    async def test_delete_cancels_a_running_task(self) -> None:
+        server = held_server()
+        async with (
+            serving(app_on(server)) as served,
+            served.events(graceful=True) as stream,
+        ):
+            task_id = await posted(served)
+            response = await served.http.delete(f"/tasks/{task_id}")
+            event = await stream.next_event()
+            read = await read_when_settled(served, task_id)
+        assert response.status_code == 204
+        assert response.content == b""
+        assert event["event"] == "task.cancelled"
+        assert event["id"] == task_id
+        assert JSON_OBJECT.validate_json(event["data"]) == {
+            "task_id": task_id,
+            "status": "cancelled",
+        }
+        assert JSON_OBJECT.validate_json(read) == {
+            "task_id": task_id,
+            "status": "cancelled",
+        }
+
+    @pytest.mark.asyncio
+    async def test_delete_after_the_end_is_204_and_keeps_the_outcome(
+        self, capfire: CaptureLogfire
+    ) -> None:
+        server = held_server()
+        async with connect(server) as worker, serving(app_on(server)) as served:
+            task_id = await posted(served)
+            _ = await hand_back(worker, task_id)
+            await wait_for_logs(capfire, "task result {task_id}", 1)
+            response = await served.http.delete(f"/tasks/{task_id}")
+            read = await served.http.get(f"/tasks/{task_id}")
+        assert response.status_code == 204
+        assert Snapshot.model_validate_json(read.content).status == "completed"
+
+    @pytest.mark.asyncio
+    async def test_an_unknown_task_is_404_and_records_no_exception(
+        self, capfire: CaptureLogfire
+    ) -> None:
+        server = held_server()
+        app = app_on(server)
+        with logfire.instrument_fastapi(app):
+            async with serving(app) as served:
+                response = await served.http.delete("/tasks/nope")
+        span = server_span(capfire, "DELETE /tasks/{task_id}")
+        assert response.status_code == 404
+        assert response.content == b'{"detail":"task nope not found"}'
         assert exception_types(span) == []
 
 

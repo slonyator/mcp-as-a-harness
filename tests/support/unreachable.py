@@ -1,11 +1,13 @@
 """MCP servers whose sessions never open, or whose requests fail or go unanswered."""
 
 import asyncio
+from collections import Counter
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
-from typing import Final, final
+from typing import Final, final, override
 
 from fastmcp import FastMCP
+from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
 from pydantic import BaseModel
 from starlette.applications import Starlette
 from starlette.requests import Request
@@ -69,6 +71,11 @@ class ErrorResponses:
         self.method = method
         self.remaining = count
 
+    def arm(self, method: str, count: int) -> None:
+        """Answer the next `count` POSTs naming `method` with a bare HTTP 500."""
+        self.method = method
+        self.remaining = count
+
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         match scope:
             case {"type": "http", "method": "POST"}:
@@ -101,3 +108,47 @@ def error_responses(app: Starlette, method: str, *, count: int) -> Starlette:
     """
     app.add_middleware(ErrorResponses, method=method, count=count)
     return app
+
+
+@final
+class Unanswered(Middleware):
+    """Hold chosen MCP methods without answering, and count every request seen.
+
+    `hold` starts holding the next `count` requests naming `method`, or every one
+    when `count` is None; `release` stops holding them. `held` is set once a
+    request is held.
+    """
+
+    def __init__(self) -> None:
+        self.seen: Counter[str] = Counter()
+        self._held: dict[str, int | None] = {}
+        self._gate = asyncio.Event()
+        self.held = asyncio.Event()
+
+    def hold(self, method: str, count: int | None = None) -> None:
+        """Hold the next `count` requests naming `method`, or all of them."""
+        self._held[method] = count
+        self._gate.clear()
+
+    def release(self) -> None:
+        """Answer every request again, the held ones too."""
+        self._held.clear()
+        self._gate.set()
+
+    @override
+    async def on_message[MessageT, ResultT](
+        self,
+        context: MiddlewareContext[MessageT],
+        call_next: CallNext[MessageT, ResultT],
+    ) -> ResultT:
+        method = context.method or ""
+        self.seen[method] += 1
+        if method in self._held:
+            self.held.set()
+            remaining = self._held[method]
+            if remaining is None:
+                _ = await self._gate.wait()
+            elif remaining > 0:
+                self._held[method] = remaining - 1
+                _ = await self._gate.wait()
+        return await call_next(context)

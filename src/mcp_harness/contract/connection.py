@@ -21,7 +21,12 @@ from fastmcp.exceptions import ToolError
 from fastmcp_events import EventOccurrence, EventSubscription, models
 from mcp import MCPError
 from mcp.client.extension import ClientExtension
-from mcp.types import INTERNAL_ERROR, REQUEST_TIMEOUT
+from mcp.types import (
+    INTERNAL_ERROR,
+    INVALID_REQUEST,
+    METHOD_NOT_FOUND,
+    REQUEST_TIMEOUT,
+)
 
 from mcp_harness.contract.tasks import Unconfirmed, subscribe
 
@@ -50,6 +55,12 @@ CLOSED_MESSAGE: Final = "Connection closed"
 
 ERROR_RESPONSE_MESSAGE: Final = "Server returned an error response"
 """What the SDK answers a request whose HTTP error status had no JSON-RPC body."""
+
+NOT_FOUND_RESPONSES: Final = (
+    (INVALID_REQUEST, "Session terminated"),
+    (METHOD_NOT_FOUND, "Not Found"),
+)
+"""What the SDK answers a request whose HTTP 404 had no JSON-RPC body."""
 
 MCP_ERROR: Final[type[MCPError]] = MCPError
 
@@ -84,6 +95,17 @@ def _error_response(error: BaseException) -> bool:
     )
 
 
+def _not_found_response(error: BaseException) -> bool:
+    return (
+        isinstance(error, MCP_ERROR)
+        and (
+            error.code,
+            str(error),
+        )
+        in NOT_FOUND_RESPONSES
+    )
+
+
 def is_loss(error: BaseException) -> bool:
     """Whether `error` means a lost MCP server connection, not the server's answer.
 
@@ -93,7 +115,12 @@ def is_loss(error: BaseException) -> bool:
     disconnected.
     """
     if isinstance(error, PROTOCOL_ERROR):
-        return _closed(error) or _timed_out(error) or _error_response(error)
+        return (
+            _closed(error)
+            or _timed_out(error)
+            or _error_response(error)
+            or _not_found_response(error)
+        )
     if isinstance(error, RuntimeError):
         return str(error).startswith(CONNECT_FAILURES)
     return isinstance(error, httpx2.TransportError | httpx2.HTTPStatusError)

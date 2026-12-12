@@ -26,9 +26,25 @@ from mcp_harness.client.tasks import Agent, Source
 from mcp_harness.contract import Session, Sleep, UnavailableError
 
 EXPECTED_OUTCOMES: Final = (
-    telemetry.Outcome(method="tasks/get", code="-32602", message=r"Task .+ not found"),
+    *(
+        outcome
+        for method in ("tasks/get", "tasks/cancel")
+        for outcome in (
+            telemetry.Outcome(
+                method=method, code="-32602", message=r"Task .+ not found"
+            ),
+            telemetry.Outcome(
+                method=method, code="-32000", message="Connection closed"
+            ),
+            telemetry.Outcome(method=method, code="-32001"),
+            telemetry.Outcome(name=f"MCP send {method}", raised=(TimeoutError,)),
+        )
+    ),
 )
-"""A server that no longer knows a Task answers its status read with an error."""
+"""A Task the server forgot, a closed connection and a request left unanswered.
+
+Each of them is an outage the client agent follows through, not a failure.
+"""
 SHUTDOWN_TIMEOUT_SECONDS: Final = 5
 """The server ends the event streams itself; this bounds any other request."""
 

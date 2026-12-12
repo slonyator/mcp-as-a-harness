@@ -20,6 +20,9 @@ client only; the API contract is in `README.md`.
   adapter module.** The delivery code knows no MCP type.
 - **The service knows only the tasks it started.** Any other task id is not
   found, without asking the MCP server.
+- **A lost connection is not a lost task.** A task's wait reconnects and keeps
+  following it; only a task the server no longer knows, or a server that stays
+  away, ends as failed.
 - **A restart of the MCP server is not an error.** A lost connection is
   recorded at warning level.
 - **Open streams end when the application shuts down**, so shutdown never waits

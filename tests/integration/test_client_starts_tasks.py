@@ -6,8 +6,6 @@ the pause between polls are fake.
 
 import asyncio
 import functools
-from collections.abc import AsyncGenerator
-from contextlib import asynccontextmanager
 from typing import Final, final, override
 
 import logfire
@@ -21,15 +19,12 @@ from mcp_types import CallToolRequestParams
 from opentelemetry.sdk.trace import ReadableSpan
 from pydantic import TypeAdapter
 
-from mcp_harness import telemetry
 from mcp_harness.client.api import App
 from mcp_harness.client.gateway import Snapshot
 from mcp_harness.client.tasks import Receipt
 from mcp_harness.contract import PROCESS_TASK, Session
-from mcp_harness.mcp_server import __main__ as server_entry
 from mcp_harness.mcp_server import create_server
-from mcp_harness.server_agent import __main__ as agent_entry
-from tests.conftest import EVENT_TIMEOUT, tolerate_unclosed_push_stream
+from tests.conftest import EVENT_TIMEOUT
 from tests.spans import error_records, logs
 from tests.support.asgi import Served, serving
 from tests.support.client import (
@@ -41,6 +36,7 @@ from tests.support.client import (
     request_spans,
     wait_for_logs,
 )
+from tests.support.following import serving_server
 from tests.support.http_server import RestartableMcpServer
 from tests.support.server_agent import RecordingModel, event_agent
 
@@ -83,22 +79,6 @@ class HoldToolCalls(Middleware):
 def client_app(mcp: RestartableMcpServer, scripted: StartTaskModel) -> FastAPI:
     connect = functools.partial(Session.http, mcp.url)
     return App(connect, mcp.url, scripted.model, attempts=1, sleep=FastPolls()).build()
-
-
-@asynccontextmanager
-async def serving_server(
-    server: FastMCP[None],
-) -> AsyncGenerator[RestartableMcpServer]:
-    """Serve `server` over HTTP, expecting what the services expect."""
-    with (
-        telemetry.ExpectedOutcomes(server_entry.EXPECTED_OUTCOMES),
-        telemetry.ExpectedOutcomes(agent_entry.EXPECTED_OUTCOMES),
-        tolerate_unclosed_push_stream(),
-    ):
-        async with RestartableMcpServer() as mcp:
-            await mcp.stop()
-            await mcp.start(server.http_app(path="/mcp"))
-            yield mcp
 
 
 @pytest.fixture(name="pydantic_ai_instrumented")
@@ -152,7 +132,7 @@ async def test_parallel_and_later_calls_start_nothing_more(
     server.add_middleware(holding)
     scripted = StartTaskModel(calls_per_response=(2, 1))
     async with (
-        serving_server(server) as mcp,
+        serving_server(server.http_app(path="/mcp")) as mcp,
         serving(client_app(mcp, scripted)) as served,
     ):
         posting = asyncio.create_task(served.post_task({"text": "Once."}))
@@ -179,7 +159,7 @@ async def test_overlapping_posts_start_their_own_tasks(
 
     scripted = StartTaskModel(rendezvous)
     server = create_server(result_timeout_seconds=EVENT_TIMEOUT)
-    async with serving_server(server) as mcp:
+    async with serving_server(server.http_app(path="/mcp")) as mcp:
         app = client_app(mcp, scripted)
         with instrumentation_undone(monkeypatch):
             _ = logfire.instrument_fastapi(app)
@@ -206,7 +186,7 @@ async def failing_run(
     """POST a text whose event-agent run fails; return the id, GET body and frame."""
     scripted = StartTaskModel()
     async with (
-        serving_server(server) as mcp,
+        serving_server(server.http_app(path="/mcp")) as mcp,
         event_agent(mcp, model.agent()),
         serving(client_app(mcp, scripted)) as served,
         served.events(graceful=True) as stream,
@@ -262,7 +242,7 @@ async def test_a_task_nobody_hands_back_fails_at_the_servers_bound(
 ) -> None:
     server = create_server(result_timeout_seconds=BOUND_SECONDS)
     async with (
-        serving_server(server) as mcp,
+        serving_server(server.http_app(path="/mcp")) as mcp,
         serving(client_app(mcp, StartTaskModel())) as served,
         served.events(graceful=True) as stream,
     ):

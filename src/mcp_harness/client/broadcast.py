@@ -6,9 +6,9 @@ through a `TaskServer`.
 """
 
 import asyncio
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, suppress
-from typing import final
+from typing import Final, final
 
 import anyio
 import logfire
@@ -17,8 +17,11 @@ from fastmcp.client.transports import ClientTransport
 from opentelemetry import context
 from opentelemetry.trace import SpanContext
 
-from mcp_harness.client.gateway import Snapshot, TaskServer
-from mcp_harness.contract import Sleep
+from mcp_harness.client.gateway import NotFoundError, Snapshot, TaskServer
+from mcp_harness.contract import Sleep, UnavailableError
+
+LOST_TASK: Final = "MCP server lost the task"
+UNREACHABLE: Final = "MCP server unreachable"
 
 
 class StoppedError(Exception):
@@ -54,12 +57,14 @@ class Waits:
         The wait exists once this returns, linked to the span of `link`.
 
         Raises:
-            StoppedError: The waits are not running.
+            StoppedError: The waits are not running, or stopped during the start.
         """
         server = self._server
         if server is None:
             raise StoppedError
         task_id = await server.start(client, description)
+        if self._server is not server:
+            raise StoppedError
         scope = anyio.CancelScope()
         wait = asyncio.create_task(self._run_wait(server, task_id, link, scope))
         self._waits[wait] = scope
@@ -115,11 +120,28 @@ class Waits:
             logfire.span("task wait {task_id}", task_id=task_id, _links=[(link, None)]),
             scope,
         ):
-            snapshot, seconds = await server.poll(task_id)
+            self._report(await self._followed(server, task_id))
+
+    async def _followed(self, server: TaskServer, task_id: str) -> Snapshot:
+        """Poll the Task to its end, or until the server lost it or stays away."""
+        lost = self._lost(task_id)
+        try:
+            snapshot, seconds = await server.poll(task_id, lost=lost)
             while snapshot.status == "working":
                 await self._sleep(seconds)
-                snapshot, seconds = await server.poll(task_id)
-            self._report(snapshot)
+                snapshot, seconds = await server.poll(task_id, lost=lost)
+        except NotFoundError:
+            return Snapshot(task_id=task_id, status="failed", error=LOST_TASK)
+        except UnavailableError:
+            return Snapshot(task_id=task_id, status="failed", error=UNREACHABLE)
+        return snapshot
+
+    @staticmethod
+    def _lost(task_id: str) -> Callable[[Exception], None]:
+        def log(_error: Exception) -> None:
+            logfire.warning("task connection lost {task_id}", task_id=task_id)
+
+        return log
 
     def _report(self, snapshot: Snapshot) -> None:
         if snapshot.status == "completed":

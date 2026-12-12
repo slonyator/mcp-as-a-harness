@@ -16,9 +16,12 @@ PATH = "/mcp"
 DEFAULT_HOST = "127.0.0.1"
 RESULT_TIMEOUT_ENV: Final = "MCP_HARNESS_RESULT_TIMEOUT_SECONDS"
 EXPECTED_OUTCOMES: Final = (
-    telemetry.Outcome(method="tasks/get", code="-32602", message=r"Task .+ not found"),
+    *(
+        telemetry.Outcome(method=method, code="-32602", message=r"Task .+ not found")
+        for method in ("tasks/get", "tasks/cancel")
+    ),
 )
-"""A status read of a Task this server does not know is the client's miss."""
+"""A status read or a cancel of an unknown Task is the client's miss."""
 
 
 def read_result_timeout(environ: Mapping[str, str]) -> float:

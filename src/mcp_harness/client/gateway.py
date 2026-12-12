@@ -135,8 +135,12 @@ class TaskServer:
         self._once: Callable[
             [ClientCreateTaskResult], Awaitable[ClientGetTaskResult]
         ] = partial(self._once_on, session)
+        self._cancel: Callable[[ClientCreateTaskResult], Awaitable[None]] = partial(
+            self._cancel_on, session
+        )
         self._poll: Callable[
-            [ClientCreateTaskResult], Awaitable[ClientGetTaskResult]
+            [ClientCreateTaskResult, Callable[[Exception], None]],
+            Awaitable[ClientGetTaskResult],
         ] = partial(self._poll_on, session)
 
     async def start[TransportT: ClientTransport](
@@ -170,12 +174,43 @@ class TaskServer:
             raise
         return _status_of(answer).snapshot()
 
-    async def poll(self, task_id: str) -> tuple[Snapshot, float]:
+    async def cancel(self, task_id: str) -> None:
+        """Cancel a Task this service started, once, within `TIMEOUT_SECONDS`.
+
+        A Task that already ended keeps its outcome.
+
+        Raises:
+            NotFoundError: This service never started it, or the server forgot it.
+            UnavailableError: The server could not be reached within the bound.
+        """
+        if task_id not in self._started:
+            raise NotFoundError(_not_found(task_id))
+        try:
+            await self._cancel(self._started[task_id])
+        except PROTOCOL_ERROR as error:
+            if _forgot(error, task_id):
+                raise NotFoundError(_not_found(task_id)) from error
+            raise
+
+    async def poll(
+        self, task_id: str, *, lost: Callable[[Exception], None]
+    ) -> tuple[Snapshot, float]:
         """Read a Task this service started; also return the pause before the next.
 
-        A lost client is replaced and the read runs once more.
+        A lost client is replaced and the read repeated, `lost` hearing of each
+        loss.
+
+        Raises:
+            NotFoundError: The server forgot the Task.
+            UnavailableError: The server stayed away for the whole budget.
         """
-        status = _status_of(await self._poll(self._started[task_id]))
+        try:
+            answer = await self._poll(self._started[task_id], lost)
+        except PROTOCOL_ERROR as error:
+            if _forgot(error, task_id):
+                raise NotFoundError(_not_found(task_id)) from error
+            raise
+        status = _status_of(answer)
         return status.snapshot(), status.poll_seconds
 
     @classmethod
@@ -187,13 +222,28 @@ class TaskServer:
         )
 
     @classmethod
-    async def _poll_on[TransportT: ClientTransport](
+    async def _cancel_on[TransportT: ClientTransport](
         cls, session: Session[TransportT], created: ClientCreateTaskResult
+    ) -> None:
+        await session.once(partial(cls._cancelled, created), deadline=TIMEOUT_SECONDS)
+
+    @classmethod
+    async def _poll_on[TransportT: ClientTransport](
+        cls,
+        session: Session[TransportT],
+        created: ClientCreateTaskResult,
+        lost: Callable[[Exception], None],
     ) -> ClientGetTaskResult:
-        return await session.call(partial(cls._status, created))
+        return await session.repeat(partial(cls._status, created), lost=lost)
 
     @staticmethod
     async def _status[TransportT: ClientTransport](
         created: ClientCreateTaskResult, client: Client[TransportT]
     ) -> ClientGetTaskResult:
         return await ToolTask(client, PROCESS_TASK, created).status()
+
+    @staticmethod
+    async def _cancelled[TransportT: ClientTransport](
+        created: ClientCreateTaskResult, client: Client[TransportT]
+    ) -> None:
+        await ToolTask(client, PROCESS_TASK, created).cancel()
