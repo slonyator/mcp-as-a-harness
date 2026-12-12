@@ -5,7 +5,7 @@ import httpx2
 import logfire
 import pytest
 from fastmcp import Client, FastMCP
-from fastmcp.client.transports import ClientTransport
+from fastmcp.client.transports import ClientTransport, FastMCPTransport
 from logfire.testing import CaptureLogfire
 from opentelemetry import trace
 from opentelemetry.trace import SpanContext
@@ -67,6 +67,24 @@ class Scripted:
         return self.responses.pop(0)
 
 
+@final
+class RecordedClients:
+    """Stands in for `Client`, building the real one and recording its timeouts."""
+
+    def __init__(self) -> None:
+        self.timeouts: list[tuple[float | None, float | None]] = []
+
+    def __call__(
+        self,
+        source: FastMCP[None],
+        *,
+        init_timeout: float | None = None,
+        timeout: float | None = None,
+    ) -> Client[FastMCPTransport]:
+        self.timeouts.append((init_timeout, timeout))
+        return Client(source, init_timeout=init_timeout, timeout=timeout)
+
+
 def reply() -> ModelResponse:
     return ModelResponse(parts=[TextPart(REPLY)])
 
@@ -110,6 +128,19 @@ class TestCreate:
         assert starts.links == [link]
         assert scripted.tool_names == [[PROCESS_TASK], [PROCESS_TASK]]
         assert scripted.returns == [[f"task {receipt.task_id} started"]]
+
+    @pytest.mark.asyncio
+    async def test_bounds_the_handshake_and_every_request_of_its_client(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        recorded = RecordedClients()
+        monkeypatch.setattr("mcp_harness.client.tasks.Client", recorded)
+        server = held_server()
+        agent = Agent(server, StartTaskModel().model)
+        async with connect(server):
+            _ = await agent.create(TEXT, Starts())
+
+        assert recorded.timeouts == [(5.0, 300.0)]
 
     @pytest.mark.asyncio
     async def test_parallel_and_later_calls_start_nothing_more(
