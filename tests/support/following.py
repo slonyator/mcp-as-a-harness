@@ -22,7 +22,7 @@ from mcp_harness.server_agent import __main__ as agent_entry
 from tests.conftest import tolerate_unclosed_push_stream
 from tests.spans import error_records
 from tests.support.asgi import ASGIApp, Served, serving
-from tests.support.client import FastPolls, StartTaskModel
+from tests.support.client import FastPolls, StartTaskModel, wait_for_logs
 from tests.support.http_server import RestartableMcpServer
 from tests.support.server_agent import RecordingModel, event_agent
 from tests.support.sessions import STALL_TIMEOUT, holding_app
@@ -114,6 +114,12 @@ async def post(served: Served, text: str = "Some text.") -> str:
 def agent_run_errors(capfire: CaptureLogfire) -> list[ReadableSpan]:
     """The event agent's runs that ended as an error."""
     return [span for span in error_records(capfire) if span.name == AGENT_RUN]
+
+
+async def release_agent(r: Rig, capfire: CaptureLogfire) -> None:
+    """Let the held event agent finish its run, and wait until it did."""
+    r.gate.set()
+    await wait_for_logs(capfire, AGENT_RUN, 1)
 
 
 async def quiet(seconds: float = SETTLE) -> None:

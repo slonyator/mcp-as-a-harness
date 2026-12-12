@@ -46,6 +46,7 @@ from tests.support.following import (
     Rig,
     agent_run_errors,
     post,
+    release_agent,
     rig,
 )
 from tests.support.http_server import RestartableMcpServer
@@ -58,6 +59,7 @@ SUBMISSION: Final = TypeAdapter(Receipt)
 RESULT_LOG: Final = "task result {task_id}"
 CREATED_LOG: Final = "task created {task_id}"
 STATUS_READ: Final = "MCP send tasks/get"
+RECEIVED: Final = "event received {event_type} {task_id}"
 
 
 def app_for(mcp: RestartableMcpServer) -> FastAPI:
@@ -337,13 +339,14 @@ async def test_a_read_or_cancel_of_an_unresponsive_server_gets_503_after_one_req
 ) -> None:
     async with rig() as r:
         task_id = await post(r.served)
+        await wait_for_logs(capfire, RECEIVED, 1)
         async with r.polls.between():
             r.held.hold(GET)
             r.held.hold(CANCEL)
             before = (r.held.seen[mcp_method], sent(capfire, mcp_method))
             response = await request(r, http_method, task_id)
             after = (r.held.seen[mcp_method], sent(capfire, mcp_method))
-        r.gate.set()
+        await release_agent(r, capfire)
     assert_unavailable(response)
     assert after[0] - before[0] == 1
     assert after[1] - before[1] == 1
@@ -360,6 +363,7 @@ async def test_a_read_or_cancel_during_the_waits_reconnect_gets_503_at_the_deadl
     monkeypatch.setattr(gateway, "TIMEOUT_SECONDS", 0.5)
     async with rig(attempts=20) as r:
         task_id = await post(r.served)
+        await wait_for_logs(capfire, RECEIVED, 1)
         async with r.polls.between():
             await r.mcp.stop()
             await r.mcp.start(silent_app())
@@ -368,7 +372,7 @@ async def test_a_read_or_cancel_during_the_waits_reconnect_gets_503_at_the_deadl
         started = time.monotonic()
         response = await request(r, http_method, task_id)
         elapsed = time.monotonic() - started
-        r.gate.set()
+        await release_agent(r, capfire)
     assert_unavailable(response)
     assert 0.5 <= elapsed < EVENT_TIMEOUT
     assert sent(capfire, mcp_method) == before
@@ -381,10 +385,11 @@ async def test_a_read_or_cancel_answered_with_an_error_response_gets_503(
 ) -> None:
     async with rig() as r:
         task_id = await post(r.served)
+        await wait_for_logs(capfire, RECEIVED, 1)
         async with r.polls.between():
             r.errors.arm(mcp_method, 1)
             response = await request(r, http_method, task_id)
-        r.gate.set()
+        await release_agent(r, capfire)
     assert_unavailable(response)
     assert connection_logs(capfire)[0][0] == LOST
     assert agent_run_errors(capfire) == []
