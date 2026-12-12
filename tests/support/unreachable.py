@@ -116,14 +116,17 @@ class Unanswered(Middleware):
     def __init__(self) -> None:
         self.seen: Counter[str] = Counter()
         self._held: dict[str, int | None] = {}
+        self._gate = asyncio.Event()
 
     def hold(self, method: str, count: int | None = None) -> None:
         """Hold the next `count` requests naming `method`, or all of them."""
         self._held[method] = count
+        self._gate.clear()
 
     def release(self) -> None:
-        """Answer every request again."""
+        """Answer every request again, the held ones too."""
         self._held.clear()
+        self._gate.set()
 
     @override
     async def on_message[MessageT, ResultT](
@@ -136,8 +139,8 @@ class Unanswered(Middleware):
         if method in self._held:
             remaining = self._held[method]
             if remaining is None:
-                _ = await asyncio.Event().wait()
+                _ = await self._gate.wait()
             elif remaining > 0:
                 self._held[method] = remaining - 1
-                _ = await asyncio.Event().wait()
+                _ = await self._gate.wait()
         return await call_next(context)

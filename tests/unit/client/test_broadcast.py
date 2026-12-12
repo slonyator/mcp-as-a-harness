@@ -87,6 +87,12 @@ async def serve_holding(mcp: RestartableMcpServer) -> Unanswered:
     return held
 
 
+async def wait_until_seen(held: Unanswered, method: str) -> None:
+    async with asyncio.timeout(EVENT_TIMEOUT):
+        while not held.seen[method]:
+            await asyncio.sleep(0)
+
+
 async def next_snapshot(stream: AsyncGenerator[Snapshot]) -> Snapshot | None:
     async with asyncio.timeout(EVENT_TIMEOUT):
         return await anext(stream, None)
@@ -211,6 +217,31 @@ class TestStart:
         async with connect(mcp) as client:
             with pytest.raises(StoppedError):
                 _ = await Waits().start(client, TEXT, request_link())
+
+    @pytest.mark.asyncio
+    async def test_starts_no_wait_when_the_waits_stopped_during_the_start(
+        self, capfire: CaptureLogfire
+    ) -> None:
+        mcp = create_server(result_timeout_seconds=EVENT_TIMEOUT)
+        held = Unanswered()
+        mcp.add_middleware(held)
+        waits = Waits(sleep=FastPolls())
+        async with (
+            Session(lambda: connect(mcp), attempts=1) as session,
+            connect(mcp) as client,
+        ):
+            async with waits.running(TaskServer(session)):
+                held.hold("tools/call")
+                starting = asyncio.create_task(
+                    waits.start(client, TEXT, request_link())
+                )
+                await wait_until_seen(held, "tools/call")
+            held.release()
+            with pytest.raises(StoppedError):
+                _ = await starting
+            await settle()
+
+        assert wait_spans(capfire) == []
 
     @pytest.mark.asyncio
     async def test_follows_a_task_through_a_lost_connection(
