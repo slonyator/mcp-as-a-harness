@@ -110,13 +110,15 @@ class Unanswered(Middleware):
     """Hold chosen MCP methods without answering, and count every request seen.
 
     `hold` starts holding the next `count` requests naming `method`, or every one
-    when `count` is None; `release` stops holding them.
+    when `count` is None; `release` stops holding them. `held` is set once a
+    request is held.
     """
 
     def __init__(self) -> None:
         self.seen: Counter[str] = Counter()
         self._held: dict[str, int | None] = {}
         self._gate = asyncio.Event()
+        self.held = asyncio.Event()
 
     def hold(self, method: str, count: int | None = None) -> None:
         """Hold the next `count` requests naming `method`, or all of them."""
@@ -137,6 +139,7 @@ class Unanswered(Middleware):
         method = context.method or ""
         self.seen[method] += 1
         if method in self._held:
+            self.held.set()
             remaining = self._held[method]
             if remaining is None:
                 _ = await self._gate.wait()

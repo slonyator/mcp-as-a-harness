@@ -87,12 +87,6 @@ async def serve_holding(mcp: RestartableMcpServer) -> Unanswered:
     return held
 
 
-async def wait_until_seen(held: Unanswered, method: str) -> None:
-    async with asyncio.timeout(EVENT_TIMEOUT):
-        while not held.seen[method]:
-            await asyncio.sleep(0)
-
-
 async def next_snapshot(stream: AsyncGenerator[Snapshot]) -> Snapshot | None:
     async with asyncio.timeout(EVENT_TIMEOUT):
         return await anext(stream, None)
@@ -235,7 +229,8 @@ class TestStart:
                 starting = asyncio.create_task(
                     waits.start(client, TEXT, request_link())
                 )
-                await wait_until_seen(held, "tools/call")
+                async with asyncio.timeout(EVENT_TIMEOUT):
+                    _ = await held.held.wait()
             held.release()
             with pytest.raises(StoppedError):
                 _ = await starting

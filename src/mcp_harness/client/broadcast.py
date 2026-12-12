@@ -57,12 +57,14 @@ class Waits:
         The wait exists once this returns, linked to the span of `link`.
 
         Raises:
-            StoppedError: The waits are not running.
+            StoppedError: The waits are not running, or stopped during the start.
         """
         server = self._server
         if server is None:
             raise StoppedError
         task_id = await server.start(client, description)
+        if self._server is not server:
+            raise StoppedError
         scope = anyio.CancelScope()
         wait = asyncio.create_task(self._run_wait(server, task_id, link, scope))
         self._waits[wait] = scope
