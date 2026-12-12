@@ -275,7 +275,7 @@ class TestStart:
     ) -> None:
         polls = FastPolls()
         async with RestartableMcpServer() as mcp:
-            await serve_holding(mcp)
+            _ = await serve_holding(mcp)
             async with (
                 following_http(mcp, polls, attempts=3) as (waits, _session),
                 Session.http(mcp.url) as client,

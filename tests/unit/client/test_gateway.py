@@ -254,7 +254,7 @@ class TestPoll:
     async def test_a_task_the_server_forgot_is_not_found(self) -> None:
         losses: list[Exception] = []
         async with RestartableMcpServer() as mcp:
-            await serve_holding(mcp)
+            _ = await serve_holding(mcp)
             async with (
                 session_on(mcp, attempts=3, timeout=STALL_TIMEOUT) as session,
                 Session.http(mcp.url) as client,
@@ -291,7 +291,7 @@ class TestPoll:
     async def test_gives_up_when_no_client_connects(self) -> None:
         losses: list[Exception] = []
         async with RestartableMcpServer() as mcp:
-            await serve_holding(mcp)
+            _ = await serve_holding(mcp)
             async with (
                 session_on(mcp, attempts=2, timeout=STALL_TIMEOUT) as session,
                 Session.http(mcp.url) as client,

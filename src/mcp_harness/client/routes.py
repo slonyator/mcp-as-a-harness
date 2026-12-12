@@ -4,7 +4,7 @@ from collections.abc import AsyncIterable
 from typing import Annotated, ClassVar, final
 
 from fastapi import APIRouter, HTTPException, status
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 from pydantic import BaseModel, StringConstraints
 
@@ -26,7 +26,7 @@ class NewTask(BaseModel):
 
 @final
 class Tasks:
-    """The task routes: start a task from text and read one the service started."""
+    """The task routes: start a task from text, read one and cancel one."""
 
     router: ClassVar[APIRouter] = APIRouter(prefix="/tasks", tags=["tasks"])
 
@@ -51,6 +51,22 @@ class Tasks:
         except NotFoundError as error:
             body: dict[str, str] = {"detail": str(error)}
             return JSONResponse(body, status.HTTP_404_NOT_FOUND)
+
+    @staticmethod
+    @router.delete(
+        "/{task_id}", status_code=status.HTTP_204_NO_CONTENT, response_model=None
+    )
+    async def cancel(task_id: str, server: TaskServerDep) -> Response:
+        """Cancel a task this service started, once.
+
+        An expected miss is returned: Logfire records whatever a route raises.
+        """
+        try:
+            await server.cancel(task_id)
+        except NotFoundError as error:
+            body: dict[str, str] = {"detail": str(error)}
+            return JSONResponse(body, status.HTTP_404_NOT_FOUND)
+        return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @final

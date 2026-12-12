@@ -294,7 +294,7 @@ class FastPolls:
         self.polled.set()
         self._asleep.set()
         await asyncio.sleep(seconds / 100)
-        await self._free.wait()
+        _ = await self._free.wait()
         self._asleep.clear()
 
     @asynccontextmanager
