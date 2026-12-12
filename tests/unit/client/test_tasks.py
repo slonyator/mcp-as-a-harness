@@ -26,6 +26,7 @@ from mcp_harness.contract.connection import MCP_ERROR
 from mcp_harness.mcp_server import create_server
 from tests.conftest import EVENT_TIMEOUT, connect
 from tests.e2e.stack import free_port
+from tests.spans import exception_types, logs
 from tests.support.client import (
     REPLY,
     StartTaskModel,
@@ -39,6 +40,7 @@ from tests.support.tasks import TEXT, ending_tasks, start_task
 from tests.support.unreachable import Rejecting, silent_app
 
 LIST: Final = "tools/list"
+WARNING_LEVEL: Final = 13
 CALL: Final = "tools/call"
 MARGIN: Final = 2.0
 CREATED: Final = "task created {task_id}"
@@ -294,6 +296,23 @@ class TestCreate:
         with pytest.raises(type(error)) as raised:
             _ = await agent.create(TEXT, Starts())
         assert raised.value is error
+
+    @pytest.mark.asyncio
+    async def test_a_model_that_fails_after_the_start_still_returns_the_task(
+        self, capfire: CaptureLogfire
+    ) -> None:
+        server = held_server()
+        model = StartTaskModel(reply_error=RuntimeError("model down")).model
+        async with connect(server), ending_tasks(server, capfire):
+            receipt = await Agent(server, model).create(TEXT, Starts())
+
+        assert receipt.reply is None
+        [warning] = logs(capfire, "reply failed {task_id}")
+        assert warning.attributes is not None
+        assert warning.attributes["task_id"] == receipt.task_id
+        assert warning.attributes["reason"] == "model down"
+        assert warning.attributes["logfire.level_num"] == WARNING_LEVEL
+        assert exception_types(warning) == []
 
     @pytest.mark.asyncio
     async def test_a_handshake_that_never_answers_is_unavailable_at_the_deadline(

@@ -232,15 +232,18 @@ class StartTaskModel:
 
     `calls_per_response` lists, response by response, how many parallel calls
     the model makes before it answers with text. `returns` records, for each
-    request after the first, the tool returns it carried.
+    request after the first, the tool returns it carried. With `reply_error`,
+    the model raises it instead of replying.
     """
 
     def __init__(
         self,
         before_tool_call: BeforeToolCall | None = None,
         calls_per_response: Sequence[int] = (1,),
+        reply_error: Exception | None = None,
     ) -> None:
         self._calls_per_response = calls_per_response
+        self._reply_error = reply_error
         self.prompts: list[str] = []
         self.tool_names: list[list[str]] = []
         self.returns: list[list[str]] = []
@@ -263,6 +266,8 @@ class StartTaskModel:
             if self._before_tool_call is not None:
                 await self._before_tool_call(prompt)
         if made >= len(self._calls_per_response):
+            if self._reply_error is not None:
+                raise self._reply_error
             return ModelResponse(parts=[TextPart(REPLY)])
         arguments = process_task_arguments(prompt)
         return tool_calls(PROCESS_TASK, [arguments] * self._calls_per_response[made])
