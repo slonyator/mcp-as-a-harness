@@ -23,7 +23,7 @@ from mcp_harness.contract import (
     Session,
     UnavailableError,
 )
-from mcp_harness.contract.connection import ERROR_RESPONSE_MESSAGE
+from mcp_harness.contract.connection import ERROR_RESPONSE_MESSAGE, MCP_ERROR
 from mcp_harness.mcp_server import create_server
 from tests.conftest import (
     EVENT_TIMEOUT,
@@ -110,7 +110,7 @@ class TestStart:
                     _ = await TaskServer(session).start(client, TEXT)
 
         cause = raised.value.__cause__
-        assert isinstance(cause, MCPError)
+        assert isinstance(cause, MCP_ERROR)
         assert cause.code == REQUEST_TIMEOUT
         assert held.seen[CALL] == 1
 
@@ -157,7 +157,7 @@ class TestStart:
             await mcp.stop()
             await mcp.start(server.http_app(path="/mcp"))
             async with session_on(mcp) as session, Session.http(mcp.url) as client:
-                with pytest.raises(MCPError) as raised:
+                with pytest.raises(MCP_ERROR) as raised:
                     _ = await TaskServer(session).start(client, TEXT)
 
         assert raised.value.code == INVALID_PARAMS
