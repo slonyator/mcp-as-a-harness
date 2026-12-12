@@ -1,4 +1,5 @@
 import asyncio
+import time
 from typing import Final, final
 
 import httpx2
@@ -12,6 +13,8 @@ from opentelemetry.trace import SpanContext
 from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
+from mcp_harness.client import gateway
+from mcp_harness.client.gateway import TaskServer
 from mcp_harness.client.tasks import Agent, NoTaskCreatedError
 from mcp_harness.contract import (
     PROCESS_TASK,
@@ -19,6 +22,7 @@ from mcp_harness.contract import (
     UnavailableError,
     process_task_arguments,
 )
+from mcp_harness.contract.connection import MCP_ERROR
 from mcp_harness.mcp_server import create_server
 from tests.conftest import EVENT_TIMEOUT, connect
 from tests.e2e.stack import free_port
@@ -30,11 +34,18 @@ from tests.support.client import (
     tool_returns,
 )
 from tests.support.http_server import RestartableMcpServer
+from tests.support.sessions import serve_holding, session_on
 from tests.support.tasks import TEXT, ending_tasks, start_task
+from tests.support.unreachable import Rejecting, silent_app
 
+LIST: Final = "tools/list"
+CALL: Final = "tools/call"
+MARGIN: Final = 2.0
 CREATED: Final = "task created {task_id}"
 ALREADY: Final = "a task was already started"
 NOT_A_TASK: Final = "did not run as a task"
+DEADLINE: Final = 0.1
+SLOW: Final = 3 * DEADLINE
 
 
 @final
@@ -108,6 +119,24 @@ def held_server() -> FastMCP[None]:
     return create_server(result_timeout_seconds=EVENT_TIMEOUT)
 
 
+@final
+class ServerStarts:
+    """A start through the client service's own adapter, as a POST makes it."""
+
+    def __init__(self, server: TaskServer) -> None:
+        self.server = server
+
+    async def __call__[TransportT: ClientTransport](
+        self, client: Client[TransportT], description: str, link: SpanContext
+    ) -> str:
+        _ = link
+        return await self.server.start(client, description)
+
+
+async def sleeping(_prompt: str) -> None:
+    await asyncio.sleep(SLOW)
+
+
 class TestCreate:
     @pytest.mark.asyncio
     async def test_starts_one_task_and_returns_its_id_and_the_reply(
@@ -135,12 +164,13 @@ class TestCreate:
     ) -> None:
         recorded = RecordedClients()
         monkeypatch.setattr("mcp_harness.client.tasks.Client", recorded)
+        monkeypatch.setattr(gateway, "TIMEOUT_SECONDS", DEADLINE)
         server = held_server()
         agent = Agent(server, StartTaskModel().model)
         async with connect(server), ending_tasks(server, capfire):
             _ = await agent.create(TEXT, Starts())
 
-        assert recorded.timeouts == [(5.0, 300.0)]
+        assert recorded.timeouts == [(DEADLINE, DEADLINE)]
 
     @pytest.mark.asyncio
     async def test_parallel_and_later_calls_start_nothing_more(
@@ -244,23 +274,6 @@ class TestCreate:
         assert raised.value.__cause__ is not None
 
     @pytest.mark.asyncio
-    async def test_maps_a_bare_connect_error(self) -> None:
-        error = httpx2.ConnectError("refused")
-        agent = Agent(create_server(), fails_with(error))
-        with pytest.raises(UnavailableError) as raised:
-            _ = await agent.create(TEXT, Starts())
-        assert raised.value.__cause__ is error
-
-    @pytest.mark.asyncio
-    async def test_maps_a_runtime_error_caused_by_a_connect_error(self) -> None:
-        error = RuntimeError("Client failed to connect")
-        error.__cause__ = httpx2.ConnectError("refused")
-        agent = Agent(create_server(), fails_with(error))
-        with pytest.raises(UnavailableError) as raised:
-            _ = await agent.create(TEXT, Starts())
-        assert raised.value.__cause__ is error
-
-    @pytest.mark.asyncio
     @pytest.mark.parametrize(
         "error",
         [
@@ -271,12 +284,112 @@ class TestCreate:
                 httpx2.ReadTimeout("slow"),
                 id="not-a-connect-error",
             ),
+            pytest.param(httpx2.ConnectError("refused"), id="connect-error"),
         ],
     )
-    async def test_does_not_map_a_failure_that_is_not_a_connect_error(
+    async def test_does_not_map_a_failure_of_the_model_run(
         self, error: Exception
     ) -> None:
         agent = Agent(create_server(), fails_with(error))
         with pytest.raises(type(error)) as raised:
             _ = await agent.create(TEXT, Starts())
         assert raised.value is error
+
+    @pytest.mark.asyncio
+    async def test_a_handshake_that_never_answers_is_unavailable_at_the_deadline(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(gateway, "TIMEOUT_SECONDS", DEADLINE)
+        scripted = StartTaskModel()
+        async with RestartableMcpServer() as mcp:
+            await mcp.stop()
+            await mcp.start(silent_app())
+            started = time.monotonic()
+            with pytest.raises(UnavailableError):
+                _ = await Agent(mcp.url, scripted.model).create(TEXT, Starts())
+            elapsed = time.monotonic() - started
+
+        assert DEADLINE <= elapsed < MARGIN
+        assert scripted.prompts == []
+
+    @pytest.mark.asyncio
+    async def test_a_stalled_discovery_is_unavailable_before_the_model_runs(
+        self, monkeypatch: pytest.MonkeyPatch, capfire: CaptureLogfire
+    ) -> None:
+        monkeypatch.setattr(gateway, "TIMEOUT_SECONDS", DEADLINE)
+        scripted = StartTaskModel()
+        async with RestartableMcpServer() as mcp:
+            held = await serve_holding(mcp)
+            held.hold(LIST)
+            started = time.monotonic()
+            with pytest.raises(UnavailableError):
+                _ = await Agent(mcp.url, scripted.model).create(TEXT, Starts())
+            elapsed = time.monotonic() - started
+
+        assert DEADLINE <= elapsed < MARGIN
+        assert scripted.prompts == []
+        assert not [
+            span
+            for span in capfire.exporter.exported_spans
+            if "invoke_agent" in span.name
+        ]
+
+    @pytest.mark.asyncio
+    async def test_a_protocol_error_answer_to_discovery_is_no_task(self) -> None:
+        scripted = StartTaskModel()
+        server = held_server()
+        server.add_middleware(Rejecting(LIST))
+        async with connect(server):
+            with pytest.raises(NoTaskCreatedError) as raised:
+                _ = await Agent(server, scripted.model).create(TEXT, Starts())
+
+        assert isinstance(raised.value.__cause__, MCP_ERROR)
+        assert scripted.prompts == []
+
+    @pytest.mark.asyncio
+    async def test_an_unanswered_submission_is_unavailable_at_the_deadline(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(gateway, "TIMEOUT_SECONDS", DEADLINE)
+        async with RestartableMcpServer() as mcp:
+            held = await serve_holding(mcp)
+            held.hold(CALL)
+            async with session_on(mcp) as session:
+                started = time.monotonic()
+                with pytest.raises(UnavailableError):
+                    _ = await Agent(mcp.url, StartTaskModel().model).create(
+                        TEXT, ServerStarts(TaskServer(session))
+                    )
+                elapsed = time.monotonic() - started
+
+        assert DEADLINE <= elapsed < MARGIN
+        assert held.seen[CALL] == 1
+
+    @pytest.mark.asyncio
+    async def test_a_protocol_error_answer_to_the_submission_is_no_task(self) -> None:
+        server = held_server()
+        server.add_middleware(Rejecting(CALL))
+        async with RestartableMcpServer() as mcp:
+            await mcp.stop()
+            await mcp.start(server.http_app(path="/mcp"))
+            async with session_on(mcp) as session:
+                with pytest.raises(NoTaskCreatedError) as raised:
+                    _ = await Agent(mcp.url, StartTaskModel().model).create(
+                        TEXT, ServerStarts(TaskServer(session))
+                    )
+
+        assert isinstance(raised.value.__cause__, MCP_ERROR)
+
+    @pytest.mark.asyncio
+    async def test_a_model_slower_than_the_deadline_still_starts_its_task(
+        self, monkeypatch: pytest.MonkeyPatch, capfire: CaptureLogfire
+    ) -> None:
+        monkeypatch.setattr(gateway, "TIMEOUT_SECONDS", DEADLINE)
+        server = held_server()
+        async with connect(server), ending_tasks(server, capfire):
+            receipt = await Agent(server, StartTaskModel(sleeping).model).create(
+                TEXT, Starts()
+            )
+
+        assert receipt.reply == REPLY
+        assert logged_task_ids(capfire, CREATED) == [receipt.task_id]
