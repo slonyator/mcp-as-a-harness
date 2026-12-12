@@ -113,6 +113,7 @@ async def test_a_read_after_the_server_stopped_gets_503(
         response = await get(served, f"/tasks/{task_id}")
     assert_unavailable(response)
     assert len(status_reads(capfire)) == before + 1
+    assert error_records(capfire) == []
 
 
 async def test_a_post_during_an_outage_gets_503(
@@ -354,6 +355,7 @@ async def test_a_read_or_cancel_of_an_unresponsive_server_gets_503_after_one_req
     assert after[0] - before[0] == 1
     assert after[1] - before[1] == 1
     assert agent_run_errors(capfire) == []
+    assert error_records(capfire) == []
 
 
 @pytest.mark.parametrize(("http_method", "mcp_method"), METHODS)
@@ -380,6 +382,7 @@ async def test_a_read_or_cancel_during_the_waits_reconnect_gets_503_at_the_deadl
     assert 0.5 <= elapsed < EVENT_TIMEOUT
     assert sent(capfire, mcp_method) == before
     assert agent_run_errors(capfire) == []
+    assert error_records(capfire) == []
 
 
 @pytest.mark.parametrize(("http_method", "mcp_method"), METHODS)
@@ -396,3 +399,7 @@ async def test_a_read_or_cancel_answered_with_an_error_response_gets_503(
     assert_unavailable(response)
     assert connection_logs(capfire)[0][0] == LOST
     assert agent_run_errors(capfire) == []
+    assert {span.name for span in error_records(capfire)} == {
+        f"MCP send {mcp_method}",
+        mcp_method,
+    }
