@@ -30,6 +30,7 @@ from opentelemetry.util.types import Attributes
 
 _METHOD: Final = "mcp.method.name"
 _RESPONSE_CODE: Final = "rpc.response.status_code"
+_HTTP_STATUS: Final = "http.status_code"
 _LEVEL_NUM: Final = "logfire.level_num"
 _WARNING: Final = 13
 _EXCEPTION: Final = "exception"
@@ -72,7 +73,8 @@ class Outcome:
     `rpc.response.status_code` attribute, such as `"-32000"`; `message`, a
     regular expression the status description must match in full; `raised`,
     the types that cover every recorded exception, subclasses included, of
-    which at least one was recorded.
+    which at least one was recorded; `http_status`, the `http.status_code`
+    attribute of a request span.
     """
 
     method: str | None = None
@@ -81,6 +83,7 @@ class Outcome:
     within: str | None = None
     message: str | None = None
     raised: tuple[type[BaseException], ...] = ()
+    http_status: int | None = None
 
     def __post_init__(self) -> None:
         """Reject an outcome that would turn any error of its spans into a warning.
@@ -88,8 +91,13 @@ class Outcome:
         Raises:
             ValueError: None of the fields decided at end is given.
         """
-        if self.code is None and self.message is None and not self.raised:
-            msg = "an expected outcome needs code, message or raised"
+        if (
+            self.code is None
+            and self.message is None
+            and not self.raised
+            and self.http_status is None
+        ):
+            msg = "an expected outcome needs code, message, raised or http_status"
             raise ValueError(msg)
 
 
@@ -244,10 +252,13 @@ def _starts(outcome: Outcome, span: Span, inside: frozenset[str]) -> bool:
 
 def _ends(outcome: Outcome, held: _Held) -> bool:
     """Whether the fields decided at end hold for what the span recorded."""
-    code = (held.span.attributes or {}).get(_RESPONSE_CODE)
+    attributes = held.span.attributes or {}
+    code = attributes.get(_RESPONSE_CODE)
     return all(
         (
             outcome.code is None or code == outcome.code,
+            outcome.http_status is None
+            or attributes.get(_HTTP_STATUS) == outcome.http_status,
             outcome.message is None
             or (
                 held.description is not None
