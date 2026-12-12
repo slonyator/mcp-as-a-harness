@@ -113,6 +113,24 @@ class TestCreate:
         }
 
     @pytest.mark.asyncio
+    async def test_post_tasks_has_no_reply_when_the_model_fails_after_the_start(
+        self, capfire: CaptureLogfire
+    ) -> None:
+        server = held_server()
+        failing = StartTaskModel(reply_error=RuntimeError("model down"))
+        app = app_on(server, failing)
+        async with (
+            connect(server),
+            ending_tasks(server, capfire),
+            serving(app) as served,
+        ):
+            response = await served.post_task({"text": "Some text."})
+        body = JSON_OBJECT.validate_json(response.content)
+        assert response.status_code == 201
+        assert body.keys() == {"task_id", "reply"}
+        assert body["reply"] is None
+
+    @pytest.mark.asyncio
     async def test_a_model_run_without_a_task_records_an_exception(
         self, capfire: CaptureLogfire
     ) -> None:

@@ -8,7 +8,7 @@ from typing import Final
 import httpx2
 from pydantic import BaseModel, TypeAdapter
 
-from mcp_harness.contract import Task
+from mcp_harness.client.gateway import Snapshot
 
 _DATA: Final = "data: "
 _PAYLOAD: Final = TypeAdapter(dict[str, str])
@@ -16,15 +16,15 @@ _PAYLOAD: Final = TypeAdapter(dict[str, str])
 
 class _Created(BaseModel):
     task_id: str
-    reply: str
+    reply: str | None
 
 
 @dataclass(frozen=True)
 class Streamed:
-    """One posted text: the new task's ID and the task that /events delivered."""
+    """One posted text: the new task's ID and the snapshot that /events delivered."""
 
     task_id: str
-    task: Task
+    task: Snapshot
 
 
 async def _post_task(http: httpx2.AsyncClient, text: str) -> str:
@@ -37,10 +37,10 @@ async def _post_task(http: httpx2.AsyncClient, text: str) -> str:
     return _Created.model_validate_json(response.content).task_id
 
 
-async def _find_task(lines: AsyncIterator[str], task_id: str) -> Task:
+async def _find_task(lines: AsyncIterator[str], task_id: str) -> Snapshot:
     async for line in lines:
         if line.startswith(_DATA):
-            task = Task.model_validate_json(line.removeprefix(_DATA))
+            task = Snapshot.model_validate_json(line.removeprefix(_DATA))
             if task.task_id == task_id:
                 return task
     msg = f"event stream ended before task {task_id} arrived"
@@ -59,9 +59,9 @@ async def submit(base_url: str, text: str, limit: float) -> Streamed:
         return Streamed(task_id, await _find_task(events.aiter_lines(), task_id))
 
 
-async def read_task(base_url: str, task_id: str) -> Task:
+async def read_task(base_url: str, task_id: str) -> Snapshot:
     """GET one task."""
     async with httpx2.AsyncClient(base_url=base_url) as http:
         response = await http.get(f"/tasks/{task_id}")
     _ = response.raise_for_status()
-    return Task.model_validate_json(response.content)
+    return Snapshot.model_validate_json(response.content)

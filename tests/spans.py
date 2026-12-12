@@ -58,3 +58,13 @@ def error_records(capfire: CaptureLogfire) -> list[ReadableSpan]:
         if (span.attributes or {}).get("logfire.span_type") != "pending_span"
         and is_error(span)
     ]
+
+
+def finished(capfire: CaptureLogfire, prefix: str) -> list[ReadableSpan]:
+    """Finished spans and logs whose name starts with `prefix`, in export order."""
+    return [
+        span
+        for span in capfire.exporter.exported_spans
+        if span.name.startswith(prefix)
+        and (span.attributes or {}).get("logfire.span_type") != "pending_span"
+    ]

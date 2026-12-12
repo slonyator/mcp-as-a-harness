@@ -7,6 +7,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Final
 
+import logfire
 import pytest
 from logfire.testing import CaptureLogfire
 from opentelemetry.sdk.trace import ReadableSpan
@@ -73,11 +74,14 @@ async def rig(
     *,
     attempts: int = 3,
     request_timeout: float | None = STALL_TIMEOUT,
+    instrument: bool = False,
 ) -> AsyncGenerator[Rig]:
     """Serve the MCP server, run the event agent held on `gate`, and serve the app.
 
     The app's session bounds each request at `request_timeout`. The requests
-    `errors` is armed for get a bare HTTP 500.
+    `errors` is armed for get a bare HTTP 500. With `instrument`, the app's
+    requests are traced as `__main__` traces them, which the caller must scope
+    with `instrumentation_undone`.
     """
     held, app = holding_app()
     errors = ErrorResponses(app, method="", count=0)
@@ -97,6 +101,8 @@ async def rig(
             attempts=attempts,
             sleep=polls,
         ).build()
+        if instrument:
+            _ = logfire.instrument_fastapi(client)
         async with (
             event_agent(mcp, model.agent(gate)),
             serving(client) as served,

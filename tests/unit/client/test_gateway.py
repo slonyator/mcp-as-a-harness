@@ -1,14 +1,17 @@
 import asyncio
+import contextlib
 import secrets
 from typing import Final
 
+import httpx2
 import pytest
 from fastmcp import FastMCP
+from fastmcp.exceptions import ToolError
 from fastmcp.utilities.tasks import TaskConfig
 from fastmcp_tasks import TasksExtension
 from logfire.testing import CaptureLogfire
 from mcp import MCPError
-from mcp.types import INTERNAL_ERROR
+from mcp.types import INTERNAL_ERROR, INVALID_PARAMS, REQUEST_TIMEOUT
 
 from mcp_harness.client.gateway import (
     NotFoundError,
@@ -16,11 +19,12 @@ from mcp_harness.client.gateway import (
     TaskServer,
 )
 from mcp_harness.contract import (
+    PROCESS_TASK,
     PROTOCOL_ERROR,
     Session,
     UnavailableError,
 )
-from mcp_harness.contract.connection import ERROR_RESPONSE_MESSAGE
+from mcp_harness.contract.connection import ERROR_RESPONSE_MESSAGE, MCP_ERROR
 from mcp_harness.mcp_server import create_server
 from tests.conftest import (
     EVENT_TIMEOUT,
@@ -38,9 +42,10 @@ from tests.support.tasks import (
     hand_back,
     hand_back_failure,
 )
-from tests.support.unreachable import error_responses
+from tests.support.unreachable import Fault, Rejecting, ToolFault, error_responses
 
 READ_PAUSE: Final = 0.01
+CALL: Final = "tools/call"
 
 
 def docket_failing_server() -> FastMCP[None]:
@@ -90,6 +95,89 @@ class TestStart:
             await cancel_task(client, task_id)
 
         assert logged_task_ids(capfire, "task created {task_id}") == [task_id]
+
+    @pytest.mark.asyncio
+    async def test_a_submission_nobody_answers_is_unavailable_and_sent_once(
+        self,
+    ) -> None:
+        async with RestartableMcpServer() as mcp:
+            held = await serve_holding(mcp)
+            held.hold(CALL)
+            async with (
+                session_on(mcp) as session,
+                Session.http(mcp.url, timeout=STALL_TIMEOUT) as client,
+            ):
+                with pytest.raises(UnavailableError) as raised:
+                    _ = await TaskServer(session).start(client, TEXT)
+
+        cause = raised.value.__cause__
+        assert isinstance(cause, MCP_ERROR)
+        assert cause.code == REQUEST_TIMEOUT
+        assert held.seen[CALL] == 1
+
+    @pytest.mark.asyncio
+    async def test_a_dropped_acknowledgement_is_unavailable_and_stores_no_handle(
+        self, capfire: CaptureLogfire
+    ) -> None:
+        cause: BaseException | None = None
+        app = create_server(result_timeout_seconds=STALL_TIMEOUT).http_app(path="/mcp")
+        async with RestartableMcpServer() as mcp:
+            await mcp.stop()
+            await mcp.start(ToolFault(app, Fault.CUT, frozenset({PROCESS_TASK})))
+            with contextlib.suppress(httpx2.RemoteProtocolError):
+                async with (
+                    session_on(mcp) as session,
+                    Session.http(mcp.url) as client,
+                ):
+                    server = TaskServer(session)
+                    with pytest.raises(UnavailableError) as raised:
+                        _ = await server.start(client, TEXT)
+                    cause = raised.value.__cause__
+                    await wait_for_logs(capfire, "task created {task_id}", 1)
+                    [task_id] = logged_task_ids(capfire, "task created {task_id}")
+                    with pytest.raises(NotFoundError):
+                        _ = await server.read(task_id)
+
+        assert str(cause) == "Connection closed"
+        assert task_reads(capfire) == []
+
+    @pytest.mark.asyncio
+    async def test_an_error_response_to_the_submission_is_unavailable(self) -> None:
+        app = create_server(result_timeout_seconds=STALL_TIMEOUT).http_app(path="/mcp")
+        async with RestartableMcpServer() as mcp:
+            await mcp.stop()
+            await mcp.start(error_responses(app, CALL, count=1))
+            async with session_on(mcp) as session, Session.http(mcp.url) as client:
+                with pytest.raises(UnavailableError) as raised:
+                    _ = await TaskServer(session).start(client, TEXT)
+
+        assert isinstance(raised.value.__cause__, PROTOCOL_ERROR)
+        assert str(raised.value.__cause__) == ERROR_RESPONSE_MESSAGE
+
+    @pytest.mark.asyncio
+    async def test_a_protocol_error_answer_to_the_submission_passes_unchanged(
+        self,
+    ) -> None:
+        server = create_server(result_timeout_seconds=STALL_TIMEOUT)
+        server.add_middleware(Rejecting(CALL))
+        async with RestartableMcpServer() as mcp:
+            await mcp.stop()
+            await mcp.start(server.http_app(path="/mcp"))
+            async with session_on(mcp) as session, Session.http(mcp.url) as client:
+                with pytest.raises(MCP_ERROR) as raised:
+                    _ = await TaskServer(session).start(client, TEXT)
+
+        assert raised.value.code == INVALID_PARAMS
+
+    @pytest.mark.asyncio
+    async def test_a_rejected_submission_is_still_a_tool_error(self) -> None:
+        mcp = create_server(result_timeout_seconds=EVENT_TIMEOUT)
+        async with (
+            Session(lambda: connect(mcp), attempts=1) as session,
+            connect(mcp) as client,
+        ):
+            with pytest.raises(ToolError):
+                _ = await TaskServer(session).start(client, "")
 
 
 class TestRead:

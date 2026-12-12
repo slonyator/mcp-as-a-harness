@@ -23,7 +23,7 @@ from mcp_harness.client.dependencies import State
 from mcp_harness.client.gateway import TaskServer
 from mcp_harness.client.routes import Events, Tasks
 from mcp_harness.client.tasks import Agent, Source
-from mcp_harness.contract import Session, Sleep, UnavailableError
+from mcp_harness.contract import PROCESS_TASK, Session, Sleep, UnavailableError
 
 EXPECTED_OUTCOMES: Final = (
     *(
@@ -40,10 +40,23 @@ EXPECTED_OUTCOMES: Final = (
             telemetry.Outcome(name=f"MCP send {method}", raised=(TimeoutError,)),
         )
     ),
+    telemetry.Outcome(method="tools/list", code="-32001"),
+    telemetry.Outcome(method="tools/list", code="-32000"),
+    telemetry.Outcome(name="MCP send tools/list", raised=(TimeoutError,)),
+    telemetry.Outcome(name="tools/call", code="-32001"),
+    telemetry.Outcome(name="tools/call", code="-32000"),
+    telemetry.Outcome(
+        name=f"MCP send tools/call {PROCESS_TASK}", raised=(TimeoutError,)
+    ),
+    telemetry.Outcome(name=f"execute_tool {PROCESS_TASK}", raised=(UnavailableError,)),
+    telemetry.Outcome(name="invoke_agent agent", raised=(UnavailableError,)),
+    telemetry.Outcome(http_status=503),
 )
 """A Task the server forgot, a closed connection and a request left unanswered.
 
-Each of them is an outage the client agent follows through, not a failure.
+Each of them is an outage the client agent follows through, not a failure. So
+are a start or a tool listing the server lost or never answered, and every
+request answered `503`.
 """
 SHUTDOWN_TIMEOUT_SECONDS: Final = 5
 """The server ends the event streams itself; this bounds any other request."""

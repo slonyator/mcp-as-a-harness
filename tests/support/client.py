@@ -22,6 +22,7 @@ import pytest
 from fastapi import FastAPI
 from fastmcp import Client
 from fastmcp.client.transports import ClientTransport
+from fastmcp_tasks.client import call_tool_task
 from logfire import Logfire
 from logfire.testing import CaptureLogfire
 from opentelemetry import trace
@@ -38,17 +39,12 @@ from pydantic_ai.messages import (
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from mcp_harness.contract import (
-    COMPLETE_TASK,
-    CREATE_TASK,
     PROCESS_TASK,
-    Task,
+    TASK_CREATED,
     TaskResult,
-    complete_task_arguments,
-    create_task_arguments,
     process_task_arguments,
-    task_from_result,
 )
-from tests.conftest import EVENT_TIMEOUT
+from tests.conftest import EVENT_TIMEOUT, listen
 from tests.spans import logs
 
 REPLY = "created"
@@ -66,25 +62,20 @@ RESPONSE = TypeAdapter(ModelResponse)
 type BeforeToolCall = Callable[[str], Awaitable[None]]
 
 
-async def create_and_complete[TransportT: ClientTransport](
-    client: Client[TransportT], description: str
-) -> Task:
-    """Create a task and complete it, as a client and a worker would."""
-    created = task_from_result(
-        await client.call_tool(CREATE_TASK, create_task_arguments(description))
-    )
-    arguments = complete_task_arguments(created.task_id, RESULT)
-    return task_from_result(await client.call_tool(COMPLETE_TASK, arguments))
-
-
 async def created_task_id[TransportT: ClientTransport](
     client: Client[TransportT], description: str
 ) -> str:
-    """Make the server emit one `task.created`; return the new task's id."""
-    created = task_from_result(
-        await client.call_tool(CREATE_TASK, create_task_arguments(description))
+    """Start a Task; return its id once the server has emitted `task.created`.
+
+    The Task stays waiting, so a server that is stopped between tests ends it.
+    """
+    received = await listen(client, TASK_CREATED)
+    task = await call_tool_task(
+        client, PROCESS_TASK, process_task_arguments(description)
     )
-    return created.task_id
+    [occurrence] = await asyncio.wait_for(received, EVENT_TIMEOUT)
+    assert occurrence.event_id == task.task_id
+    return task.task_id
 
 
 async def wait_for_logs(capfire: CaptureLogfire, template: str, count: int) -> None:
@@ -232,15 +223,18 @@ class StartTaskModel:
 
     `calls_per_response` lists, response by response, how many parallel calls
     the model makes before it answers with text. `returns` records, for each
-    request after the first, the tool returns it carried.
+    request after the first, the tool returns it carried. With `reply_error`,
+    the model raises it instead of replying.
     """
 
     def __init__(
         self,
         before_tool_call: BeforeToolCall | None = None,
         calls_per_response: Sequence[int] = (1,),
+        reply_error: Exception | None = None,
     ) -> None:
         self._calls_per_response = calls_per_response
+        self._reply_error = reply_error
         self.prompts: list[str] = []
         self.tool_names: list[list[str]] = []
         self.returns: list[list[str]] = []
@@ -263,6 +257,8 @@ class StartTaskModel:
             if self._before_tool_call is not None:
                 await self._before_tool_call(prompt)
         if made >= len(self._calls_per_response):
+            if self._reply_error is not None:
+                raise self._reply_error
             return ModelResponse(parts=[TextPart(REPLY)])
         arguments = process_task_arguments(prompt)
         return tool_calls(PROCESS_TASK, [arguments] * self._calls_per_response[made])

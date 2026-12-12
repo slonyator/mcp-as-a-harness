@@ -4,19 +4,27 @@ import asyncio
 from collections import Counter
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
+from enum import Enum, auto
 from typing import Final, final, override
 
 from fastmcp import FastMCP
 from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
-from pydantic import BaseModel
+from fastmcp.tools import ToolResult
+from mcp import MCPError
+from mcp.types import INVALID_PARAMS
+from mcp_types import CallToolRequestParams
+from pydantic import BaseModel, TypeAdapter, ValidationError
 from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import Response
 from starlette.routing import Route
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from tests.support import asgi
+
 DOWN: Final = "down"
 STALL: Final = "stall"
+REJECTED: Final = "invalid for test"
 
 
 @asynccontextmanager
@@ -111,6 +119,39 @@ def error_responses(app: Starlette, method: str, *, count: int) -> Starlette:
 
 
 @final
+class Rejecting(Middleware):
+    """Answer requests with a `-32602` protocol error instead of serving them.
+
+    Every request naming `method` is rejected; with `tools`, only the calls of
+    those tools are, and `method` is `tools/call`.
+    """
+
+    def __init__(self, method: str, tools: frozenset[str] | None = None) -> None:
+        self.method = method
+        self.tools = tools
+
+    @override
+    async def on_message[MessageT, ResultT](
+        self,
+        context: MiddlewareContext[MessageT],
+        call_next: CallNext[MessageT, ResultT],
+    ) -> ResultT:
+        if context.method == self.method and self.tools is None:
+            raise MCPError(INVALID_PARAMS, REJECTED)
+        return await call_next(context)
+
+    @override
+    async def on_call_tool(
+        self,
+        context: MiddlewareContext[CallToolRequestParams],
+        call_next: CallNext[CallToolRequestParams, ToolResult],
+    ) -> ToolResult:
+        if self.tools is not None and context.message.name in self.tools:
+            raise MCPError(INVALID_PARAMS, REJECTED)
+        return await call_next(context)
+
+
+@final
 class Unanswered(Middleware):
     """Hold chosen MCP methods without answering, and count every request seen.
 
@@ -152,3 +193,98 @@ class Unanswered(Middleware):
                 self._held[method] = remaining - 1
                 _ = await self._gate.wait()
         return await call_next(context)
+
+
+class Fault(Enum):
+    CUT = auto()
+    STALL = auto()
+    FAIL = auto()
+
+
+class BodyChunk(BaseModel):
+    body: bytes = b""
+    more_body: bool = False
+
+
+class ToolParams(BaseModel):
+    name: str = ""
+
+
+class ToolCall(BaseModel):
+    method: str = ""
+    params: ToolParams | None = None
+
+
+REQUEST_BODY: Final = TypeAdapter(BodyChunk)
+TOOL_CALL: Final = TypeAdapter(ToolCall)
+
+
+class DroppedResponseError(ConnectionError):
+    """The wrapper dropped the response on purpose."""
+
+
+def names_tool(body: bytes, tools: frozenset[str]) -> bool:
+    try:
+        call = TOOL_CALL.validate_json(body)
+    except ValidationError:
+        return False
+    return (
+        call.method == "tools/call"
+        and call.params is not None
+        and call.params.name in tools
+    )
+
+
+async def read_body(receive: asgi.Receive) -> list[asgi.Message]:
+    messages = [await receive()]
+    while REQUEST_BODY.validate_python(messages[-1]).more_body:
+        messages.append(await receive())
+    return messages
+
+
+@final
+class ToolFault:
+    """An ASGI app that serves `app` and loses the first `tools` call's response.
+
+    `CUT` sends the response headers and then closes the connection, `STALL`
+    never answers, and `FAIL` drops the whole response, so the server answers
+    `500`. The call itself is applied first.
+    """
+
+    def __init__(self, app: asgi.ASGIApp, fault: Fault, tools: frozenset[str]) -> None:
+        self.app = app
+        self.fault = fault
+        self.tools = tools
+        self.used = False
+
+    async def __call__(
+        self, scope: asgi.Scope, receive: asgi.Receive, send: asgi.Send
+    ) -> None:
+        if self.used or scope.get("type") != "http" or scope.get("method") != "POST":
+            await self.app(scope, receive, send)
+            return
+        messages = await read_body(receive)
+        body = b"".join(REQUEST_BODY.validate_python(m).body for m in messages)
+        replayed = iter(messages)
+
+        async def replay() -> asgi.Message:
+            return next(replayed, None) or await receive()
+
+        if not names_tool(body, self.tools):
+            await self.app(scope, replay, send)
+            return
+        self.used = True
+        await self.lose(scope, replay, send)
+
+    async def lose(
+        self, scope: asgi.Scope, receive: asgi.Receive, send: asgi.Send
+    ) -> None:
+        async def headers_only(message: asgi.Message) -> None:
+            if self.fault is Fault.CUT and message.get("type") == "http.response.start":
+                await send(message)
+
+        await self.app(scope, receive, headers_only)
+        if self.fault is Fault.STALL:
+            _ = await asyncio.Event().wait()
+        msg = "response dropped for test"
+        raise DroppedResponseError(msg)

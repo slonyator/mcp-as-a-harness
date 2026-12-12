@@ -10,9 +10,8 @@ client only; the API contract is in `README.md`.
 - **The agent can start tasks and nothing else.** It sees only the processing
   tool; starting it returns at once, and a run that starts no task is a
   bad-gateway answer.
-- **Every unreachable MCP server is a 503**, never a 500 and never a hang.
-  Connecting is bounded and retried, and a request waits for at most one round
-  of attempts.
+- **Every unreachable MCP server is a 503.** Every MCP call a request makes is
+  bounded at 10 s with no retry.
 - **Every started task is followed to its end.** One wait per task logs its
   outcome once, whether or not a stream is connected, and fans it out to every
   open stream.

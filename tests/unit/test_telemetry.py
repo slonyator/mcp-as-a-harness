@@ -8,6 +8,7 @@ from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.trace import Status, StatusCode
 
 from mcp_harness import telemetry
+from mcp_harness.contract import UnavailableError
 from mcp_harness.telemetry import ExpectedOutcomes, Outcome
 from tests.spans import ERROR_LEVEL, exception_types
 
@@ -332,8 +333,30 @@ class TestOnStart:
         ]
         assert len(finished(capfire).events) == (0 if code == CLOSED else 1)
 
+    def test_an_http_status_outcome_matches_the_status_of_a_request_span(
+        self, capfire: CaptureLogfire
+    ) -> None:
+        with ExpectedOutcomes((Outcome(http_status=503),)):
+            raise_with_status(503, UnavailableError())
+        assert_warning(finished(capfire, "POST /tasks"))
+
+    def test_another_http_status_stays_an_error(self, capfire: CaptureLogfire) -> None:
+        with ExpectedOutcomes((Outcome(http_status=503),)):
+            raise_with_status(500, ValueError("boom"))
+        assert_error(finished(capfire, "POST /tasks"), "ValueError")
+
+    def test_a_span_without_an_http_status_stays_an_error(
+        self, capfire: CaptureLogfire
+    ) -> None:
+        with ExpectedOutcomes((Outcome(http_status=503),)):
+            raise_named("POST /tasks", UnavailableError())
+        assert_error(
+            finished(capfire, "POST /tasks"),
+            "mcp_harness.contract.connection.UnavailableError",
+        )
+
     def test_an_outcome_without_an_end_field_is_rejected(self) -> None:
-        with pytest.raises(ValueError, match="code, message or raised"):
+        with pytest.raises(ValueError, match="code, message, raised or http_status"):
             _ = Outcome(name="x")
 
     def test_every_given_field_must_hold(self, capfire: CaptureLogfire) -> None:
@@ -344,6 +367,16 @@ class TestOnStart:
             finished(capfire, "tools/call complete_task"),
             "mcp.shared.exceptions.MCPError",
         )
+
+
+def raise_with_status(status: int, error: Exception) -> None:
+    with (
+        pytest.raises(type(error)),
+        trace.get_tracer("test").start_as_current_span(
+            "POST /tasks", attributes={"http.status_code": status}
+        ),
+    ):
+        raise error
 
 
 def end_named(name: str, *, code: str) -> None:
