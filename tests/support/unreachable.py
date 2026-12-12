@@ -9,6 +9,8 @@ from typing import Final, final, override
 
 from fastmcp import FastMCP
 from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
+from mcp import MCPError
+from mcp.types import INVALID_PARAMS
 from pydantic import BaseModel, TypeAdapter, ValidationError
 from starlette.applications import Starlette
 from starlette.requests import Request
@@ -111,6 +113,24 @@ def error_responses(app: Starlette, method: str, *, count: int) -> Starlette:
     """
     app.add_middleware(ErrorResponses, method=method, count=count)
     return app
+
+
+@final
+class Rejecting(Middleware):
+    """Answer every request naming `method` with a `-32602` protocol error."""
+
+    def __init__(self, method: str) -> None:
+        self.method = method
+
+    @override
+    async def on_message[MessageT, ResultT](
+        self,
+        context: MiddlewareContext[MessageT],
+        call_next: CallNext[MessageT, ResultT],
+    ) -> ResultT:
+        if context.method == self.method:
+            raise MCPError(INVALID_PARAMS, "bad params for test")
+        return await call_next(context)
 
 
 @final
