@@ -17,24 +17,20 @@ from logfire.testing import CaptureLogfire
 from mcp.client.extension import ClientExtension
 
 from mcp_harness.contract import (
-    CREATE_TASK,
-    TASK_COMPLETED,
     Session,
     connection,
-    create_task_arguments,
 )
 from mcp_harness.mcp_server import create_server
 from mcp_harness.server_agent import __main__ as entry
 from mcp_harness.server_agent.events import Listener
 from mcp_harness.telemetry import Outcome
 from tests.conftest import (
-    EVENT_TIMEOUT,
     InMemoryClient,
-    listen,
     tolerate_unclosed_push_stream,
 )
 from tests.support.client import wait_for_logs
-from tests.support.server_agent import RecordingModel, connect_agent
+from tests.support.server_agent import RESULT, RecordingModel, connect_agent
+from tests.support.tasks import ended, outcome_of, start_task
 from tests.support.unreachable import down_server
 
 type Step = tuple[str, ...] | tuple[str, tuple[Outcome, ...]]
@@ -204,12 +200,11 @@ async def test_connection_runs_the_listener_on_a_connected_client(
         running = asyncio.create_task(serve())
         async with connect_agent(server) as client:
             await wait_for_logs(capfire, "subscribed to {event_type}", 1)
-            completed = await listen(client, TASK_COMPLETED)
-            _ = await client.call_tool(CREATE_TASK, create_task_arguments("Serve."))
-            [done] = await asyncio.wait_for(completed, EVENT_TIMEOUT)
+            task = await start_task(client, "Serve.")
+            final = await ended(task)
         _ = running.cancel()
         with pytest.raises(asyncio.CancelledError):
             await running
     assert urls == ["http://x:8000/mcp"]
     assert model.prompts == ["Serve."]
-    assert done.event_id
+    assert outcome_of(final).structured_content == RESULT

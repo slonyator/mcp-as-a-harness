@@ -8,9 +8,7 @@ from mcp.client.extension import ClientExtension
 
 from mcp_harness.contract import (
     COMPLETE_TASK,
-    CREATE_TASK,
     FAIL_TASK,
-    GET_TASK,
     PROCESS_TASK,
     connection,
 )
@@ -53,7 +51,7 @@ class TestHttp:
             connected = client.is_connected()
             names = await tool_names(client)
         assert connected
-        assert names == {CREATE_TASK, GET_TASK, COMPLETE_TASK, PROCESS_TASK, FAIL_TASK}
+        assert names == {COMPLETE_TASK, PROCESS_TASK, FAIL_TASK}
         assert not client.is_connected()
 
     @pytest.mark.asyncio
