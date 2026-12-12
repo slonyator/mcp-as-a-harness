@@ -1,7 +1,7 @@
 # contract
 
-The one place both sides of the wire agree on: task and event schemas, tool, event
-and skill names, and the helpers that build and validate them.
+The one place both sides of the wire agree on: the result and event schemas, tool,
+event and skill names, and the helpers that build and validate them.
 
 ## Rules
 
