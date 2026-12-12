@@ -7,6 +7,7 @@ again under the running app.
 import asyncio
 import functools
 import time
+from collections.abc import Generator
 from typing import Final
 
 import httpx2
@@ -64,11 +65,20 @@ STATUS_READ: Final = "MCP send tasks/get"
 RECEIVED: Final = "event received {event_type} {task_id}"
 
 
+@pytest.fixture(autouse=True)
+def traced_requests(monkeypatch: pytest.MonkeyPatch) -> Generator[None]:
+    """Trace every app's requests as `__main__` does, undone after the test."""
+    with instrumentation_undone(monkeypatch):
+        yield
+
+
 def app_for(mcp: RestartableMcpServer) -> FastAPI:
     connect = functools.partial(Session.http, mcp.url)
-    return App(
+    app = App(
         connect, mcp.url, StartTaskModel().model, attempts=1, sleep=FastPolls()
     ).build()
+    _ = logfire.instrument_fastapi(app)
+    return app
 
 
 async def completed_and_followed(
@@ -116,17 +126,11 @@ async def test_a_read_after_the_server_stopped_gets_503(
     assert error_records(capfire) == []
 
 
-async def test_a_post_during_an_outage_gets_503(
-    capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    with instrumentation_undone(monkeypatch):
-        async with RestartableMcpServer() as mcp:
-            app = app_for(mcp)
-            _ = logfire.instrument_fastapi(app)
-            async with serving(app) as served:
-                await mcp.stop()
-                async with asyncio.timeout(EVENT_TIMEOUT):
-                    response = await served.post_task({"text": "During the outage."})
+async def test_a_post_during_an_outage_gets_503(capfire: CaptureLogfire) -> None:
+    async with RestartableMcpServer() as mcp, serving(app_for(mcp)) as served:
+        await mcp.stop()
+        async with asyncio.timeout(EVENT_TIMEOUT):
+            response = await served.post_task({"text": "During the outage."})
     assert_unavailable(response)
     assert error_records(capfire) == []
 
@@ -341,7 +345,7 @@ METHODS: Final = [("GET", GET), ("DELETE", CANCEL)]
 async def test_a_read_or_cancel_of_an_unresponsive_server_gets_503_after_one_request(
     capfire: CaptureLogfire, http_method: str, mcp_method: str
 ) -> None:
-    async with rig() as r:
+    async with rig(instrument=True) as r:
         task_id = await post(r.served)
         await wait_for_logs(capfire, RECEIVED, 1)
         async with r.polls.between():
@@ -366,7 +370,7 @@ async def test_a_read_or_cancel_during_the_waits_reconnect_gets_503_at_the_deadl
     mcp_method: str,
 ) -> None:
     monkeypatch.setattr(gateway, "TIMEOUT_SECONDS", 0.5)
-    async with rig(attempts=20) as r:
+    async with rig(attempts=20, instrument=True) as r:
         task_id = await post(r.served)
         await wait_for_logs(capfire, RECEIVED, 1)
         async with r.polls.between():
@@ -389,7 +393,7 @@ async def test_a_read_or_cancel_during_the_waits_reconnect_gets_503_at_the_deadl
 async def test_a_read_or_cancel_answered_with_an_error_response_gets_503(
     capfire: CaptureLogfire, http_method: str, mcp_method: str
 ) -> None:
-    async with rig() as r:
+    async with rig(instrument=True) as r:
         task_id = await post(r.served)
         await wait_for_logs(capfire, RECEIVED, 1)
         async with r.polls.between():
