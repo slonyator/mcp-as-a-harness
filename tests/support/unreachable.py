@@ -238,7 +238,6 @@ class ToolFault:
         self.fault = fault
         self.tools = tools
         self.used = False
-        self.applied = asyncio.Event()
 
     async def __call__(
         self, scope: asgi.Scope, receive: asgi.Receive, send: asgi.Send
@@ -267,7 +266,6 @@ class ToolFault:
                 await send(message)
 
         await self.app(scope, receive, headers_only)
-        self.applied.set()
         if self.fault is Fault.STALL:
             _ = await asyncio.Event().wait()
         msg = "response dropped for test"
