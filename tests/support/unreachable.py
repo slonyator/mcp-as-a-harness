@@ -9,8 +9,10 @@ from typing import Final, final, override
 
 from fastmcp import FastMCP
 from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
+from fastmcp.tools import ToolResult
 from mcp import MCPError
 from mcp.types import INVALID_PARAMS
+from mcp_types import CallToolRequestParams
 from pydantic import BaseModel, TypeAdapter, ValidationError
 from starlette.applications import Starlette
 from starlette.requests import Request
@@ -22,6 +24,7 @@ from tests.support import asgi
 
 DOWN: Final = "down"
 STALL: Final = "stall"
+REJECTED: Final = "invalid for test"
 
 
 @asynccontextmanager
@@ -117,10 +120,15 @@ def error_responses(app: Starlette, method: str, *, count: int) -> Starlette:
 
 @final
 class Rejecting(Middleware):
-    """Answer every request naming `method` with a `-32602` protocol error."""
+    """Answer requests with a `-32602` protocol error instead of serving them.
 
-    def __init__(self, method: str) -> None:
+    Every request naming `method` is rejected; with `tools`, only the calls of
+    those tools are, and `method` is `tools/call`.
+    """
+
+    def __init__(self, method: str, tools: frozenset[str] | None = None) -> None:
         self.method = method
+        self.tools = tools
 
     @override
     async def on_message[MessageT, ResultT](
@@ -128,8 +136,18 @@ class Rejecting(Middleware):
         context: MiddlewareContext[MessageT],
         call_next: CallNext[MessageT, ResultT],
     ) -> ResultT:
-        if context.method == self.method:
-            raise MCPError(INVALID_PARAMS, "bad params for test")
+        if context.method == self.method and self.tools is None:
+            raise MCPError(INVALID_PARAMS, REJECTED)
+        return await call_next(context)
+
+    @override
+    async def on_call_tool(
+        self,
+        context: MiddlewareContext[CallToolRequestParams],
+        call_next: CallNext[CallToolRequestParams, ToolResult],
+    ) -> ToolResult:
+        if self.tools is not None and context.message.name in self.tools:
+            raise MCPError(INVALID_PARAMS, REJECTED)
         return await call_next(context)
 
 

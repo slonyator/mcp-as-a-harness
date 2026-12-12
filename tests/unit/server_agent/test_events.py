@@ -31,8 +31,9 @@ from tests.conftest import (
     tolerate_unclosed_push_stream,
 )
 from tests.spans import logs
+from tests.support import unreachable
 from tests.support.client import WARN, logged_task_ids, wait_for_logs
-from tests.support.hand_backs import InvalidHandBacks, faulty_app
+from tests.support.hand_backs import HAND_BACK_TOOLS, faulty_app
 from tests.support.http_server import RestartableMcpServer
 from tests.support.server_agent import (
     RESULT,
@@ -320,7 +321,7 @@ class TestRun:
         self, capfire: CaptureLogfire
     ) -> None:
         server = create_server(result_timeout_seconds=EVENT_TIMEOUT)
-        server.add_middleware(InvalidHandBacks())
+        server.add_middleware(unreachable.Rejecting("tools/call", HAND_BACK_TOOLS))
         model = RecordingModel()
         session = Session(partial(connect_agent, server), attempts=1)
         with tolerate_unclosed_push_stream():

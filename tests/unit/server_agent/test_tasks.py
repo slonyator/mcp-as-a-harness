@@ -18,7 +18,7 @@ from mcp_harness.mcp_server.server import SKILLS_DIR
 from tests.conftest import EVENT_TIMEOUT
 from tests.spans import ERROR_LEVEL, error_records, exception_types, logs
 from tests.support.client import WARN
-from tests.support.hand_backs import InvalidHandBacks
+from tests.support.hand_backs import HAND_BACK_TOOLS
 from tests.support.server_agent import (
     RESULT,
     RecordingModel,
@@ -26,6 +26,7 @@ from tests.support.server_agent import (
     created_occurrences,
 )
 from tests.support.tasks import ended, hand_back, outcome_of
+from tests.support.unreachable import Rejecting
 
 SHIPPED_BODY = (
     (SKILLS_DIR / "task-processing" / "SKILL.md")
@@ -185,7 +186,7 @@ class TestProcess:
         self, capfire: CaptureLogfire
     ) -> None:
         mcp = server()
-        mcp.add_middleware(InvalidHandBacks())
+        mcp.add_middleware(Rejecting("tools/call", HAND_BACK_TOOLS))
         async with connect_agent(mcp) as client:
             [(occurrence, _)] = await created_occurrences(client, ["Invalid."])
             with pytest.raises(PROTOCOL_ERROR, match="invalid for test"):
