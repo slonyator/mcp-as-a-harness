@@ -1,8 +1,20 @@
 """Client-agent test support: a scripted model, a worker and telemetry checks."""
 
 import asyncio
-from collections.abc import Awaitable, Callable, Generator, Mapping, Sequence
-from contextlib import AbstractContextManager, ExitStack, contextmanager
+from collections.abc import (
+    AsyncGenerator,
+    Awaitable,
+    Callable,
+    Generator,
+    Mapping,
+    Sequence,
+)
+from contextlib import (
+    AbstractContextManager,
+    ExitStack,
+    asynccontextmanager,
+    contextmanager,
+)
 from typing import Final, final
 
 import logfire
@@ -267,13 +279,31 @@ class FastPolls:
     """A pause between polls that records its length and sleeps a hundredth of it.
 
     `polled` is set once the first pause starts, so the wait has read the Task.
+    `between` holds the wait asleep, so that no poll is in flight inside it.
     """
 
     def __init__(self) -> None:
         self.seconds: list[float] = []
         self.polled = asyncio.Event()
+        self._asleep = asyncio.Event()
+        self._free = asyncio.Event()
+        self._free.set()
 
     async def __call__(self, seconds: float) -> None:
         self.seconds.append(seconds)
         self.polled.set()
+        self._asleep.set()
         await asyncio.sleep(seconds / 100)
+        await self._free.wait()
+        self._asleep.clear()
+
+    @asynccontextmanager
+    async def between(self) -> AsyncGenerator[None]:
+        """Return once a wait is asleep and keep it asleep until the context exits."""
+        self._free.clear()
+        try:
+            async with asyncio.timeout(EVENT_TIMEOUT):
+                _ = await self._asleep.wait()
+            yield
+        finally:
+            self._free.set()

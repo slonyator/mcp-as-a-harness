@@ -8,7 +8,7 @@ from fastmcp.utilities.tasks import TaskConfig
 from fastmcp_tasks import TasksExtension
 from logfire.testing import CaptureLogfire
 from mcp import MCPError
-from mcp.types import INTERNAL_ERROR, REQUEST_TIMEOUT
+from mcp.types import INTERNAL_ERROR
 
 from mcp_harness.client.gateway import (
     NotFoundError,
@@ -28,7 +28,7 @@ from tests.conftest import (
 )
 from tests.support.client import logged_task_ids
 from tests.support.http_server import RestartableMcpServer
-from tests.support.sessions import STALL_TIMEOUT, serve_error_responses, session_on
+from tests.support.sessions import STALL_TIMEOUT, session_on
 from tests.support.tasks import (
     RESULT,
     TEXT,
@@ -37,7 +37,7 @@ from tests.support.tasks import (
     hand_back,
     hand_back_failure,
 )
-from tests.support.unreachable import Unanswered
+from tests.support.unreachable import Unanswered, error_responses
 
 READ_PAUSE: Final = 0.01
 
@@ -203,6 +203,7 @@ class TestRead:
 
 
 GET: Final = "tasks/get"
+TIMED_OUT: Final = "Request 'tasks/get' timed out"
 
 
 async def serve_holding(mcp: RestartableMcpServer) -> Unanswered:
@@ -247,10 +248,7 @@ class TestPoll:
                 again, _ = await server.poll(task_id, lost=losses.append)
 
         assert snapshot == again == Snapshot(task_id=task_id, status="working")
-        assert [error.code for error in losses if isinstance(error, MCPError)] == [
-            REQUEST_TIMEOUT
-        ]
-        assert len(losses) == 1
+        assert [str(error) for error in losses] == [TIMED_OUT]
 
     @pytest.mark.asyncio
     async def test_a_task_the_server_forgot_is_not_found(self) -> None:
@@ -310,15 +308,17 @@ class TestPoll:
     @pytest.mark.asyncio
     async def test_counts_an_error_response_as_a_loss(self) -> None:
         losses: list[Exception] = []
-        async with (
-            RestartableMcpServer() as mcp,
-            session_on(mcp, attempts=3) as session,
-            Session.http(mcp.url) as client,
-        ):
-            server = TaskServer(session)
-            task_id = await server.start(client, TEXT)
-            await serve_error_responses(mcp, GET, count=1)
-            snapshot, _ = await server.poll(task_id, lost=losses.append)
+        app = create_server(result_timeout_seconds=EVENT_TIMEOUT).http_app(path="/mcp")
+        async with RestartableMcpServer() as mcp:
+            await mcp.stop()
+            await mcp.start(error_responses(app, GET, count=1))
+            async with (
+                session_on(mcp, attempts=3) as session,
+                Session.http(mcp.url) as client,
+            ):
+                server = TaskServer(session)
+                task_id = await server.start(client, TEXT)
+                snapshot, _ = await server.poll(task_id, lost=losses.append)
 
         assert snapshot.status == "working"
         assert [str(error) for error in losses] == [ERROR_RESPONSE_MESSAGE]
