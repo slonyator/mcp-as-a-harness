@@ -3,10 +3,10 @@
 The client agent app, the MCP server and the event agent run in one test process
 over in-memory and local ASGI transports, with a fake model in place of the real
 one. The tier proves the services work together the way `README.md` describes:
-a posted sentence becomes a task, is processed with the skill, and its completion
-reaches the stream and the logs. It also proves each service's entry point and
-how a running app behaves when its MCP server restarts. The real Compose stack
-with a real model is one tier up, in `tests/e2e/`.
+a posted sentence becomes an MCP Task, is processed with the skill, and its
+outcome reaches the stream and the logs. It also proves each service's entry
+point and how a running app behaves when its MCP server restarts. The real
+Compose stack with a real model is one tier up, in `tests/e2e/`.
 
 ## Running
 

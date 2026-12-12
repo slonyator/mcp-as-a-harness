@@ -1,13 +1,17 @@
 """Helpers that run process_task as an MCP Task and read how it ended."""
 
 import asyncio
-from typing import ClassVar, Final
+import json
+from typing import ClassVar, Final, final, override
 
 from fastmcp import Client
 from fastmcp.client.client import CallToolResult
 from fastmcp.client.transports import ClientTransport
+from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
 from fastmcp_tasks.client import ToolTask, call_tool_task
-from fastmcp_tasks.client_models import ClientGetTaskResult
+from fastmcp_tasks.client_models import ClientCreateTaskResult, ClientGetTaskResult
+from mcp import MCPError
+from mcp.types import INVALID_PARAMS
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
 from mcp_harness.contract import (
@@ -102,3 +106,43 @@ def text_of(result: CallToolResult) -> str:
     raw = _TOOL_RESULT.dump_json(result, include={"content"})
     [block] = _Content.model_validate_json(raw).content
     return block.text
+
+
+def known_by_id[TransportT: ClientTransport](
+    client: Client[TransportT], task_id: str
+) -> ToolTask:
+    """A handle on a process_task Task by its id alone, as another client has it."""
+    fields = {
+        "taskId": task_id,
+        "status": "working",
+        "createdAt": "",
+        "lastUpdatedAt": "",
+        "resultType": "task",
+    }
+    created = ClientCreateTaskResult.model_validate_json(json.dumps(fields))
+    return ToolTask(client, PROCESS_TASK, created)
+
+
+async def cancel_task[TransportT: ClientTransport](
+    client: Client[TransportT], task_id: str
+) -> None:
+    """Cancel a process_task Task by its id alone, as another client would."""
+    await known_by_id(client, task_id).cancel()
+
+
+@final
+class RejectTaskReads(Middleware):
+    """Answer every tasks/get with an invalid-params error of its own once armed."""
+
+    def __init__(self) -> None:
+        self.armed = False
+
+    @override
+    async def on_message[MessageT, ResultT](
+        self,
+        context: MiddlewareContext[MessageT],
+        call_next: CallNext[MessageT, ResultT],
+    ) -> ResultT:
+        if self.armed and context.method == "tasks/get":
+            raise MCPError(INVALID_PARAMS, "bad params for test")
+        return await call_next(context)

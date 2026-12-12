@@ -14,19 +14,14 @@ from typing import Final
 
 import httpx2
 import pytest
-from fastmcp_events import EventsClientExtension
 from logfire.testing import CaptureLogfire
 
 import mcp_harness
 from mcp_harness.client.api import App
 from mcp_harness.contract import Session
-from tests.conftest import EVENT_TIMEOUT, tolerate_unclosed_push_stream
+from tests.conftest import EVENT_TIMEOUT
 from tests.e2e.stack import free_port
-from tests.support.client import (
-    assert_request_span_holds_its_subscription,
-    create_and_complete,
-    instrumentation_undone,
-)
+from tests.support.client import instrumentation_undone, request_spans
 
 SOURCE: Final = Path(mcp_harness.__file__).parent.parent
 MCP_SERVER: Final = (
@@ -104,7 +99,7 @@ def serve_during(scenario: Scenario) -> None:
         driving = pool.submit(asyncio.run, drive())
         assert ready.wait(EVENT_TIMEOUT)
         [mcp_url] = urls
-        connect = functools.partial(Session.http, mcp_url, EventsClientExtension())
+        connect = functools.partial(Session.http, mcp_url)
         App(connect, mcp_url, "test", attempts=1).serve("127.0.0.1", port)
         driving.result(EVENT_TIMEOUT)
 
@@ -114,21 +109,17 @@ def test_shutdown_ends_open_streams_and_exports_their_request_spans(
     caplog: pytest.LogCaptureFixture,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def scenario(mcp_url: str, url: str, stop: Stop) -> None:
+    async def scenario(_mcp_url: str, url: str, stop: Stop) -> None:
         async with (
-            Session.http(mcp_url) as worker,
             httpx2.AsyncClient(base_url=url, trust_env=False) as http,
             http.stream("GET", "/events") as response,
         ):
             lines = response.aiter_lines()
-            task = await create_and_complete(worker, "Some text.")
+            stop(signal.SIGINT)
             async with asyncio.timeout(EVENT_TIMEOUT):
-                while await anext(lines) != f"id: {task.task_id}":
-                    pass
-                stop(signal.SIGINT)
-                assert [line async for line in lines] == [""]
+                assert [line async for line in lines] == []
 
-    with tolerate_unclosed_push_stream(), instrumentation_undone(monkeypatch):
+    with instrumentation_undone(monkeypatch):
         serve_during(scenario)
-    assert_request_span_holds_its_subscription(capfire)
+    assert len(request_spans(capfire)) == 1
     assert [r.message for r in caplog.records if r.levelno >= logging.ERROR] == []

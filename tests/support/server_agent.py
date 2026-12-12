@@ -82,9 +82,16 @@ class RecordingModel:
         response: dict[str, JsonValue] = {"parts": parts}
         return RESPONSE.validate_python(response)
 
-    def agent(self) -> Agent:
-        """An agent whose model is this recorder."""
-        return Agent(FunctionModel(self))
+    def agent(self, hold: asyncio.Event | None = None) -> Agent:
+        """An agent whose model is this recorder, answering once `hold` is set."""
+        if hold is None:
+            return Agent(FunctionModel(self))
+
+        async def held(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+            _ = await hold.wait()
+            return self(messages, info)
+
+        return Agent(FunctionModel(held))
 
 
 def user_prompts(messages: Sequence[ModelMessage]) -> list[str]:
