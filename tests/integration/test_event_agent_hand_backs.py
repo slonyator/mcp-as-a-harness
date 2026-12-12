@@ -24,7 +24,7 @@ from mcp_harness.mcp_server import create_server
 from mcp_harness.server_agent import __main__ as entry
 from mcp_harness.server_agent.tasks import Agent
 from tests.conftest import tolerate_unclosed_push_stream
-from tests.spans import error_records, exception_types, is_error, logs
+from tests.spans import error_records, exception_types, finished, is_error, logs
 from tests.support.client import WARN, wait_for_logs
 from tests.support.hand_backs import faulty_app
 from tests.support.http_server import RestartableMcpServer
@@ -76,15 +76,6 @@ def instrument_pydantic_ai(monkeypatch: pytest.MonkeyPatch) -> None:
     """
     monkeypatch.setattr("pydantic_ai.Agent._instrument_default", False)
     logfire.instrument_pydantic_ai()
-
-
-def finished(capfire: CaptureLogfire, prefix: str) -> list[ReadableSpan]:
-    return [
-        span
-        for span in capfire.exporter.exported_spans
-        if span.name.startswith(prefix)
-        and (span.attributes or {}).get("logfire.span_type") != "pending_span"
-    ]
 
 
 def client_spans(capfire: CaptureLogfire, name: str) -> list[ReadableSpan]:

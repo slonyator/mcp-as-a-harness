@@ -119,6 +119,7 @@ class TestStart:
     async def test_a_dropped_acknowledgement_is_unavailable_and_stores_no_handle(
         self, capfire: CaptureLogfire
     ) -> None:
+        cause: BaseException | None = None
         app = create_server(result_timeout_seconds=STALL_TIMEOUT).http_app(path="/mcp")
         async with RestartableMcpServer() as mcp:
             await mcp.stop()
@@ -131,12 +132,13 @@ class TestStart:
                     server = TaskServer(session)
                     with pytest.raises(UnavailableError) as raised:
                         _ = await server.start(client, TEXT)
+                    cause = raised.value.__cause__
                     await wait_for_logs(capfire, "task created {task_id}", 1)
                     [task_id] = logged_task_ids(capfire, "task created {task_id}")
                     with pytest.raises(NotFoundError):
                         _ = await server.read(task_id)
 
-        assert str(raised.value.__cause__) == "Connection closed"
+        assert str(cause) == "Connection closed"
         assert task_reads(capfire) == []
 
     @pytest.mark.asyncio

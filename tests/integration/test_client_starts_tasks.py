@@ -33,7 +33,7 @@ from mcp_harness.client.tasks import Receipt
 from mcp_harness.contract import PROCESS_TASK, Session
 from mcp_harness.mcp_server import create_server
 from tests.conftest import EVENT_TIMEOUT
-from tests.spans import error_records, exception_types, is_error, logs
+from tests.spans import error_records, exception_types, finished, is_error, logs
 from tests.support.asgi import ASGIApp, Served, serving
 from tests.support.client import (
     WARN,
@@ -328,21 +328,11 @@ async def timed_post(served: Served) -> tuple[httpx2.Response, float]:
     return response, time.monotonic() - started_at
 
 
-def spans_named(capfire: CaptureLogfire, prefix: str) -> list[ReadableSpan]:
-    return [
-        span
-        for span in capfire.exporter.exported_spans
-        if span.name.startswith(prefix)
-        and (span.attributes or {}).get("logfire.span_type") != "pending_span"
-    ]
-
-
 def with_code(capfire: CaptureLogfire, code: str) -> list[ReadableSpan]:
     return [
         span
-        for span in capfire.exporter.exported_spans
+        for span in finished(capfire, "")
         if (span.attributes or {}).get("rpc.response.status_code") == code
-        and (span.attributes or {}).get("logfire.span_type") != "pending_span"
     ]
 
 
@@ -466,10 +456,10 @@ async def test_a_forced_500_stays_an_error(
     async with started(app, model, monkeypatch) as (_, served):
         with pytest.raises(RuntimeError, match="model down"):
             _ = await served.post_task({"text": "Fail."})
-    [agent] = spans_named(capfire, "invoke_agent")
+    [agent] = finished(capfire, "invoke_agent")
     assert is_error(post_request_span(capfire))
     assert is_error(agent)
-    assert all(is_error(span) for span in spans_named(capfire, "chat"))
+    assert all(is_error(span) for span in finished(capfire, "chat"))
 
 
 @pytest.mark.usefixtures("pydantic_ai_instrumented", "short_deadline")
@@ -488,8 +478,8 @@ async def test_another_protocol_error_on_the_start_stays_an_error(
     assert is_error(request)
     assert coded
     assert all(is_error(span) for span in coded)
-    assert all(is_error(span) for span in spans_named(capfire, "execute_tool"))
-    assert all(is_error(span) for span in spans_named(capfire, "invoke_agent"))
+    assert all(is_error(span) for span in finished(capfire, "execute_tool"))
+    assert all(is_error(span) for span in finished(capfire, "invoke_agent"))
     assert logs(capfire, CREATED) == []
 
 
@@ -511,7 +501,7 @@ async def test_a_protocol_error_on_discovery_gets_502(
     assert coded
     assert all(is_error(span) for span in coded)
     assert scripted.prompts == []
-    assert spans_named(capfire, "invoke_agent") == []
+    assert finished(capfire, "invoke_agent") == []
     assert logs(capfire, CREATED) == []
 
 

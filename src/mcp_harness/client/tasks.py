@@ -1,5 +1,6 @@
 """The client agent: turns user input into one started MCP Task."""
 
+import contextlib
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -20,6 +21,7 @@ from pydantic_ai.models import Model
 
 from mcp_harness.client import gateway
 from mcp_harness.contract import PROCESS_TASK, PROTOCOL_ERROR, UnavailableError, is_loss
+from mcp_harness.contract.connection import LOST_ERRORS
 
 INSTRUCTIONS = (
     "You are the client of a task harness. For every user message, call the "
@@ -106,18 +108,13 @@ async def _connected(toolset: MCPToolset[None]) -> AsyncGenerator[None]:
     """
     try:
         _ = await toolset.__aenter__()
-    except Exception as error:
-        if is_loss(error):
-            raise UnavailableError from error
-        raise
+    except LOST_ERRORS as error:
+        raise UnavailableError from error
     try:
         yield
     finally:
-        try:
+        with contextlib.suppress(*LOST_ERRORS):
             _ = await toolset.__aexit__(None, None, None)
-        except Exception as error:
-            if not is_loss(error):
-                raise
 
 
 @final
@@ -198,10 +195,11 @@ class Agent:
     ) -> None:
         try:
             _ = await toolset.list_tools()
-        except Exception as error:
-            if not client.is_connected() or is_loss(error):
-                raise UnavailableError from error
-            if isinstance(error, PROTOCOL_ERROR):
+        except LOST_ERRORS as error:
+            answered = isinstance(error, PROTOCOL_ERROR) and not (
+                is_loss(error) or not client.is_connected()
+            )
+            if answered:
                 msg = "The server answered the tool listing with an error"
                 raise NoTaskCreatedError(msg) from error
-            raise
+            raise UnavailableError from error
