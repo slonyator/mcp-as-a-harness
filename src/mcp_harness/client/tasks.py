@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Final, Protocol, final
 
+import logfire
 import pydantic_ai
 from fastmcp import Client, FastMCP
 from fastmcp.client.transports import ClientTransport
@@ -36,7 +37,7 @@ class Receipt:
     """The task started for one input and the model's reply to it."""
 
     task_id: str
-    reply: str
+    reply: str | None
 
 
 class NoTaskCreatedError(Exception):
@@ -170,11 +171,26 @@ class Agent:
         )
         async with _connected(toolset):
             await self._list(toolset, client)
-            result = await self._agent.run(text, capabilities=[capability])
+            reply = await self._run(run, text, capability)
         if run.task_id is None:
             msg = "The model did not start a task"
             raise NoTaskCreatedError(msg)
-        return Receipt(task_id=run.task_id, reply=result.output)
+        return Receipt(task_id=run.task_id, reply=reply)
+
+    async def _run[TransportT: ClientTransport](
+        self, run: _Run[TransportT], text: str, capability: MCP[None]
+    ) -> str | None:
+        """The model's reply, or None when it failed after the Task started."""
+        try:
+            result = await self._agent.run(text, capabilities=[capability])
+        except Exception as error:
+            if run.task_id is None:
+                raise
+            logfire.warning(
+                "reply failed {task_id}", task_id=run.task_id, reason=str(error)
+            )
+            return None
+        return result.output
 
     @staticmethod
     async def _list[TransportT: ClientTransport](
