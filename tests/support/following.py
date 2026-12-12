@@ -98,7 +98,6 @@ async def rig(
             serving(client) as served,
         ):
             yield Rig(mcp, served, polls, held, errors, gate, model)
-        gate.set()
 
 
 async def post(served: Served, text: str = "Some text.") -> str:
