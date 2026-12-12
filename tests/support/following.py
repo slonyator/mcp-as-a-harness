@@ -9,7 +9,6 @@ from typing import Final
 
 import pytest
 from pydantic import TypeAdapter
-from starlette.applications import Starlette
 
 from mcp_harness import telemetry
 from mcp_harness.client.api import App
@@ -24,7 +23,7 @@ from tests.support.client import FastPolls, StartTaskModel
 from tests.support.http_server import RestartableMcpServer
 from tests.support.server_agent import RecordingModel, event_agent
 from tests.support.sessions import STALL_TIMEOUT
-from tests.support.unreachable import Unanswered, error_responses
+from tests.support.unreachable import ErrorResponses, Unanswered
 
 SUBMISSION: Final = TypeAdapter(Receipt)
 GET: Final = "tasks/get"
@@ -44,6 +43,7 @@ class Rig:
     served: Served
     polls: FastPolls
     held: Unanswered
+    errors: ErrorResponses
     gate: asyncio.Event
     model: RecordingModel
 
@@ -53,20 +53,16 @@ async def rig(
     *,
     attempts: int = 3,
     request_timeout: float | None = STALL_TIMEOUT,
-    error_responses_on: str | None = None,
-    errors: int = 0,
 ) -> AsyncGenerator[Rig]:
     """Serve the MCP server, run the event agent held on `gate`, and serve the app.
 
-    The app's session bounds each request at `request_timeout`. The first `errors`
-    requests naming `error_responses_on` get a bare HTTP 500.
+    The app's session bounds each request at `request_timeout`. The requests
+    `errors` is armed for get a bare HTTP 500.
     """
     held = Unanswered()
     server = create_server(result_timeout_seconds=EVENT_TIMEOUT)
     server.add_middleware(held)
-    app: Starlette = server.http_app(path="/mcp")
-    if error_responses_on is not None:
-        app = error_responses(app, error_responses_on, count=errors)
+    errors = ErrorResponses(server.http_app(path="/mcp"), method="", count=0)
     gate = asyncio.Event()
     model = RecordingModel()
     polls = FastPolls()
@@ -77,7 +73,7 @@ async def rig(
     ):
         async with RestartableMcpServer() as mcp:
             await mcp.stop()
-            await mcp.start(app)
+            await mcp.start(errors)
             connect = (
                 functools.partial(Session.http, mcp.url, timeout=request_timeout)
                 if request_timeout is not None
@@ -94,7 +90,7 @@ async def rig(
                 event_agent(mcp, model.agent(gate)),
                 serving(client) as served,
             ):
-                yield Rig(mcp, served, polls, held, gate, model)
+                yield Rig(mcp, served, polls, held, errors, gate, model)
             gate.set()
 
 

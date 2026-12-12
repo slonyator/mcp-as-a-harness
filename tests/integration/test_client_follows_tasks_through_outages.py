@@ -107,10 +107,8 @@ async def test_a_successful_poll_resets_the_budget(capfire: CaptureLogfire) -> N
 async def test_an_error_response_to_a_poll_is_a_lost_connection(
     capfire: CaptureLogfire,
 ) -> None:
-    async with (
-        rig(error_responses_on=GET, errors=1) as r,
-        r.served.events(graceful=True) as stream,
-    ):
+    async with rig() as r, r.served.events(graceful=True) as stream:
+        r.errors.arm(GET, 1)
         task_id = await post(r.served)
         await wait_for_logs(capfire, LOST_LOG, 1)
         r.gate.set()

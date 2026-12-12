@@ -1,11 +1,12 @@
 """The client agent keeps working across an MCP server restart.
 
 The MCP server is real: Streamable HTTP on a loopback port, stopped and started
-again under the running app. No Task is in flight during any outage here.
+again under the running app.
 """
 
 import asyncio
 import functools
+import time
 from typing import Final
 
 import httpx2
@@ -17,7 +18,9 @@ from opentelemetry.trace import SpanKind
 from pydantic import TypeAdapter
 
 from mcp_harness import telemetry
+from mcp_harness.client import gateway
 from mcp_harness.client.api import App
+from mcp_harness.client.broadcast import LOST_TASK
 from mcp_harness.client.gateway import Snapshot
 from mcp_harness.client.tasks import Receipt
 from mcp_harness.contract import PROTOCOL_ERROR, Session
@@ -27,6 +30,7 @@ from tests.conftest import EVENT_TIMEOUT
 from tests.spans import error_records, is_error, logs
 from tests.support.asgi import Served, serving
 from tests.support.client import (
+    LOST,
     WARN,
     FastPolls,
     StartTaskModel,
@@ -34,9 +38,18 @@ from tests.support.client import (
     logged_task_ids,
     wait_for_logs,
 )
+from tests.support.following import (
+    CANCEL,
+    FAILED_LOG,
+    GET,
+    LOST_LOG,
+    Rig,
+    post,
+    rig,
+)
 from tests.support.http_server import RestartableMcpServer
 from tests.support.tasks import RejectTaskReads, hand_back
-from tests.support.unreachable import error_responses
+from tests.support.unreachable import error_responses, silent_app
 
 pytestmark = pytest.mark.asyncio
 
@@ -51,13 +64,6 @@ def app_for(mcp: RestartableMcpServer) -> FastAPI:
     return App(
         connect, mcp.url, StartTaskModel().model, attempts=1, sleep=FastPolls()
     ).build()
-
-
-async def post(served: Served, text: str) -> str:
-    """POST a text and return the id of the Task it started."""
-    response = await served.post_task({"text": text})
-    assert response.status_code == 201
-    return SUBMISSION.validate_json(response.content).task_id
 
 
 async def completed_and_followed(
@@ -250,3 +256,131 @@ async def test_another_invalid_params_error_on_a_status_read_stays_an_error(
     spans = not_found_spans(capfire)
     assert len(spans) == 3
     assert all(is_error(span) for span in spans)
+
+
+def frame_of(event: dict[str, str]) -> Snapshot:
+    return Snapshot.model_validate_json(event["data"])
+
+
+def sent(capfire: CaptureLogfire, method: str) -> int:
+    return len(
+        [
+            span
+            for span in capfire.exporter.exported_spans
+            if span.name == f"MCP send {method}"
+            and (span.attributes or {}).get("logfire.span_type") != "pending_span"
+        ]
+    )
+
+
+async def test_a_restart_with_a_waiting_task_fails_it_without_error(
+    capfire: CaptureLogfire,
+) -> None:
+    async with rig() as r, r.served.events(graceful=True) as stream:
+        task_id = await post(r.served)
+        async with r.polls.between():
+            await r.mcp.stop()
+        await wait_for_logs(capfire, LOST_LOG, 1)
+        await r.mcp.start()
+        event = await stream.next_event()
+        read = await get(r.served, f"/tasks/{task_id}")
+        r.gate.set()
+        again = await post(r.served)
+        completed = await stream.next_event()
+    assert frame_of(event) == Snapshot(
+        task_id=task_id, status="failed", error=LOST_TASK
+    )
+    assert event["event"] == "task.failed"
+    assert read.status_code == 404
+    assert (completed["event"], completed["id"]) == ("task.completed", again)
+    assert [
+        span.name
+        for span in capfire.exporter.exported_spans
+        if span.name in {LOST_LOG, "MCP connection reopened", FAILED_LOG}
+        and (span.attributes or {}).get("task_id", task_id) == task_id
+        and (span.attributes or {}).get("logfire.span_type") != "pending_span"
+    ] == [LOST_LOG, "MCP connection reopened", FAILED_LOG]
+    assert error_records(capfire) == []
+
+
+async def test_a_task_forgotten_between_polls_fails_without_error(
+    capfire: CaptureLogfire,
+) -> None:
+    async with rig() as r, r.served.events(graceful=True) as stream:
+        task_id = await post(r.served)
+        async with r.polls.between():
+            await r.mcp.stop()
+            await r.mcp.start()
+        event = await stream.next_event()
+        r.gate.set()
+    assert frame_of(event) == Snapshot(
+        task_id=task_id, status="failed", error=LOST_TASK
+    )
+    assert logs(capfire, LOST_LOG) == []
+    assert connection_logs(capfire) == []
+    assert len(not_found_spans(capfire)) == 3
+    assert error_records(capfire) == []
+
+
+async def request(r: Rig, method: str, task_id: str) -> httpx2.Response:
+    async with asyncio.timeout(EVENT_TIMEOUT):
+        return await r.served.http.request(method, f"/tasks/{task_id}")
+
+
+METHODS: Final = [("GET", GET), ("DELETE", CANCEL)]
+
+
+@pytest.mark.parametrize(("http_method", "mcp_method"), METHODS)
+async def test_a_read_or_cancel_of_an_unresponsive_server_gets_503_after_one_request(
+    capfire: CaptureLogfire, http_method: str, mcp_method: str
+) -> None:
+    async with rig() as r:
+        task_id = await post(r.served)
+        async with r.polls.between():
+            r.held.hold(GET)
+            r.held.hold(CANCEL)
+            before = (r.held.seen[mcp_method], sent(capfire, mcp_method))
+            response = await request(r, http_method, task_id)
+            after = (r.held.seen[mcp_method], sent(capfire, mcp_method))
+        r.gate.set()
+    assert_unavailable(response)
+    assert after[0] - before[0] == 1
+    assert after[1] - before[1] == 1
+
+
+@pytest.mark.parametrize(("http_method", "mcp_method"), METHODS)
+async def test_a_read_or_cancel_during_the_waits_reconnect_gets_503_at_the_deadline(
+    capfire: CaptureLogfire,
+    monkeypatch: pytest.MonkeyPatch,
+    http_method: str,
+    mcp_method: str,
+) -> None:
+    monkeypatch.setattr(gateway, "TIMEOUT_SECONDS", 0.5)
+    async with rig(attempts=20) as r:
+        task_id = await post(r.served)
+        async with r.polls.between():
+            await r.mcp.stop()
+            await r.mcp.start(silent_app())
+        await wait_for_logs(capfire, LOST_LOG, 1)
+        before = sent(capfire, mcp_method)
+        started = time.monotonic()
+        response = await request(r, http_method, task_id)
+        elapsed = time.monotonic() - started
+        r.gate.set()
+    assert_unavailable(response)
+    assert 0.5 <= elapsed < EVENT_TIMEOUT
+    assert sent(capfire, mcp_method) == before
+
+
+@pytest.mark.parametrize(("http_method", "mcp_method"), METHODS)
+async def test_a_read_or_cancel_answered_with_an_error_response_gets_503(
+    capfire: CaptureLogfire, http_method: str, mcp_method: str
+) -> None:
+    async with rig() as r:
+        task_id = await post(r.served)
+        async with r.polls.between():
+            r.errors.arm(mcp_method, 1)
+            response = await request(r, http_method, task_id)
+        r.gate.set()
+    assert_unavailable(response)
+    assert connection_logs(capfire)[0][0] == LOST

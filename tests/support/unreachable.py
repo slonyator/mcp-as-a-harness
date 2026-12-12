@@ -71,6 +71,11 @@ class ErrorResponses:
         self.method = method
         self.remaining = count
 
+    def arm(self, method: str, count: int) -> None:
+        """Answer the next `count` POSTs naming `method` with a bare HTTP 500."""
+        self.method = method
+        self.remaining = count
+
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         match scope:
             case {"type": "http", "method": "POST"}:
