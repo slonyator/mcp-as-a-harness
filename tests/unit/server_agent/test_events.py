@@ -39,7 +39,7 @@ from tests.conftest import (
 )
 from tests.spans import logs
 from tests.support.client import WARN, logged_task_ids, wait_for_logs
-from tests.support.hand_backs import Fault, InvalidHandBacks, faulty_app
+from tests.support.hand_backs import InvalidHandBacks, faulty_app
 from tests.support.http_server import RestartableMcpServer
 from tests.support.server_agent import (
     RESULT,
@@ -53,6 +53,7 @@ from tests.support.server_agent import (
 )
 from tests.support.streams import Ending, Failing, Gated, Rejecting, Tracked
 from tests.support.tasks import start_task
+from tests.support.unreachable import Fault
 
 SUBSCRIBED = "subscribed to {event_type}"
 RETRY_SECONDS = 0.05

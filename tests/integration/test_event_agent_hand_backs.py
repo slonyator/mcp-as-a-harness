@@ -26,7 +26,7 @@ from mcp_harness.server_agent.tasks import Agent
 from tests.conftest import tolerate_unclosed_push_stream
 from tests.spans import error_records, exception_types, is_error, logs
 from tests.support.client import WARN, wait_for_logs
-from tests.support.hand_backs import Fault, faulty_app
+from tests.support.hand_backs import faulty_app
 from tests.support.http_server import RestartableMcpServer
 from tests.support.server_agent import (
     RESULT,
@@ -47,6 +47,7 @@ from tests.support.tasks import (
     start_task,
     text_of,
 )
+from tests.support.unreachable import Fault
 
 pytestmark = [
     pytest.mark.asyncio,
