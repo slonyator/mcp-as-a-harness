@@ -5,7 +5,6 @@ import secrets
 from datetime import timedelta
 from pathlib import Path
 from typing import Final, final
-from uuid import uuid4
 
 import logfire
 from fastmcp import FastMCP
@@ -16,14 +15,10 @@ from fastmcp.utilities.tasks import TaskConfig
 from fastmcp_events import EventsExtension
 from fastmcp_tasks import TasksExtension
 from fastmcp_tasks.context import get_task_context
-from pydantic import BaseModel, JsonValue
 
 from mcp_harness.contract import (
-    TASK_COMPLETED,
     TASK_CREATED,
     NonEmptyStr,
-    Task,
-    TaskCompleted,
     TaskCreated,
     TaskResult,
 )
@@ -35,62 +30,8 @@ REDELIVERY_TIMEOUT: Final = timedelta(minutes=20)
 TASK_SLOTS: Final = 10
 
 
-class _AdvertisedOutput(BaseModel):
-    output_schema: dict[str, JsonValue]
-
-
-def _unknown_task(task_id: str) -> str:
-    return f"Unknown task_id: {task_id}"
-
-
 def _not_waiting(task_id: str) -> ToolResult:
     return ToolResult(content=f"task {task_id} is not waiting", is_error=True)
-
-
-@final
-class TaskStore:
-    """In-memory task state and event emission for one server instance."""
-
-    def __init__(self, events: EventsExtension) -> None:
-        """Bind the store to the server's events extension."""
-        self._events = events
-        self._tasks: dict[str, Task] = {}
-
-    async def create(self, description: str) -> Task:
-        """Store a pending task and emit task.created."""
-        task = Task(task_id=uuid4().hex, description=description, status="pending")
-        self._tasks[task.task_id] = task
-        logfire.info("task created {task_id}", task_id=task.task_id)
-        await self._events.emit(
-            TaskCreated(task_id=task.task_id, description=description),
-            event_id=task.task_id,
-        )
-        return task
-
-    def find(self, task_id: str) -> Task | None:
-        """Return the stored task, or None for an unknown ID."""
-        return self._tasks.get(task_id)
-
-    async def complete(self, task_id: str, result: TaskResult) -> Task | None:
-        """Complete a task once, emit task.completed and log; first result wins.
-
-        An unknown ID gives None.
-        """
-        stored = self.find(task_id)
-        if stored is None:
-            return None
-        if stored.status == "completed":
-            return stored
-        task = Task(
-            task_id=task_id,
-            description=stored.description,
-            status="completed",
-            result=result,
-        )
-        self._tasks[task_id] = task
-        await self._events.emit(TaskCompleted(task_id=task_id), event_id=task_id)
-        logfire.info("task completed {task_id}", task_id=task_id)
-        return task
 
 
 @final
@@ -160,15 +101,12 @@ def _add_process_task(mcp: FastMCP[None], waiters: Waiters) -> None:
     _ = mcp.tool(process_task, task=TaskConfig(mode="required"))
 
 
-def _add_hand_back_tools(
-    mcp: FastMCP[None], store: TaskStore, waiters: Waiters
-) -> None:
-    async def complete_task(task_id: str, result: TaskResult) -> Task | ToolResult:
-        """Hand a result to a waiting task or complete an app-level task."""
+def _add_hand_back_tools(mcp: FastMCP[None], waiters: Waiters) -> None:
+    def complete_task(task_id: str, result: TaskResult) -> ToolResult:
+        """Hand a result to a waiting task."""
         if waiters.complete(task_id, result):
             return ToolResult(content=f"task {task_id} completed")
-        stored = await store.complete(task_id, result)
-        return _not_waiting(task_id) if stored is None else stored
+        return _not_waiting(task_id)
 
     def fail_task(task_id: str, message: NonEmptyStr) -> ToolResult:
         """Fail a waiting task with a message."""
@@ -183,13 +121,8 @@ def _add_hand_back_tools(
 def create_server(
     *, result_timeout_seconds: float = DEFAULT_RESULT_TIMEOUT_SECONDS
 ) -> FastMCP[None]:
-    """Build an isolated MCP server.
-
-    FastMCP derives no output schema from a return type that includes
-    ToolResult, so get_task advertises the one derived for create_task's Task.
-    """
+    """Build an isolated MCP server."""
     events = EventsExtension()
-    store = TaskStore(events)
     waiters = Waiters(events, result_timeout_seconds)
 
     mcp: FastMCP[None] = FastMCP(
@@ -209,28 +142,7 @@ def create_server(
         )
     )
     _ = events.event(TASK_CREATED)(TaskCreated)
-    _ = events.event(TASK_COMPLETED)(TaskCompleted)
-
-    async def create_task(description: str) -> Task:
-        """Create a pending task for the given text."""
-        return await store.create(description)
-
-    def get_task(task_id: str) -> Task | ToolResult:
-        """Return the stored task.
-
-        An expected miss is returned: FastMCP records and logs what a tool raises.
-        """
-        task = store.find(task_id)
-        if task is None:
-            return ToolResult(content=_unknown_task(task_id), is_error=True)
-        return task
-
-    created = mcp.add_tool(create_task)
-    advertised = _AdvertisedOutput.model_validate_json(
-        created.model_dump_json(include={"output_schema"})
-    )
-    _ = mcp.tool(get_task, output_schema=advertised.output_schema)
     _add_process_task(mcp, waiters)
-    _add_hand_back_tools(mcp, store, waiters)
+    _add_hand_back_tools(mcp, waiters)
 
     return mcp
