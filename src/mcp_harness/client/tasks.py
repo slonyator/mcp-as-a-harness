@@ -1,9 +1,10 @@
 """The client agent: turns user input into one started MCP Task."""
 
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Final, Protocol, final
 
-import httpx2
 import pydantic_ai
 from fastmcp import Client, FastMCP
 from fastmcp.client.transports import ClientTransport
@@ -16,7 +17,8 @@ from pydantic_ai.capabilities import MCP
 from pydantic_ai.mcp import CallToolFunc, MCPToolset
 from pydantic_ai.models import Model
 
-from mcp_harness.contract import PROCESS_TASK, UnavailableError
+from mcp_harness.client import gateway
+from mcp_harness.contract import PROCESS_TASK, PROTOCOL_ERROR, UnavailableError, is_loss
 
 INSTRUCTIONS = (
     "You are the client of a task harness. For every user message, call the "
@@ -24,10 +26,6 @@ INSTRUCTIONS = (
     "description, then reply with one short line confirming the task ID."
 )
 ALREADY_STARTED: Final = "a task was already started"
-INIT_TIMEOUT_SECONDS: Final = 5.0
-"""How long a POST's client waits for the MCP handshake."""
-READ_TIMEOUT_SECONDS: Final = 300.0
-"""How long a POST's client waits for the answer to one request."""
 
 type Source = str | FastMCP[None]
 """Where the agent's MCP server is: a URL, or a server in this process."""
@@ -91,7 +89,34 @@ class _Run[TransportT: ClientTransport]:
         except ToolError as error:
             self.claimed = False
             raise ModelRetry(str(error)) from error
+        except PROTOCOL_ERROR as error:
+            msg = "The server answered the start with an error"
+            raise NoTaskCreatedError(msg) from error
         return f"task {self.task_id} started"
+
+
+@asynccontextmanager
+async def _connected(toolset: MCPToolset[None]) -> AsyncGenerator[None]:
+    """Hold `toolset` open for one run.
+
+    A connect or handshake that fails because the server is gone is
+    `UnavailableError`. Leaving a connection the server cut raises too, and by
+    then the run's outcome is decided, so a loss on exit is dropped.
+    """
+    try:
+        _ = await toolset.__aenter__()
+    except Exception as error:
+        if is_loss(error):
+            raise UnavailableError from error
+        raise
+    try:
+        yield
+    finally:
+        try:
+            _ = await toolset.__aexit__(None, None, None)
+        except Exception as error:
+            if not is_loss(error):
+                raise
 
 
 @final
@@ -110,28 +135,24 @@ class Agent:
 
         The run connects a client of its own and offers the model only the
         processing tool, whose call starts the Task through `start`, linked to
-        the current span.
+        the current span. Connecting, listing the tools and the start each have
+        their own `gateway.TIMEOUT_SECONDS`; the model's time is never charged.
 
         Raises:
-            UnavailableError: The MCP server could not be reached.
-            NoTaskCreatedError: The model started no task.
+            UnavailableError: The MCP server could not be reached or lost the
+                connection before the Task started.
+            NoTaskCreatedError: The model started no task, or the server
+                answered the listing or the start with an error.
         """
+        timeout = gateway.TIMEOUT_SECONDS
         if isinstance(self._source, str):
             return await self._create(
-                Client(
-                    self._source,
-                    init_timeout=INIT_TIMEOUT_SECONDS,
-                    timeout=READ_TIMEOUT_SECONDS,
-                ),
+                Client(self._source, init_timeout=timeout, timeout=timeout),
                 text,
                 start,
             )
         return await self._create(
-            Client(
-                self._source,
-                init_timeout=INIT_TIMEOUT_SECONDS,
-                timeout=READ_TIMEOUT_SECONDS,
-            ),
+            Client(self._source, init_timeout=timeout, timeout=timeout),
             text,
             start,
         )
@@ -147,16 +168,24 @@ class Agent:
         capability: MCP[None] = MCP(
             local=toolset, allowed_tools=[PROCESS_TASK], include_instructions=False
         )
-        try:
-            async with toolset:
-                result = await self._agent.run(text, capabilities=[capability])
-        except Exception as error:
-            if isinstance(error, httpx2.ConnectError) or isinstance(
-                error.__cause__, httpx2.ConnectError
-            ):
-                raise UnavailableError from error
-            raise
+        async with _connected(toolset):
+            await self._list(toolset, client)
+            result = await self._agent.run(text, capabilities=[capability])
         if run.task_id is None:
             msg = "The model did not start a task"
             raise NoTaskCreatedError(msg)
         return Receipt(task_id=run.task_id, reply=result.output)
+
+    @staticmethod
+    async def _list[TransportT: ClientTransport](
+        toolset: MCPToolset[None], client: Client[TransportT]
+    ) -> None:
+        try:
+            _ = await toolset.list_tools()
+        except Exception as error:
+            if not client.is_connected() or is_loss(error):
+                raise UnavailableError from error
+            if isinstance(error, PROTOCOL_ERROR):
+                msg = "The server answered the tool listing with an error"
+                raise NoTaskCreatedError(msg) from error
+            raise
