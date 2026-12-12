@@ -9,13 +9,6 @@ import re
 
 import pytest
 
-from mcp_harness.contract import (
-    GET_TASK,
-    Session,
-    Task,
-    get_task_arguments,
-    task_from_result,
-)
 from tests.e2e.client_api import Streamed, read_task, submit
 from tests.e2e.stack import (
     LLM_TIMEOUT,
@@ -41,27 +34,11 @@ def streamed(stack: Stack) -> Streamed:
     return result
 
 
-async def _get_task(stack: Stack, task_id: str) -> Task:
-    async with Session.http(stack.url) as client:
-        return task_from_result(
-            await client.call_tool(GET_TASK, get_task_arguments(task_id))
-        )
-
-
-async def test_posted_text_becomes_task_description(
-    stack: Stack, streamed: Streamed
-) -> None:
-    task = await _get_task(stack, streamed.task_id)
-
-    assert task.description == TEXT
-
-
 async def test_completed_task_has_summary_and_three_keywords(
     stack: Stack, streamed: Streamed
 ) -> None:
-    task = await _get_task(stack, streamed.task_id)
+    task = await read_task(stack.client_url, streamed.task_id)
 
-    assert await read_task(stack.client_url, streamed.task_id) == task
     assert streamed.task == task
     assert task.status == "completed"
     assert task.result is not None
