@@ -9,7 +9,7 @@ from fastmcp import Client
 from fastmcp.client.transports import FastMCPTransport
 from fastmcp.exceptions import ToolError
 from fastmcp.skills import SkillsClientExtension
-from fastmcp_events import EventsClientExtension, EventsExtension, list_events
+from fastmcp_events import EventsClientExtension, EventsExtension, models
 from fastmcp_tasks import TasksExtension
 from fastmcp_tasks.client import ToolTask
 from logfire.testing import CaptureLogfire
@@ -154,9 +154,12 @@ class TestCreateServer:
     @pytest.mark.asyncio
     async def test_offers_only_the_created_event(self) -> None:
         async with connect(create_server()) as client:
-            events = await list_events(client)
+            offered = await client.session.send_request(
+                models.ListEventsRequest(params=models.ListEventsParams()),
+                models.ListEventsResult,
+            )
 
-        assert [event.name for event in events] == [TASK_CREATED]
+        assert [event.name for event in offered.events] == [TASK_CREATED]
 
     @pytest.mark.asyncio
     async def test_process_task_announces_itself_and_returns_the_handed_back_result(
