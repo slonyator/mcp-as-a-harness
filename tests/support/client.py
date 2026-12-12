@@ -288,9 +288,22 @@ class FastPolls:
         self._asleep = asyncio.Event()
         self._free = asyncio.Event()
         self._free.set()
+        self._counted: list[tuple[int, asyncio.Event]] = []
+
+    async def after(self, pauses: int) -> None:
+        """Wait until the wait has paused at least `pauses` times."""
+        if len(self.seconds) >= pauses:
+            return
+        reached = asyncio.Event()
+        self._counted.append((pauses, reached))
+        async with asyncio.timeout(EVENT_TIMEOUT):
+            _ = await reached.wait()
 
     async def __call__(self, seconds: float) -> None:
         self.seconds.append(seconds)
+        for pauses, reached in self._counted:
+            if len(self.seconds) >= pauses:
+                reached.set()
         self.polled.set()
         self._asleep.set()
         await asyncio.sleep(seconds / 100)
