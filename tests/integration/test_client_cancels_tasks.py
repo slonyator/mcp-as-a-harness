@@ -184,7 +184,8 @@ async def test_a_hand_back_after_the_cancel_leaves_the_task_cancelled(
         event = await stream.next_event()
         read = await r.served.http.get(f"/tasks/{task_id}")
         if deferred:
-            _ = await asyncio.gather(*deferred[1])
+            for carried_out in deferred[1]:
+                await carried_out
     assert event["event"] == "task.cancelled"
     assert Snapshot.model_validate_json(read.content).status == "cancelled"
     assert logged_task_ids(capfire, CANCELLED_LOG) == [task_id]

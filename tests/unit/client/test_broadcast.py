@@ -26,7 +26,7 @@ from tests.support.client import (
     wait_for_logs,
 )
 from tests.support.http_server import RestartableMcpServer
-from tests.support.sessions import STALL_TIMEOUT, session_on
+from tests.support.sessions import STALL_TIMEOUT, serve_holding, session_on
 from tests.support.tasks import (
     RESULT,
     TEXT,
@@ -76,15 +76,6 @@ async def following_http(
         waits.running(TaskServer(session)),
     ):
         yield waits, session
-
-
-async def serve_holding(mcp: RestartableMcpServer) -> Unanswered:
-    held = Unanswered()
-    server = create_server(result_timeout_seconds=EVENT_TIMEOUT)
-    server.add_middleware(held)
-    await mcp.stop()
-    await mcp.start(server.http_app(path="/mcp"))
-    return held
 
 
 async def next_snapshot(stream: AsyncGenerator[Snapshot]) -> Snapshot | None:

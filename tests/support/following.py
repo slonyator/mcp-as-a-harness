@@ -9,20 +9,20 @@ from typing import Final
 
 import pytest
 from pydantic import TypeAdapter
+from starlette.applications import Starlette
 
 from mcp_harness import telemetry
 from mcp_harness.client.api import App
 from mcp_harness.client.tasks import Receipt
 from mcp_harness.contract import Session
 from mcp_harness.mcp_server import __main__ as server_entry
-from mcp_harness.mcp_server import create_server
 from mcp_harness.server_agent import __main__ as agent_entry
-from tests.conftest import EVENT_TIMEOUT, tolerate_unclosed_push_stream
-from tests.support.asgi import Served, serving
+from tests.conftest import tolerate_unclosed_push_stream
+from tests.support.asgi import ASGIApp, Served, serving
 from tests.support.client import FastPolls, StartTaskModel
 from tests.support.http_server import RestartableMcpServer
 from tests.support.server_agent import RecordingModel, event_agent
-from tests.support.sessions import STALL_TIMEOUT
+from tests.support.sessions import STALL_TIMEOUT, holding_app
 from tests.support.unreachable import ErrorResponses, Unanswered
 
 SUBMISSION: Final = TypeAdapter(Receipt)
@@ -49,6 +49,22 @@ class Rig:
 
 
 @asynccontextmanager
+async def serving_server(
+    app: Starlette | ASGIApp,
+) -> AsyncGenerator[RestartableMcpServer]:
+    """Serve `app` over HTTP, expecting what the MCP server and event agent expect."""
+    with (
+        telemetry.ExpectedOutcomes(server_entry.EXPECTED_OUTCOMES),
+        telemetry.ExpectedOutcomes(agent_entry.EXPECTED_OUTCOMES),
+        tolerate_unclosed_push_stream(),
+    ):
+        async with RestartableMcpServer() as mcp:
+            await mcp.stop()
+            await mcp.start(app)
+            yield mcp
+
+
+@asynccontextmanager
 async def rig(
     *,
     attempts: int = 3,
@@ -59,39 +75,30 @@ async def rig(
     The app's session bounds each request at `request_timeout`. The requests
     `errors` is armed for get a bare HTTP 500.
     """
-    held = Unanswered()
-    server = create_server(result_timeout_seconds=EVENT_TIMEOUT)
-    server.add_middleware(held)
-    errors = ErrorResponses(server.http_app(path="/mcp"), method="", count=0)
+    held, app = holding_app()
+    errors = ErrorResponses(app, method="", count=0)
     gate = asyncio.Event()
     model = RecordingModel()
     polls = FastPolls()
-    with (
-        telemetry.ExpectedOutcomes(server_entry.EXPECTED_OUTCOMES),
-        telemetry.ExpectedOutcomes(agent_entry.EXPECTED_OUTCOMES),
-        tolerate_unclosed_push_stream(),
-    ):
-        async with RestartableMcpServer() as mcp:
-            await mcp.stop()
-            await mcp.start(errors)
-            connect = (
-                functools.partial(Session.http, mcp.url, timeout=request_timeout)
-                if request_timeout is not None
-                else functools.partial(Session.http, mcp.url)
-            )
-            client = App(
-                connect,
-                mcp.url,
-                StartTaskModel().model,
-                attempts=attempts,
-                sleep=polls,
-            ).build()
-            async with (
-                event_agent(mcp, model.agent(gate)),
-                serving(client) as served,
-            ):
-                yield Rig(mcp, served, polls, held, errors, gate, model)
-            gate.set()
+    async with serving_server(errors) as mcp:
+        connect = (
+            functools.partial(Session.http, mcp.url, timeout=request_timeout)
+            if request_timeout is not None
+            else functools.partial(Session.http, mcp.url)
+        )
+        client = App(
+            connect,
+            mcp.url,
+            StartTaskModel().model,
+            attempts=attempts,
+            sleep=polls,
+        ).build()
+        async with (
+            event_agent(mcp, model.agent(gate)),
+            serving(client) as served,
+        ):
+            yield Rig(mcp, served, polls, held, errors, gate, model)
+        gate.set()
 
 
 async def post(served: Served, text: str = "Some text.") -> str:

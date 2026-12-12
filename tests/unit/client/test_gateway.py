@@ -28,7 +28,7 @@ from tests.conftest import (
 )
 from tests.support.client import logged_task_ids
 from tests.support.http_server import RestartableMcpServer
-from tests.support.sessions import STALL_TIMEOUT, session_on
+from tests.support.sessions import STALL_TIMEOUT, serve_holding, session_on
 from tests.support.tasks import (
     RESULT,
     TEXT,
@@ -37,7 +37,7 @@ from tests.support.tasks import (
     hand_back,
     hand_back_failure,
 )
-from tests.support.unreachable import Unanswered, error_responses
+from tests.support.unreachable import error_responses
 
 READ_PAUSE: Final = 0.01
 
@@ -204,16 +204,6 @@ class TestRead:
 
 GET: Final = "tasks/get"
 TIMED_OUT: Final = "Request 'tasks/get' timed out"
-
-
-async def serve_holding(mcp: RestartableMcpServer) -> Unanswered:
-    """Serve a new MCP server whose `tasks/get` answers can be held."""
-    held = Unanswered()
-    server = create_server(result_timeout_seconds=EVENT_TIMEOUT)
-    server.add_middleware(held)
-    await mcp.stop()
-    await mcp.start(server.http_app(path="/mcp"))
-    return held
 
 
 class TestPoll:

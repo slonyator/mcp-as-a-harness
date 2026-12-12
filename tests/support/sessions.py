@@ -17,6 +17,7 @@ from fastmcp_events import (
 )
 from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.util.types import AttributeValue
+from starlette.applications import Starlette
 
 from mcp_harness.contract import TASK_CREATED, connection, subscribe, task_created_from
 from mcp_harness.contract.connection import Session
@@ -24,7 +25,12 @@ from mcp_harness.mcp_server import create_server
 from tests.conftest import EVENT_TIMEOUT, tolerate_unclosed_push_stream
 from tests.support.client import INFO, LOST, REOPENED, WARN
 from tests.support.http_server import RestartableMcpServer
-from tests.support.unreachable import STALL, error_responses, stalling_app
+from tests.support.unreachable import (
+    STALL,
+    Unanswered,
+    error_responses,
+    stalling_app,
+)
 
 type HttpClient = Client[StreamableHttpTransport]
 
@@ -250,3 +256,19 @@ def record_subscribers(monkeypatch: pytest.MonkeyPatch) -> list[HttpClient]:
 
     monkeypatch.setattr(connection, "subscribe", record)
     return subscribed
+
+
+def holding_app() -> tuple[Unanswered, Starlette]:
+    """A new MCP server's app, and the middleware that can hold its requests."""
+    held = Unanswered()
+    server = create_server(result_timeout_seconds=EVENT_TIMEOUT)
+    server.add_middleware(held)
+    return held, server.http_app(path="/mcp")
+
+
+async def serve_holding(mcp: RestartableMcpServer) -> Unanswered:
+    """Serve a new MCP server whose requests `held` can hold without answering."""
+    held, app = holding_app()
+    await mcp.stop()
+    await mcp.start(app)
+    return held
