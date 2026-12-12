@@ -182,6 +182,60 @@ class TestRead:
         assert exception_types(span) == []
 
 
+class TestCancel:
+    @pytest.mark.asyncio
+    async def test_delete_cancels_a_running_task(self) -> None:
+        server = held_server()
+        async with (
+            serving(app_on(server)) as served,
+            served.events(graceful=True) as stream,
+        ):
+            task_id = await posted(served)
+            response = await served.http.delete(f"/tasks/{task_id}")
+            event = await stream.next_event()
+            read = await read_when_settled(served, task_id)
+        assert response.status_code == 204
+        assert response.content == b""
+        assert event["event"] == "task.cancelled"
+        assert event["id"] == task_id
+        assert JSON_OBJECT.validate_json(event["data"]) == {
+            "task_id": task_id,
+            "status": "cancelled",
+        }
+        assert JSON_OBJECT.validate_json(read) == {
+            "task_id": task_id,
+            "status": "cancelled",
+        }
+
+    @pytest.mark.asyncio
+    async def test_delete_after_the_end_is_204_and_keeps_the_outcome(
+        self, capfire: CaptureLogfire
+    ) -> None:
+        server = held_server()
+        async with connect(server) as worker, serving(app_on(server)) as served:
+            task_id = await posted(served)
+            _ = await hand_back(worker, task_id)
+            await wait_for_logs(capfire, "task result {task_id}", 1)
+            response = await served.http.delete(f"/tasks/{task_id}")
+            read = await served.http.get(f"/tasks/{task_id}")
+        assert response.status_code == 204
+        assert Snapshot.model_validate_json(read.content).status == "completed"
+
+    @pytest.mark.asyncio
+    async def test_an_unknown_task_is_404_and_records_no_exception(
+        self, capfire: CaptureLogfire
+    ) -> None:
+        server = held_server()
+        app = app_on(server)
+        with logfire.instrument_fastapi(app):
+            async with serving(app) as served:
+                response = await served.http.delete("/tasks/nope")
+        span = server_span(capfire, "DELETE /tasks/{task_id}")
+        assert response.status_code == 404
+        assert response.content == b'{"detail":"task nope not found"}'
+        assert exception_types(span) == []
+
+
 class TestStream:
     @pytest.mark.asyncio
     async def test_events_streams_a_completion_with_its_read_body(self) -> None:

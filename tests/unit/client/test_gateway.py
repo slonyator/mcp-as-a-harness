@@ -340,3 +340,94 @@ class TestPoll:
                 _ = await server.poll(task_id, lost=losses.append)
 
         assert losses == []
+
+
+class TestCancel:
+    @pytest.mark.asyncio
+    async def test_cancels_a_running_task(self) -> None:
+        mcp = create_server(result_timeout_seconds=EVENT_TIMEOUT)
+        async with (
+            Session(lambda: connect(mcp), attempts=1) as session,
+            connect(mcp) as client,
+        ):
+            server = TaskServer(session)
+            task_id = await server.start(client, TEXT)
+            await server.cancel(task_id)
+            snapshot = await settled(server, task_id)
+
+        assert snapshot == Snapshot(task_id=task_id, status="cancelled")
+
+    @pytest.mark.asyncio
+    async def test_a_task_that_ended_keeps_its_outcome(self) -> None:
+        mcp = create_server(result_timeout_seconds=EVENT_TIMEOUT)
+        async with (
+            Session(lambda: connect(mcp), attempts=1) as session,
+            connect(mcp) as client,
+        ):
+            server = TaskServer(session)
+            task_id = await server.start(client, TEXT)
+            _ = await hand_back(client, task_id)
+            _ = await settled(server, task_id)
+            await server.cancel(task_id)
+            snapshot = await server.read(task_id)
+
+        assert snapshot == Snapshot(task_id=task_id, status="completed", result=RESULT)
+
+    @pytest.mark.asyncio
+    async def test_a_task_never_started_here_is_not_found_without_asking(
+        self, capfire: CaptureLogfire
+    ) -> None:
+        mcp = create_server()
+        async with Session(lambda: connect(mcp), attempts=1) as session:
+            with pytest.raises(NotFoundError, match="task nope not found"):
+                await TaskServer(session).cancel("nope")
+
+        assert [
+            span.name
+            for span in capfire.exporter.exported_spans
+            if (span.attributes or {}).get("mcp.method.name") == "tasks/cancel"
+        ] == []
+
+    @pytest.mark.asyncio
+    async def test_a_task_the_server_forgot_is_not_found(self) -> None:
+        started_on = create_server(result_timeout_seconds=EVENT_TIMEOUT)
+        asked = create_server()
+        async with (
+            Session(lambda: connect(asked), attempts=1) as session,
+            connect(started_on) as client,
+        ):
+            server = TaskServer(session)
+            task_id = await server.start(client, TEXT)
+            with pytest.raises(NotFoundError, match=f"task {task_id} not found"):
+                await server.cancel(task_id)
+
+    @pytest.mark.asyncio
+    async def test_an_unanswered_cancel_is_unavailable_after_one_request(self) -> None:
+        async with RestartableMcpServer() as mcp:
+            held = await serve_holding(mcp)
+            async with (
+                session_on(mcp, attempts=3, timeout=STALL_TIMEOUT) as session,
+                Session.http(mcp.url) as client,
+            ):
+                server = TaskServer(session)
+                task_id = await server.start(client, TEXT)
+                held.hold("tasks/cancel")
+                async with asyncio.timeout(EVENT_TIMEOUT):
+                    with pytest.raises(UnavailableError):
+                        await server.cancel(task_id)
+
+        assert held.seen["tasks/cancel"] == 1
+
+    @pytest.mark.asyncio
+    async def test_another_invalid_params_error_is_raised_as_itself(self) -> None:
+        mcp = create_server(result_timeout_seconds=EVENT_TIMEOUT)
+        mcp.add_middleware(rejecting := RejectTaskReads("tasks/cancel"))
+        async with (
+            Session(lambda: connect(mcp), attempts=1) as session,
+            connect(mcp) as client,
+        ):
+            server = TaskServer(session)
+            task_id = await server.start(client, TEXT)
+            rejecting.armed = True
+            with pytest.raises(PROTOCOL_ERROR, match="bad params for test"):
+                await server.cancel(task_id)
