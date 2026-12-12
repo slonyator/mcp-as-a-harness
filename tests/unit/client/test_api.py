@@ -43,7 +43,7 @@ def recording_server(events: list[str]) -> FastMCP[None]:
 
 
 class Response(BaseModel):
-    content: dict[str, JsonValue]
+    content: dict[str, JsonValue] = {}
 
 
 class Operation(BaseModel):
@@ -159,6 +159,11 @@ class TestBuild:
                 "read_tasks__task_id__get",
                 ["tasks"],
                 {"200": JSON, "422": JSON},
+            ),
+            ("/tasks/{task_id}", "delete"): (
+                "cancel_tasks__task_id__delete",
+                ["tasks"],
+                {"204": set(), "422": JSON},
             ),
             ("/events", "get"): (
                 "stream_events_get",
