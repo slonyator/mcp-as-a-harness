@@ -38,7 +38,7 @@ def main() -> None:
     try:
         App(connect, url, model, attempts=attempts).serve(host, port)
     finally:
-        _ = logfire.force_flush()
+        telemetry.flush()
 
 
 if __name__ == "__main__":

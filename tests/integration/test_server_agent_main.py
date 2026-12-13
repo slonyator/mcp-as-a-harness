@@ -2,6 +2,7 @@
 
 import asyncio
 import importlib.util
+import signal
 from collections.abc import AsyncGenerator, Iterable
 from contextlib import asynccontextmanager
 from functools import partial
@@ -10,7 +11,7 @@ from typing import Self, final
 
 import pytest
 from fastmcp import Client, FastMCP
-from fastmcp.client.transports import FastMCPTransport
+from fastmcp.client.transports import ClientTransport, FastMCPTransport
 from fastmcp.skills import SkillsClientExtension
 from fastmcp_events import EventsClientExtension
 from logfire.testing import CaptureLogfire
@@ -93,6 +94,9 @@ def record(
 ) -> list[Step]:
     fakes = Entry(server or create_server())
     monkeypatch.setattr("mcp_harness.telemetry.configure", fakes.configure)
+    monkeypatch.setattr(
+        "mcp_harness.telemetry.flush", lambda: fakes.steps.append(("flush",))
+    )
     monkeypatch.setattr("logfire.instrument_pydantic_ai", fakes.instrument_pydantic_ai)
     monkeypatch.setattr(
         "mcp_harness.telemetry.ExpectedOutcomes", fakes.expected_outcomes
@@ -117,6 +121,7 @@ def test_main_configures_before_instrumenting_and_serving(
         ("expect", entry.EXPECTED_OUTCOMES),
         ("connect", "http://127.0.0.1:8000/mcp"),
         ("listen",),
+        ("flush",),
     ]
 
 
@@ -125,7 +130,11 @@ def test_main_passes_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("MCP_HARNESS_MCP_URL", "http://mcp-server:8000/mcp")
     monkeypatch.setenv("MCP_HARNESS_CONNECT_ATTEMPTS", "3")
     entry.main()
-    assert steps[-2:] == [("connect", "http://mcp-server:8000/mcp"), ("listen",)]
+    assert steps[-3:] == [
+        ("connect", "http://mcp-server:8000/mcp"),
+        ("listen",),
+        ("flush",),
+    ]
 
 
 def test_missing_model_exits_with_message(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -208,3 +217,20 @@ async def test_connection_runs_the_listener_on_a_connected_client(
     assert urls == ["http://x:8000/mcp"]
     assert model.prompts == ["Serve."]
     assert outcome_of(final).structured_content == RESULT
+
+
+def test_sigterm_cancels_listener_and_flushes_after_session_close(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    steps = record(monkeypatch)
+
+    async def listening(_listener: Listener[ClientTransport]) -> None:
+        signal.raise_signal(signal.SIGTERM)
+        signal.raise_signal(signal.SIGTERM)
+        await asyncio.sleep(0)
+        await asyncio.Future()
+
+    monkeypatch.setattr(Listener, "run", listening)
+    entry.main()
+
+    assert steps[-1] == ("flush",)

@@ -5,7 +5,7 @@ import os
 import signal
 import sys
 from collections.abc import AsyncGenerator, Sequence
-from contextlib import aclosing, asynccontextmanager, suppress
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Final, TextIO, cast, override
 
@@ -173,25 +173,18 @@ async def test_mcp_server_flushes_after_closing_an_open_event_stream() -> None:
         with pytest.raises(PROTOCOL_ERROR) as unknown:
             _ = await known_by_id(client, "unknown-on-stop").status()
         feed = await session.follow(TASK_CREATED, on_loss="resume")
-        async with aclosing(aiter(feed)) as stream:
-            receiving = asyncio.create_task(anext(stream))
-            try:
-                await feed.wait_active()
-                task = await start_task(client)
-                received = await receiving
-                status = await task.status()
-                process.send_signal(signal.SIGTERM)
-                lines = await stopped(process)
-            finally:
-                if not receiving.done():
-                    _ = receiving.cancel()
-                    with suppress(asyncio.CancelledError):
-                        _ = await receiving
+        events = feed.__aiter__()
+        receiver = asyncio.create_task(anext(events))
+        await feed.wait_active()
+        task = await start_task(client)
+        received = await asyncio.wait_for(receiver, READY_SECONDS)
+        status = await task.status()
+        process.send_signal(signal.SIGTERM)
+        lines = await stopped(process)
     assert "-32602" in repr(unknown.value)
     assert received.event_id == task.task_id
     assert status.status == "working"
     assert process.returncode == -signal.SIGTERM
-    assert any(line.startswith(EXPORT) for line in lines), lines
     records = exported_before_flush(lines)
     assert any(
         line.startswith("EXPORTED tasks/get | SERVER | False | 13 | ")
@@ -230,10 +223,11 @@ async def test_client_flushes_after_ending_open_sse(signum: signal.Signals) -> N
     assert response.status_code == 200
     assert remaining == []
     assert process.returncode == 0
+    records = exported_before_flush(lines)
     assert (
         sum(
             line.startswith("EXPORTED GET /events | SERVER | False | ")
-            for line in lines
+            for line in records
         )
         == 1
     )
