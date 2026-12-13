@@ -1,5 +1,5 @@
 import asyncio
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import override
 
 import mcp_types
@@ -24,6 +24,7 @@ from mcp_harness.contract.connection import (
 from mcp_harness.mcp_server import create_server
 from tests.conftest import EVENT_TIMEOUT, tolerate_unclosed_push_stream
 from tests.spans import logs
+from tests.support.asgi import ASGIApp
 from tests.support.client import (
     INFO,
     LOST,
@@ -73,15 +74,23 @@ class InternalError(Middleware):
 
 class TestCall:
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "answer", [None, silent_app], ids=["refused", "unanswered"]
+    )
     async def test_gives_up_the_first_connection_after_the_attempts(
-        self, capfire: CaptureLogfire
+        self, answer: Callable[[], ASGIApp] | None, capfire: CaptureLogfire
     ) -> None:
         async with RestartableMcpServer() as mcp:
             await mcp.stop()
+            if answer is not None:
+                await mcp.start(answer())
             sleeps = Sleeps(mcp, starts_at=99)
-            with pytest.raises(UnavailableError, match=GIVE_UP):
-                async with session_on(mcp, attempts=3, sleep=sleeps):
-                    pass
+            async with asyncio.timeout(EVENT_TIMEOUT):
+                with pytest.raises(UnavailableError, match=GIVE_UP):
+                    async with session_on(
+                        mcp, attempts=3, sleep=sleeps, timeout=STALL_TIMEOUT
+                    ):
+                        pass
         failed = logs(capfire, "connection attempt {attempt} of {attempts} failed")
         assert sleeps.seconds == [1.0, 1.0]
         assert [attempt_of(log) for log in failed] == [(1, WARN), (2, WARN), (3, WARN)]
@@ -224,24 +233,6 @@ class TestCall:
             with pytest.raises(ValueError, match="bad operation"):
                 _: str = await session.call(failing)
         assert connection_logs(capfire) == []
-
-    @pytest.mark.asyncio
-    async def test_counts_an_unanswered_handshake_as_a_failed_attempt(
-        self, capfire: CaptureLogfire
-    ) -> None:
-        async with RestartableMcpServer() as mcp:
-            await mcp.stop()
-            await mcp.start(silent_app())
-            sleeps = Sleeps(mcp, starts_at=99)
-            async with asyncio.timeout(EVENT_TIMEOUT):
-                with pytest.raises(UnavailableError, match=GIVE_UP):
-                    async with session_on(
-                        mcp, attempts=3, sleep=sleeps, timeout=STALL_TIMEOUT
-                    ):
-                        pass
-        failed = logs(capfire, "connection attempt {attempt} of {attempts} failed")
-        assert sleeps.seconds == [1.0, 1.0]
-        assert [attempt_of(log) for log in failed] == [(1, WARN), (2, WARN), (3, WARN)]
 
     @pytest.mark.asyncio
     async def test_gives_up_a_reconnect_whose_handshakes_go_unanswered(
