@@ -29,6 +29,11 @@ from mcp_harness.contract import PROTOCOL_ERROR, Session
 from mcp_harness.mcp_server import __main__ as server_entry
 from mcp_harness.mcp_server import create_server
 from tests.conftest import EVENT_TIMEOUT
+from tests.integration.client.responses import (
+    WAIT_SPAN,
+    assert_unavailable,
+    frame_of,
+)
 from tests.spans import error_records, exception_types, is_error, logs
 from tests.support.asgi import Served, serving
 from tests.support.client import (
@@ -99,12 +104,6 @@ async def get(app: Served, path: str) -> httpx2.Response:
         return await app.http.get(path)
 
 
-def assert_unavailable(response: httpx2.Response) -> None:
-    assert response.status_code == 503
-    assert response.headers["content-type"] == "application/json"
-    assert response.content == b'{"detail":"MCP server unavailable"}'
-
-
 def status_reads(capfire: CaptureLogfire) -> list[str]:
     return [
         span.name
@@ -164,7 +163,7 @@ async def test_a_restart_that_no_request_hits_keeps_the_client(
         task_id = await completed_and_followed(mcp, served, capfire, "After it.")
     assert logged_task_ids(capfire, CREATED_LOG) == [task_id]
     assert logged_task_ids(capfire, RESULT_LOG) == [task_id]
-    assert logs(capfire, "task wait {task_id}")
+    assert logs(capfire, WAIT_SPAN)
     assert connection_logs(capfire) == []
 
 
@@ -236,10 +235,6 @@ async def test_another_invalid_params_error_on_a_status_read_stays_an_error(
     assert all(is_error(span) for span in spans)
 
 
-def frame_of(event: dict[str, str]) -> Snapshot:
-    return Snapshot.model_validate_json(event["data"])
-
-
 def sent(capfire: CaptureLogfire, method: str) -> int:
     return len(
         [
@@ -291,7 +286,7 @@ async def test_a_task_forgotten_between_polls_fails_without_error(
             await r.mcp.start()
         event = await stream.next_event()
         r.gate.set()
-    [wait] = logs(capfire, "task wait {task_id}")
+    [wait] = logs(capfire, WAIT_SPAN)
     [failed] = logs(capfire, FAILED_LOG)
     assert frame_of(event) == Snapshot(
         task_id=task_id, status="failed", error=LOST_TASK
