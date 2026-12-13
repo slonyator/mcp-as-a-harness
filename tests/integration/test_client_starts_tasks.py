@@ -30,7 +30,7 @@ from mcp_harness.client import gateway
 from mcp_harness.client.api import App
 from mcp_harness.client.gateway import Snapshot
 from mcp_harness.client.tasks import Receipt
-from mcp_harness.contract import PROCESS_TASK, Session
+from mcp_harness.contract import PROCESS_TASK, Session, process_task_arguments
 from mcp_harness.mcp_server import create_server
 from tests.conftest import EVENT_TIMEOUT
 from tests.spans import error_records, exception_types, finished, is_error, logs
@@ -42,6 +42,7 @@ from tests.support.client import (
     instrumentation_undone,
     logged_task_ids,
     request_spans,
+    tool_calls,
     wait_for_logs,
 )
 from tests.support.following import serving_server
@@ -343,6 +344,12 @@ def fails_before_any_call(
     raise RuntimeError(msg)
 
 
+def sends_an_empty_description(
+    _messages: list[ModelMessage], _info: AgentInfo
+) -> ModelResponse:
+    return tool_calls(PROCESS_TASK, [process_task_arguments("")])
+
+
 @pytest.mark.usefixtures("pydantic_ai_instrumented", "short_deadline")
 async def test_a_refused_start_gets_503_without_error(
     capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
@@ -460,6 +467,21 @@ async def test_a_forced_500_stays_an_error(
     assert is_error(post_request_span(capfire))
     assert is_error(agent)
     assert all(is_error(span) for span in finished(capfire, "chat"))
+
+
+@pytest.mark.usefixtures("pydantic_ai_instrumented", "short_deadline")
+async def test_a_run_whose_starts_are_all_rejected_gets_502(
+    capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    server = create_server(result_timeout_seconds=EVENT_TIMEOUT)
+    app = server.http_app(path="/mcp")
+    model = FunctionModel(sends_an_empty_description)
+    async with started(app, model, monkeypatch) as (_, served):
+        response, _ = await timed_post(served)
+    request = post_request_span(capfire)
+    assert response.status_code == 502
+    assert (request.attributes or {})["http.status_code"] == 502
+    assert logs(capfire, CREATED) == []
 
 
 @pytest.mark.usefixtures("pydantic_ai_instrumented", "short_deadline")
