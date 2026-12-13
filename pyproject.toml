@@ -41,7 +41,6 @@ dev = [
     "pytest-asyncio==1.4.0",
     "pytest-cov==7.1.0",
     "pytest-mock==3.15.1",
-    "rope==1.16.0",
     "ruff==0.17.1",
     "tach==0.35.3",
     "ty==1.0.0",
@@ -83,7 +82,7 @@ max-complexity = 5
 
 [tool.mypy]
 plugins = ["pydantic.mypy"]
-files = ["src", "tests", "tools"]
+files = ["src", "tests"]
 mypy_path = ["src", "stubs"]
 python_version = "3.14"
 strict = true
@@ -131,7 +130,7 @@ module = ["tests.trace_roots"]
 disallow_any_expr = false
 
 [tool.basedpyright]
-include = ["src", "tests", "tools"]
+include = ["src", "tests"]
 pythonVersion = "3.14"
 extraPaths = ["src"]
 stubPath = "stubs"
@@ -140,7 +139,7 @@ enableTypeIgnoreComments = false
 failOnWarnings = true
 
 [tool.pyrefly]
-project-includes = ["src", "tests", "tools"]
+project-includes = ["src", "tests"]
 use-ignore-files = false
 search-path = ["src", ".", "stubs"]
 python-version = "3.14"
@@ -204,7 +203,7 @@ strict-generic-narrowing = true
 return-type-inference = "always"
 
 [tool.ty.src]
-include = ["src", "tests", "tools"]
+include = ["src", "tests"]
 
 [tool.ty.environment]
 python-version = "3.14"
@@ -234,7 +233,7 @@ filterwarnings = ["error"]
 
 [tool.coverage.run]
 branch = true
-source = ["src", "tools"]
+source = ["src"]
 relative_files = true
 
 [tool.coverage.report]
