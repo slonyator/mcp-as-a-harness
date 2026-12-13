@@ -20,6 +20,7 @@ from tests.support.following import (
     SETTLE,
     Rig,
     post,
+    post_created,
     quiet,
     rig,
 )
@@ -107,7 +108,7 @@ async def test_a_task_unknown_to_the_service_or_the_server_is_not_found(
 ) -> None:
     async with rig() as r:
         never = await r.served.http.delete("/tasks/never")
-        task_id = await post(r.served)
+        task_id = await post_created(r, capfire)
         async with r.polls.between():
             await r.mcp.stop()
             await r.mcp.start()

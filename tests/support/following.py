@@ -27,6 +27,7 @@ from tests.support.client import FastPolls, StartTaskModel, wait_for_logs
 from tests.support.http_server import RestartableMcpServer
 from tests.support.server_agent import RecordingModel, event_agent
 from tests.support.sessions import STALL_TIMEOUT, holding_app
+from tests.support.tasks import wait_created
 from tests.support.unreachable import ErrorResponses, Unanswered
 
 SUBMISSION: Final = TypeAdapter(Receipt)
@@ -115,6 +116,15 @@ async def post(served: Served, text: str = "Some text.") -> str:
     response = await served.post_task({"text": text})
     assert response.status_code == 201
     return SUBMISSION.validate_json(response.content).task_id
+
+
+async def post_created(
+    r: Rig, capfire: CaptureLogfire, text: str = "Some text."
+) -> str:
+    """POST a text and return its Task id once the server has logged it created."""
+    task_id = await post(r.served, text)
+    await wait_created(capfire, task_id)
+    return task_id
 
 
 def agent_run_errors(capfire: CaptureLogfire) -> list[ReadableSpan]:

@@ -28,6 +28,7 @@ from tests.support.following import (
     LOST_LOG,
     SETTLE,
     post,
+    post_created,
     quiet,
     rig,
 )
@@ -133,7 +134,7 @@ async def test_a_server_that_never_completes_a_handshake_ends_the_task_unreachab
     capfire: CaptureLogfire,
 ) -> None:
     async with rig(attempts=2) as r, r.served.events(graceful=True) as stream:
-        task_id = await post(r.served)
+        task_id = await post_created(r, capfire)
         async with r.polls.between():
             await r.mcp.stop()
             await r.mcp.start(silent_app())

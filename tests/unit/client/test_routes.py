@@ -17,7 +17,12 @@ from tests.conftest import EVENT_TIMEOUT, connect
 from tests.spans import exception_types, server_span
 from tests.support.asgi import Served, serving
 from tests.support.client import REPLY, FastPolls, StartTaskModel, wait_for_logs
-from tests.support.tasks import RESULT, ending_tasks, hand_back, hand_back_failure
+from tests.support.tasks import (
+    RESULT,
+    ending_tasks,
+    hand_back_failure_when_waiting,
+    hand_back_when_waiting,
+)
 
 STRINGS: Final = TypeAdapter(dict[str, str])
 JSON_OBJECT: Final = TypeAdapter(dict[str, object])
@@ -170,11 +175,13 @@ class TestRead:
         )
 
     @pytest.mark.asyncio
-    async def test_get_task_reads_a_result_without_an_error_key(self) -> None:
+    async def test_get_task_reads_a_result_without_an_error_key(
+        self, capfire: CaptureLogfire
+    ) -> None:
         server = held_server()
         async with connect(server) as worker, serving(app_on(server)) as served:
             task_id = await posted(served)
-            _ = await hand_back(worker, task_id)
+            await hand_back_when_waiting(worker, capfire, task_id)
             content = await read_when_settled(served, task_id)
         assert Snapshot.model_validate_json(content) == Snapshot(
             task_id=task_id, status="completed", result=RESULT
@@ -186,11 +193,13 @@ class TestRead:
         }
 
     @pytest.mark.asyncio
-    async def test_get_task_reads_a_failure_without_a_result_key(self) -> None:
+    async def test_get_task_reads_a_failure_without_a_result_key(
+        self, capfire: CaptureLogfire
+    ) -> None:
         server = held_server()
         async with connect(server) as worker, serving(app_on(server)) as served:
             task_id = await posted(served)
-            _ = await hand_back_failure(worker, task_id, "x")
+            await hand_back_failure_when_waiting(worker, capfire, task_id, "x")
             content = await read_when_settled(served, task_id)
         assert JSON_OBJECT.validate_json(content) == {
             "task_id": task_id,
@@ -248,7 +257,7 @@ class TestCancel:
         server = held_server()
         async with connect(server) as worker, serving(app_on(server)) as served:
             task_id = await posted(served)
-            _ = await hand_back(worker, task_id)
+            await hand_back_when_waiting(worker, capfire, task_id)
             await wait_for_logs(capfire, "task result {task_id}", 1)
             response = await served.http.delete(f"/tasks/{task_id}")
             read = await served.http.get(f"/tasks/{task_id}")
@@ -272,7 +281,9 @@ class TestCancel:
 
 class TestStream:
     @pytest.mark.asyncio
-    async def test_events_streams_a_completion_with_its_read_body(self) -> None:
+    async def test_events_streams_a_completion_with_its_read_body(
+        self, capfire: CaptureLogfire
+    ) -> None:
         server = held_server()
         async with (
             connect(server) as worker,
@@ -280,7 +291,7 @@ class TestStream:
             served.events(graceful=True) as stream,
         ):
             task_id = await posted(served)
-            _ = await hand_back(worker, task_id)
+            await hand_back_when_waiting(worker, capfire, task_id)
             event = await stream.next_event()
             read = await read_when_settled(served, task_id)
         assert stream.status == 200
@@ -293,7 +304,7 @@ class TestStream:
         ) == Snapshot.model_validate_json(read)
 
     @pytest.mark.asyncio
-    async def test_events_streams_a_failure(self) -> None:
+    async def test_events_streams_a_failure(self, capfire: CaptureLogfire) -> None:
         server = held_server()
         async with (
             connect(server) as worker,
@@ -301,7 +312,7 @@ class TestStream:
             served.events(graceful=True) as stream,
         ):
             task_id = await posted(served)
-            _ = await hand_back_failure(worker, task_id, "x")
+            await hand_back_failure_when_waiting(worker, capfire, task_id, "x")
             event = await stream.next_event()
         assert event["event"] == "task.failed"
         assert event["id"] == task_id
@@ -310,7 +321,9 @@ class TestStream:
         )
 
     @pytest.mark.asyncio
-    async def test_events_sends_each_outcome_to_every_connected_client(self) -> None:
+    async def test_events_sends_each_outcome_to_every_connected_client(
+        self, capfire: CaptureLogfire
+    ) -> None:
         server = held_server()
         async with (
             connect(server) as worker,
@@ -319,7 +332,7 @@ class TestStream:
             served.events(graceful=True) as second,
         ):
             task_id = await posted(served)
-            _ = await hand_back(worker, task_id)
+            await hand_back_when_waiting(worker, capfire, task_id)
             received = [await first.next_event(), await second.next_event()]
         assert [event["id"] for event in received] == [task_id, task_id]
 
@@ -333,10 +346,10 @@ class TestStream:
             serving(app_on(server)) as served,
         ):
             before = await posted(served)
-            _ = await hand_back(worker, before)
+            await hand_back_when_waiting(worker, capfire, before)
             await wait_for_logs(capfire, "task result {task_id}", 1)
             async with served.events(graceful=True) as stream:
                 after = await posted(served)
-                _ = await hand_back(worker, after)
+                await hand_back_when_waiting(worker, capfire, after)
                 event = await stream.next_event()
         assert event["id"] == after

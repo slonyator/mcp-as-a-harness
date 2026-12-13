@@ -39,8 +39,8 @@ from tests.support.tasks import (
     RejectTaskReads,
     cancel_task,
     ending_tasks,
-    hand_back,
-    hand_back_failure,
+    hand_back_failure_when_waiting,
+    hand_back_when_waiting,
 )
 from tests.support.unreachable import Fault, Rejecting, ToolFault, error_responses
 
@@ -198,22 +198,8 @@ class TestRead:
         assert snapshot == Snapshot(task_id=task_id, status="working")
 
     @pytest.mark.asyncio
-    async def test_reads_a_handed_back_result_as_completed(self) -> None:
-        mcp = create_server(result_timeout_seconds=EVENT_TIMEOUT)
-        async with (
-            Session(lambda: connect(mcp), attempts=1) as session,
-            connect(mcp) as client,
-        ):
-            server = TaskServer(session)
-            task_id = await server.start(client, TEXT)
-            _ = await hand_back(client, task_id)
-            snapshot = await settled(server, task_id)
-
-        assert snapshot == Snapshot(task_id=task_id, status="completed", result=RESULT)
-
-    @pytest.mark.asyncio
-    async def test_reads_a_handed_back_failure_as_failed_with_its_message(
-        self,
+    async def test_reads_a_handed_back_result_as_completed(
+        self, capfire: CaptureLogfire
     ) -> None:
         mcp = create_server(result_timeout_seconds=EVENT_TIMEOUT)
         async with (
@@ -222,7 +208,23 @@ class TestRead:
         ):
             server = TaskServer(session)
             task_id = await server.start(client, TEXT)
-            _ = await hand_back_failure(client, task_id, "x")
+            await hand_back_when_waiting(client, capfire, task_id)
+            snapshot = await settled(server, task_id)
+
+        assert snapshot == Snapshot(task_id=task_id, status="completed", result=RESULT)
+
+    @pytest.mark.asyncio
+    async def test_reads_a_handed_back_failure_as_failed_with_its_message(
+        self, capfire: CaptureLogfire
+    ) -> None:
+        mcp = create_server(result_timeout_seconds=EVENT_TIMEOUT)
+        async with (
+            Session(lambda: connect(mcp), attempts=1) as session,
+            connect(mcp) as client,
+        ):
+            server = TaskServer(session)
+            task_id = await server.start(client, TEXT)
+            await hand_back_failure_when_waiting(client, capfire, task_id, "x")
             snapshot = await settled(server, task_id)
 
         assert snapshot == Snapshot(task_id=task_id, status="failed", error="x")
@@ -454,7 +456,9 @@ class TestCancel:
         assert snapshot == Snapshot(task_id=task_id, status="cancelled")
 
     @pytest.mark.asyncio
-    async def test_a_task_that_ended_keeps_its_outcome(self) -> None:
+    async def test_a_task_that_ended_keeps_its_outcome(
+        self, capfire: CaptureLogfire
+    ) -> None:
         mcp = create_server(result_timeout_seconds=EVENT_TIMEOUT)
         async with (
             Session(lambda: connect(mcp), attempts=1) as session,
@@ -462,7 +466,7 @@ class TestCancel:
         ):
             server = TaskServer(session)
             task_id = await server.start(client, TEXT)
-            _ = await hand_back(client, task_id)
+            await hand_back_when_waiting(client, capfire, task_id)
             _ = await settled(server, task_id)
             await server.cancel(task_id)
             snapshot = await server.read(task_id)
