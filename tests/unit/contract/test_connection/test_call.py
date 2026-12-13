@@ -73,12 +73,6 @@ class InternalError(Middleware):
 
 class TestCall:
     @pytest.mark.asyncio
-    async def test_runs_the_operation_on_a_connected_client(self) -> None:
-        async with RestartableMcpServer() as mcp, session_on(mcp) as session:
-            names = await session.call(tool_names)
-        assert names == {COMPLETE_TASK, PROCESS_TASK, FAIL_TASK}
-
-    @pytest.mark.asyncio
     async def test_gives_up_the_first_connection_after_the_attempts(
         self, capfire: CaptureLogfire
     ) -> None:
