@@ -1,6 +1,7 @@
 import asyncio
 
 import pytest
+from logfire.testing import CaptureLogfire
 
 from mcp_harness.client.broadcast import Waits
 from mcp_harness.client.dependencies import (
@@ -14,7 +15,7 @@ from mcp_harness.contract import Session
 from mcp_harness.mcp_server import create_server
 from tests.conftest import EVENT_TIMEOUT, connect
 from tests.support.client import FastPolls, request_link
-from tests.support.tasks import RESULT, TEXT, hand_back
+from tests.support.tasks import RESULT, TEXT, hand_back_when_waiting
 
 
 def app_state() -> State:
@@ -53,7 +54,9 @@ class TestWaits:
 
 class TestStream:
     @pytest.mark.asyncio
-    async def test_returns_the_outcomes_published_from_now(self) -> None:
+    async def test_returns_the_outcomes_published_from_now(
+        self, capfire: CaptureLogfire
+    ) -> None:
         mcp = create_server(result_timeout_seconds=EVENT_TIMEOUT)
         waits = Waits(sleep=FastPolls())
         async with (
@@ -63,7 +66,7 @@ class TestStream:
         ):
             stream = Provider.stream(waits)
             task_id = await waits.start(client, TEXT, request_link())
-            _ = await hand_back(client, task_id)
+            await hand_back_when_waiting(client, capfire, task_id)
             async with asyncio.timeout(EVENT_TIMEOUT):
                 received = await anext(stream, None)
 

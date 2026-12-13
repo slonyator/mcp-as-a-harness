@@ -33,8 +33,8 @@ from tests.support.tasks import (
     RejectTaskReads,
     cancel_task,
     ending_tasks,
-    hand_back,
-    hand_back_failure,
+    hand_back_failure_when_waiting,
+    hand_back_when_waiting,
 )
 from tests.support.unreachable import Unanswered
 
@@ -132,7 +132,7 @@ class TestStart:
             stream = waits.open()
             task_id = await waits.start(client, TEXT, link)
             await polled(polls)
-            _ = await hand_back(client, task_id)
+            await hand_back_when_waiting(client, capfire, task_id)
             received = await next_snapshot(stream)
 
         [span] = wait_spans(capfire)
@@ -156,7 +156,7 @@ class TestStart:
         async with following(mcp, polls) as (waits, client):
             stream = waits.open()
             task_id = await waits.start(client, TEXT, request_link())
-            _ = await hand_back_failure(client, task_id, "x")
+            await hand_back_failure_when_waiting(client, capfire, task_id, "x")
             received = await next_snapshot(stream)
 
         [log] = logs(capfire, FAILED_LOG)
@@ -246,7 +246,7 @@ class TestStart:
                 held.hold("tasks/get", 1)
                 task_id = await waits.start(client, TEXT, request_link())
                 await wait_for_logs(capfire, LOST_LOG, 1)
-                _ = await hand_back(client, task_id)
+                await hand_back_when_waiting(client, capfire, task_id)
                 received = await next_snapshot(stream)
 
         [span] = wait_spans(capfire)
@@ -319,13 +319,15 @@ class TestStart:
 
 class TestOpen:
     @pytest.mark.asyncio
-    async def test_every_open_stream_gets_each_outcome(self) -> None:
+    async def test_every_open_stream_gets_each_outcome(
+        self, capfire: CaptureLogfire
+    ) -> None:
         polls = FastPolls()
         mcp = create_server(result_timeout_seconds=EVENT_TIMEOUT)
         async with following(mcp, polls) as (waits, client):
             streams = [waits.open(), waits.open()]
             task_id = await waits.start(client, TEXT, request_link())
-            _ = await hand_back(client, task_id)
+            await hand_back_when_waiting(client, capfire, task_id)
             received = [await next_snapshot(stream) for stream in streams]
 
         expected = Snapshot(task_id=task_id, status="completed", result=RESULT)
@@ -333,18 +335,18 @@ class TestOpen:
 
     @pytest.mark.asyncio
     async def test_a_stream_gets_only_what_is_published_after_it_opened(
-        self,
+        self, capfire: CaptureLogfire
     ) -> None:
         polls = FastPolls()
         mcp = create_server(result_timeout_seconds=EVENT_TIMEOUT)
         async with following(mcp, polls) as (waits, client):
             early = waits.open()
             before = await waits.start(client, TEXT, request_link())
-            _ = await hand_back(client, before)
+            await hand_back_when_waiting(client, capfire, before)
             _ = await next_snapshot(early)
             late = waits.open()
             after = await waits.start(client, TEXT, request_link())
-            _ = await hand_back(client, after)
+            await hand_back_when_waiting(client, capfire, after)
             received = await next_snapshot(late)
 
         assert received is not None

@@ -27,7 +27,7 @@ from mcp_harness.contract import (
     process_task_arguments,
 )
 from tests.conftest import EVENT_TIMEOUT, connect
-from tests.support.client import logged_task_ids
+from tests.support.client import LOG_POLL_SECONDS, logged_task_ids
 
 RESULT = TaskResult(summary="One sentence.", keywords=["a", "b", "c"])
 TEXT = "Some text."
@@ -82,6 +82,37 @@ async def hand_back[TransportT: ClientTransport](
     return await client.call_tool(
         COMPLETE_TASK, complete_task_arguments(task_id, result), raise_on_error=False
     )
+
+
+async def hand_back_when_waiting[TransportT: ClientTransport](
+    client: Client[TransportT],
+    capfire: CaptureLogfire,
+    task_id: str,
+    result: TaskResult = RESULT,
+) -> None:
+    """Hand a result back once the Task is created; it must be accepted."""
+    await wait_created(capfire, task_id)
+    accepted = await hand_back(client, task_id, result)
+    assert not accepted.is_error
+
+
+async def hand_back_failure_when_waiting[TransportT: ClientTransport](
+    client: Client[TransportT], capfire: CaptureLogfire, task_id: str, message: str
+) -> None:
+    """Hand a failure back once the Task is created; it must be accepted."""
+    await wait_created(capfire, task_id)
+    accepted = await hand_back_failure(client, task_id, message)
+    assert not accepted.is_error
+
+
+async def wait_created(capfire: CaptureLogfire, task_id: str) -> None:
+    """Wait until the server has logged `task created {task_id}`."""
+    for _ in range(int(EVENT_TIMEOUT / LOG_POLL_SECONDS)):
+        if task_id in logged_task_ids(capfire, CREATED):
+            return
+        await asyncio.sleep(LOG_POLL_SECONDS)
+    msg = f"the server never logged {CREATED!r} for {task_id}"
+    raise AssertionError(msg)
 
 
 async def hand_back_failure[TransportT: ClientTransport](

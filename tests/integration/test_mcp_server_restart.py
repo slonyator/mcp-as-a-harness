@@ -53,7 +53,7 @@ from tests.support.following import (
     rig,
 )
 from tests.support.http_server import RestartableMcpServer
-from tests.support.tasks import RejectTaskReads, hand_back
+from tests.support.tasks import RejectTaskReads, hand_back_when_waiting, wait_created
 from tests.support.unreachable import error_responses, silent_app
 
 pytestmark = pytest.mark.asyncio
@@ -87,7 +87,7 @@ async def completed_and_followed(
     """Start a Task, hand its result back and wait until the wait logged it."""
     task_id = await post(served, text)
     async with Session.http(mcp.url) as worker:
-        _ = await hand_back(worker, task_id)
+        await hand_back_when_waiting(worker, capfire, task_id)
     await wait_for_logs(capfire, RESULT_LOG, 1)
     return task_id
 
@@ -289,6 +289,7 @@ async def test_a_restart_with_a_waiting_task_fails_it_without_error(
 ) -> None:
     async with rig() as r, r.served.events(graceful=True) as stream:
         task_id = await post(r.served)
+        await wait_created(capfire, task_id)
         async with r.polls.between():
             await r.mcp.stop()
         await wait_for_logs(capfire, LOST_LOG, 1)
@@ -319,6 +320,7 @@ async def test_a_task_forgotten_between_polls_fails_without_error(
 ) -> None:
     async with rig() as r, r.served.events(graceful=True) as stream:
         task_id = await post(r.served)
+        await wait_created(capfire, task_id)
         async with r.polls.between():
             await r.mcp.stop()
             await r.mcp.start()
@@ -347,6 +349,7 @@ async def test_a_read_or_cancel_of_an_unresponsive_server_gets_503_after_one_req
 ) -> None:
     async with rig(instrument=True) as r:
         task_id = await post(r.served)
+        await wait_created(capfire, task_id)
         await wait_for_logs(capfire, RECEIVED, 1)
         async with r.polls.between():
             r.held.hold(GET)
@@ -372,6 +375,7 @@ async def test_a_read_or_cancel_during_the_waits_reconnect_gets_503_at_the_deadl
     monkeypatch.setattr(gateway, "TIMEOUT_SECONDS", 0.5)
     async with rig(attempts=20, instrument=True) as r:
         task_id = await post(r.served)
+        await wait_created(capfire, task_id)
         await wait_for_logs(capfire, RECEIVED, 1)
         async with r.polls.between():
             await r.mcp.stop()
@@ -395,6 +399,7 @@ async def test_a_read_or_cancel_answered_with_an_error_response_gets_503(
 ) -> None:
     async with rig(instrument=True) as r:
         task_id = await post(r.served)
+        await wait_created(capfire, task_id)
         await wait_for_logs(capfire, RECEIVED, 1)
         async with r.polls.between():
             r.errors.arm(mcp_method, 1)
