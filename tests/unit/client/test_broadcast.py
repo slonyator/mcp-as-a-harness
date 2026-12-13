@@ -24,8 +24,8 @@ from tests.support.client import (
     logged_task_ids,
     request_link,
 )
-from tests.support.http_server import RestartableMcpServer
-from tests.support.sessions import STALL_TIMEOUT, serve_holding, session_on
+from tests.support.http_server import RestartableMcpServer, serve_holding
+from tests.support.sessions import STALL_TIMEOUT, session_on
 from tests.support.tasks import (
     RESULT,
     TEXT,

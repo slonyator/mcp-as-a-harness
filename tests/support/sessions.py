@@ -19,7 +19,6 @@ from fastmcp_events import (
 )
 from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.util.types import AttributeValue
-from starlette.applications import Starlette
 
 from mcp_harness.contract import TASK_CREATED, subscribe, task_created_from
 from mcp_harness.contract.connection import LOST_ERRORS, Session
@@ -29,7 +28,6 @@ from tests.support.client import INFO, LOST, REOPENED, WARN
 from tests.support.http_server import RestartableMcpServer
 from tests.support.unreachable import (
     STALL,
-    Unanswered,
     error_responses,
     stalling_app,
 )
@@ -209,19 +207,3 @@ class Sleeps:
 async def next_id(occurrences: AsyncGenerator[EventOccurrence]) -> str:
     async with asyncio.timeout(EVENT_TIMEOUT):
         return task_created_from(await anext(occurrences)).task_id
-
-
-def holding_app() -> tuple[Unanswered, Starlette]:
-    """A new MCP server's app, and the middleware that can hold its requests."""
-    held = Unanswered()
-    server = create_server(result_timeout_seconds=EVENT_TIMEOUT)
-    server.add_middleware(held)
-    return held, server.http_app(path="/mcp")
-
-
-async def serve_holding(mcp: RestartableMcpServer) -> Unanswered:
-    """Serve a new MCP server whose requests `held` can hold without answering."""
-    held, app = holding_app()
-    await mcp.stop()
-    await mcp.start(app)
-    return held

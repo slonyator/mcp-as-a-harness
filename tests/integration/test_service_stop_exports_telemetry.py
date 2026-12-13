@@ -33,8 +33,8 @@ from mcp_harness.contract.connection import MCP_ERROR
 from mcp_harness.mcp_server import __main__ as mcp_entry
 from mcp_harness.server_agent import __main__ as agent_entry
 from mcp_harness.server_agent.tasks import Agent as TaskAgent
-from tests.e2e.stack import free_port
 from tests.spans import error_records, is_error
+from tests.support.ports import free_port
 from tests.support.tasks import known_by_id, start_task
 
 STOP_SECONDS: Final = 7.0

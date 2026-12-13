@@ -24,9 +24,9 @@ from tests.conftest import tolerate_unclosed_push_stream
 from tests.spans import error_records
 from tests.support.asgi import ASGIApp, Served, serving
 from tests.support.client import FastPolls, StartTaskModel, wait_for_logs
-from tests.support.http_server import RestartableMcpServer
+from tests.support.http_server import RestartableMcpServer, holding_app
 from tests.support.server_agent import RecordingModel, event_agent
-from tests.support.sessions import STALL_TIMEOUT, holding_app
+from tests.support.sessions import STALL_TIMEOUT
 from tests.support.tasks import wait_created
 from tests.support.unreachable import ErrorResponses, Unanswered
 

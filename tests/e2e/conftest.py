@@ -14,11 +14,11 @@ from tests.e2e.stack import (
     Stack,
     compose,
     end_lifetimes,
-    free_port,
     service_lifetime,
     timestamp,
     wait_for_log,
 )
+from tests.support.ports import free_port
 
 LOGGER = logging.getLogger(__name__)
 

@@ -19,12 +19,12 @@ from tests.conftest import (
     InMemoryClient,
     connect,
 )
-from tests.e2e.stack import free_port
 from tests.support.asgi import serving
 from tests.support.client import (
     StartTaskModel,
     instrumentation_undone,
 )
+from tests.support.ports import free_port
 from tests.support.tasks import ending_tasks
 
 

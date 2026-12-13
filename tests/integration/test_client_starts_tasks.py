@@ -43,9 +43,8 @@ from tests.support.client import (
     wait_for_logs,
 )
 from tests.support.following import serving_server
-from tests.support.http_server import RestartableMcpServer
+from tests.support.http_server import RestartableMcpServer, holding_app
 from tests.support.server_agent import RecordingModel, event_agent
-from tests.support.sessions import holding_app
 from tests.support.unreachable import Fault, Rejecting, ToolFault, silent_app
 
 pytestmark = [

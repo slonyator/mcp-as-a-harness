@@ -28,8 +28,8 @@ from tests.conftest import (
     connect,
 )
 from tests.support.client import logged_task_ids, wait_for_logs
-from tests.support.http_server import RestartableMcpServer
-from tests.support.sessions import STALL_TIMEOUT, serve_holding, session_on
+from tests.support.http_server import RestartableMcpServer, serve_holding
+from tests.support.sessions import STALL_TIMEOUT, session_on
 from tests.support.tasks import (
     RESULT,
     TEXT,
