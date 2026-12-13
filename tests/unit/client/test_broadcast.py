@@ -181,7 +181,7 @@ class TestStart:
         assert levels(capfire, CANCELLED_LOG) == [INFO]
 
     @pytest.mark.asyncio
-    async def test_a_servers_own_error_is_recorded_on_the_span_of_the_wait(
+    async def test_ends_a_task_failed_on_a_servers_own_error(
         self, capfire: CaptureLogfire
     ) -> None:
         polls = FastPolls()
@@ -189,11 +189,21 @@ class TestStart:
         rejecting = RejectTaskReads()
         mcp.add_middleware(rejecting)
         async with ending_tasks(mcp, capfire), following(mcp, polls) as (waits, client):
+            stream = waits.open()
             rejecting.armed = True
-            _ = await waits.start(client, TEXT, request_link())
+            task_id = await waits.start(client, TEXT, request_link())
+            received = await next_snapshot(stream)
             await wait_for_logs(capfire, WAIT_SPAN, 1)
+            polled_at_the_end = len(polls.seconds)
+            await settle()
 
         [span] = wait_spans(capfire)
+        assert received == Snapshot(
+            task_id=task_id, status="failed", error="bad params for test"
+        )
+        assert logged_task_ids(capfire, FAILED_LOG) == [task_id]
+        assert levels(capfire, FAILED_LOG) == [WARN]
+        assert len(polls.seconds) == polled_at_the_end
         assert span.status.status_code is StatusCode.ERROR
         assert exception_types(span) == ["mcp.shared.exceptions.MCPError"]
 
