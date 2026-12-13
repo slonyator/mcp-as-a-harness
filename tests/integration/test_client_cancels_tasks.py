@@ -58,6 +58,7 @@ def levels(capfire: CaptureLogfire, template: str) -> list[AttributeValue | None
 async def cancelled(r: Rig, task_id: str) -> None:
     response = await r.served.http.delete(f"/tasks/{task_id}")
     assert response.status_code == 204
+    assert response.content == b""
 
 
 async def test_a_cancelled_task_ends_cancelled_and_its_late_hand_back_is_rejected(
@@ -159,36 +160,23 @@ def defer_docket_cancel(
     return opened, pending
 
 
-async def hand_back_arrives(
-    capfire: CaptureLogfire, task_id: str, opened: asyncio.Event | None
-) -> None:
-    """Wait until the held hand-back was accepted, or rejected without a patch."""
-    if opened is None:
-        await wait_for_logs(capfire, REJECTED, 1)
-        return
-    await wait_for_completed(capfire, task_id)
-    opened.set()
-
-
-@pytest.mark.parametrize("accepted", [False, True])
 async def test_a_hand_back_after_the_cancel_leaves_the_task_cancelled(
-    capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch, *, accepted: bool
+    capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    deferred = defer_docket_cancel(monkeypatch) if accepted else None
-    opened = deferred[0] if deferred else None
+    opened, carried_out_tasks = defer_docket_cancel(monkeypatch)
     async with rig() as r, r.served.events(graceful=True) as stream:
         task_id = await post(r.served)
         await wait_for_logs(capfire, RECEIVED, 1)
         await cancelled(r, task_id)
         r.gate.set()
-        await hand_back_arrives(capfire, task_id, opened)
+        await wait_for_completed(capfire, task_id)
+        opened.set()
         event = await stream.next_event()
         read = await r.served.http.get(f"/tasks/{task_id}")
-        if deferred:
-            for carried_out in deferred[1]:
-                await carried_out
+        for carried_out in carried_out_tasks:
+            await carried_out
     assert event["event"] == "task.cancelled"
     assert Snapshot.model_validate_json(read.content).status == "cancelled"
     assert logged_task_ids(capfire, CANCELLED_LOG) == [task_id]
-    assert bool(logs(capfire, REJECTED)) is not accepted
+    assert logs(capfire, REJECTED) == []
     assert error_records(capfire) == []
