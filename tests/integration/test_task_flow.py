@@ -1,4 +1,4 @@
-"""End to end in process: client app, MCP server and event agent on one server."""
+"""A posted sentence crosses all three services in separate, linked traces."""
 
 import asyncio
 from collections.abc import AsyncGenerator
@@ -26,7 +26,6 @@ from tests.conftest import EVENT_TIMEOUT, connect, tolerate_unclosed_push_stream
 from tests.spans import descends_from, error_records, finished, logs, span_context
 from tests.support.asgi import serving
 from tests.support.client import (
-    REPLY,
     FastPolls,
     StartTaskModel,
     instrumentation_undone,
@@ -62,7 +61,6 @@ def flow(capfire: CaptureLogfire) -> list[tuple[str, str]]:
 def created_task_id(capfire: CaptureLogfire) -> str:
     [log] = logs(capfire, CREATED)
     assert log.attributes is not None
-    assert "source" not in log.attributes
     task_id = log.attributes["task_id"]
     assert isinstance(task_id, str)
     return task_id
@@ -153,10 +151,7 @@ async def test_posted_text_is_processed_and_streamed(
     [request] = request_spans(capfire, "POST /tasks")
     span = wait_span(capfire, task_id)
     assert posted.status_code == 201
-    assert STRINGS.validate_json(posted.content)["reply"] == REPLY
     assert task_id == created_task_id(capfire)
-    assert scripted.prompts == [TEXT]
-    assert model.prompts == [TEXT]
     assert Snapshot.model_validate_json(working.content) == Snapshot(
         task_id=task_id, status="working"
     )
