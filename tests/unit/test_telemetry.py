@@ -60,6 +60,16 @@ class TestConfigure:
         assert received == [True]
 
 
+class TestFlush:
+    def test_reports_that_the_sdk_flush_timed_out(
+        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        monkeypatch.setattr("logfire.force_flush", lambda: False)
+        telemetry.flush()
+        captured = capsys.readouterr()
+        assert captured.err == "Telemetry flush timed out\n"
+
+
 def finished(capfire: CaptureLogfire, name: str = "request") -> ReadableSpan:
     [span] = [
         span

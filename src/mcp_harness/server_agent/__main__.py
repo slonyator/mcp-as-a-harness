@@ -2,10 +2,12 @@
 
 import asyncio
 import os
+import signal
 from functools import partial
-from typing import Final
+from typing import Final, cast
 
 import logfire
+from fastmcp.client.transports import ClientTransport
 from fastmcp.skills import SkillsClientExtension
 from fastmcp_events import EventsClientExtension
 from pydantic_ai.exceptions import UserError
@@ -42,6 +44,9 @@ EXPECTED_OUTCOMES: Final = (
             ),
         )
     ),
+    telemetry.Outcome(
+        within="event agent task {task_id}", raised=(asyncio.CancelledError,)
+    ),
     telemetry.Outcome(within="agent run {task_id}", raised=TASK_ERRORS),
 )
 """What the event agent handles itself, so it exports as a warning.
@@ -70,14 +75,44 @@ def main() -> None:
     )
 
     async def listen() -> None:
-        async with session:
-            await Listener(session, agent).run()
+        await _listen(session, agent)
 
     try:
         with telemetry.ExpectedOutcomes(EXPECTED_OUTCOMES):
             asyncio.run(listen())
     except UnavailableError as error:
         raise SystemExit(str(error)) from error
+    finally:
+        telemetry.flush()
+
+
+async def _listen[TransportT: ClientTransport](
+    session: Session[TransportT], agent: Agent
+) -> None:
+    loop = asyncio.get_running_loop()
+    stopping = [False]
+    task = cast("asyncio.Task[None]", asyncio.current_task())
+    loop.add_signal_handler(signal.SIGTERM, _cancel_listener, task, stopping)
+    try:
+        await _listen_session(session, agent)
+    except asyncio.CancelledError:
+        if not stopping[0]:
+            raise
+    finally:
+        _ = loop.remove_signal_handler(signal.SIGTERM)
+
+
+def _cancel_listener(listener: asyncio.Task[None], stopping: list[bool]) -> None:
+    if not stopping[0]:
+        stopping[0] = True
+        _ = listener.cancel()
+
+
+async def _listen_session[TransportT: ClientTransport](
+    session: Session[TransportT], agent: Agent
+) -> None:
+    async with session:
+        await Listener(session, agent).run()
 
 
 if __name__ == "__main__":

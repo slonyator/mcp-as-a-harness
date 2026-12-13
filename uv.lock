@@ -1362,6 +1362,9 @@ client-agent = [
     { name = "pydantic-ai-slim", extra = ["anthropic", "mcp", "openai"] },
     { name = "uvicorn" },
 ]
+mcp-server = [
+    { name = "starlette" },
+]
 server-agent = [
     { name = "pydantic-ai-slim", extra = ["anthropic", "mcp", "openai"] },
 ]
@@ -1403,6 +1406,7 @@ requires-dist = [
     { name = "pydantic", specifier = "==2.14.4" },
     { name = "pydantic-ai-slim", extras = ["mcp", "openai", "anthropic"], marker = "extra == 'client-agent'", specifier = "==2.77.0" },
     { name = "pydantic-ai-slim", extras = ["mcp", "openai", "anthropic"], marker = "extra == 'server-agent'", specifier = "==2.77.0" },
+    { name = "starlette", marker = "extra == 'mcp-server'", specifier = "==1.10.0" },
     { name = "uvicorn", marker = "extra == 'client-agent'", specifier = "==0.55.0" },
 ]
 provides-extras = ["mcp-server", "client-agent", "server-agent"]

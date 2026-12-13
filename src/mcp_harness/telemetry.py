@@ -15,12 +15,13 @@ attributes are frozen before any processor hears that it ended.
 """
 
 import re
+import sys
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from functools import partial
 from time import time_ns
 from types import TracebackType
-from typing import Final, Protocol, Self, cast, final, override
+from typing import Final, Protocol, Self, TextIO, cast, final, override
 
 import logfire
 from opentelemetry.context import Context
@@ -61,6 +62,16 @@ def configure(service_name: str, *, distributed_tracing: bool | None = None) -> 
         send_to_logfire="if-token-present",
         distributed_tracing=distributed_tracing,
     )
+
+
+def flush() -> None:
+    """Drain finished telemetry and report the SDK's result on stderr."""
+    completed = logfire.force_flush()
+    output = cast("TextIO", sys.stderr)
+    _ = output.write(
+        "Telemetry flush completed\n" if completed else "Telemetry flush timed out\n"
+    )
+    output.flush()
 
 
 @dataclass(frozen=True, slots=True)
