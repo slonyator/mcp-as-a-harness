@@ -74,6 +74,8 @@ run `make check` before you push.
 - Preserve every strict checker setting when adding code. Solve findings
   structurally: no suppression comments, no `assert` in `src/`, imports at the
   top.
+- The only relaxed checker setting is the one
+  `src/mcp_harness/contract/upstream/AGENTS.md` allows for that directory.
 - A guide holds rules that outlive a feature. Each rule is one headline that
   says what must stay true, never how the code achieves it. A guide names only
   directories and file paths: no class, function, field, flag or setting, and
