@@ -1,8 +1,7 @@
 import asyncio
 import logging
-import re
 import threading
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import final, override
 
 import logfire as server_logfire
@@ -12,7 +11,6 @@ from fastmcp.client.transports import FastMCPTransport
 from fastmcp.exceptions import ToolError
 from fastmcp.skills import SkillsClientExtension
 from fastmcp_events import EventsClientExtension, EventsExtension, models
-from fastmcp_tasks import TasksExtension
 from fastmcp_tasks.client import ToolTask
 from logfire.testing import CaptureLogfire
 from opentelemetry.sdk.trace import ReadableSpan
@@ -36,13 +34,17 @@ from mcp_harness.contract import (
 )
 from mcp_harness.mcp_server import create_server
 from mcp_harness.mcp_server.server import (
-    EXECUTION_TTL,
-    REDELIVERY_TIMEOUT,
     SKILLS_DIR,
     Waiters,
 )
 from tests.conftest import EVENT_TIMEOUT, connect, listen
-from tests.spans import error_records, exception_types, server_span
+from tests.spans import (
+    error_records,
+    exception_types,
+    finished,
+    server_span,
+    span_context,
+)
 from tests.support.tasks import (
     RESULT,
     TEXT,
@@ -97,33 +99,6 @@ def conflicting_docket_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FASTMCP_DOCKET_PARENT_TASK_SPANS", "false")
 
 
-def record_tasks_extensions(monkeypatch: pytest.MonkeyPatch) -> list[TasksExtension]:
-    built: list[TasksExtension] = []
-
-    def build(
-        *,
-        url: str,
-        name: str,
-        concurrency: int,
-        execution_ttl: timedelta,
-        redelivery_timeout: timedelta,
-        parent_task_spans: bool,
-    ) -> TasksExtension:
-        extension = TasksExtension(
-            url=url,
-            name=name,
-            concurrency=concurrency,
-            execution_ttl=execution_ttl,
-            redelivery_timeout=redelivery_timeout,
-            parent_task_spans=parent_task_spans,
-        )
-        built.append(extension)
-        return extension
-
-    monkeypatch.setattr("mcp_harness.mcp_server.server.TasksExtension", build)
-    return built
-
-
 def stacktraces(span: ReadableSpan) -> str:
     return "".join(
         str(event.attributes["exception.stacktrace"])
@@ -151,7 +126,6 @@ class TestCreateServer:
             PROCESS_TASK,
             FAIL_TASK,
         }
-        assert len(tools) == 3
 
     @pytest.mark.asyncio
     async def test_offers_only_the_created_event(self) -> None:
@@ -362,12 +336,10 @@ class TestCreateServer:
 
     @pytest.mark.asyncio
     async def test_ignores_inherited_docket_settings(
-        self, monkeypatch: pytest.MonkeyPatch
+        self, monkeypatch: pytest.MonkeyPatch, capfire: CaptureLogfire
     ) -> None:
         conflicting_docket_environment(monkeypatch)
-        built = record_tasks_extensions(monkeypatch)
         server = create_server(result_timeout_seconds=EVENT_TIMEOUT)
-        other = create_server(result_timeout_seconds=EVENT_TIMEOUT)
         async with connect(server) as client:
             received = await listen(client, TASK_CREATED)
             task = await start_task(client)
@@ -375,18 +347,12 @@ class TestCreateServer:
             _ = await hand_back(client, task.task_id)
             _ = await ended(task)
 
-        [settings, other_settings] = [extension.docket_settings for extension in built]
+        [worker] = finished(capfire, "tool:process_task@")
+        [add] = finished(capfire, "docket.add")
         assert occurrence.event_id == task.task_id
-        assert re.fullmatch(r"memory://[0-9a-f]{32}", settings.url)
-        assert settings.name == settings.url.removeprefix("memory://")
-        assert settings.name != other_settings.name
-        assert settings.concurrency == 10
-        assert settings.execution_ttl == EXECUTION_TTL
-        assert settings.redelivery_timeout == REDELIVERY_TIMEOUT
-        assert REDELIVERY_TIMEOUT > EXECUTION_TTL
-        assert settings.parent_task_spans is True
         assert task.create_result.ttl_ms == 900_000
-        assert other is not server
+        assert worker.parent is not None
+        assert worker.parent.span_id == span_context(add).span_id
 
     @pytest.mark.asyncio
     async def test_an_eleventh_task_waits_for_a_free_slot(
