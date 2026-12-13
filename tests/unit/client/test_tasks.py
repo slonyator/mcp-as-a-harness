@@ -225,6 +225,19 @@ class TestCreate:
         assert NOT_A_TASK in rejected
 
     @pytest.mark.asyncio
+    async def test_a_run_whose_starts_are_all_rejected_is_no_task(self) -> None:
+        server = held_server()
+        scripted = Scripted(
+            tool_calls(PROCESS_TASK, [process_task_arguments("")]),
+            tool_calls(PROCESS_TASK, [process_task_arguments("")]),
+            reply(),
+        )
+        agent = Agent(server, scripted.model)
+        async with connect(server):
+            with pytest.raises(NoTaskCreatedError, match="did not start a task"):
+                _ = await agent.create(TEXT, Starts())
+
+    @pytest.mark.asyncio
     async def test_raises_when_the_model_starts_no_task(self) -> None:
         server = held_server()
         agent = Agent(server, FunctionModel(only_talks))
