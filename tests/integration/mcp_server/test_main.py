@@ -119,28 +119,20 @@ def record_timeout(monkeypatch: pytest.MonkeyPatch) -> list[float]:
     return timeouts
 
 
-@pytest.mark.parametrize("raw", [None, ""], ids=["unset", "blank"])
-def test_main_passes_the_default_result_timeout(
-    monkeypatch: pytest.MonkeyPatch, raw: str | None
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [(None, 300.0), ("", 300.0), ("2.5", 2.5), ("899.5", 899.5)],
+    ids=["unset", "blank", "small", "large"],
+)
+def test_main_passes_the_result_timeout(
+    monkeypatch: pytest.MonkeyPatch, raw: str | None, expected: float
 ) -> None:
     calls = record(monkeypatch)
     timeouts = record_timeout(monkeypatch)
     if raw is not None:
         monkeypatch.setenv(entry.RESULT_TIMEOUT_ENV, raw)
     entry.main()
-    assert timeouts == [300.0]
-    assert [call[0] for call in calls] == ["configure", "expect", "run"]
-
-
-@pytest.mark.parametrize("raw", ["2.5", "899.5"])
-def test_main_passes_the_result_timeout_from_the_environment(
-    monkeypatch: pytest.MonkeyPatch, raw: str
-) -> None:
-    calls = record(monkeypatch)
-    timeouts = record_timeout(monkeypatch)
-    monkeypatch.setenv(entry.RESULT_TIMEOUT_ENV, raw)
-    entry.main()
-    assert timeouts == [float(raw)]
+    assert timeouts == [expected]
     assert [call[0] for call in calls] == ["configure", "expect", "run"]
 
 
