@@ -61,6 +61,7 @@ def flow(capfire: CaptureLogfire) -> list[tuple[str, str]]:
 def created_task_id(capfire: CaptureLogfire) -> str:
     [log] = logs(capfire, CREATED)
     assert log.attributes is not None
+    assert "source" not in log.attributes
     task_id = log.attributes["task_id"]
     assert isinstance(task_id, str)
     return task_id
