@@ -211,6 +211,32 @@ async def drive_shutdown_acknowledgment(
 
 
 @pytest.mark.asyncio
+async def test_http_traffic_passes_through_shutdown_middleware(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    layers: list[Middleware] = []
+    _ = record(monkeypatch, layers)
+    entry.main()
+    [layer] = layers
+    wrap = cast("Callable[[ASGIApp], ASGIApp]", layer.cls)
+    called = asyncio.Event()
+
+    async def downstream(scope: Scope, receive: Receive, send: Send) -> None:
+        _ = (scope, receive, send)
+        called.set()
+
+    async def unused_receive() -> Message:
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def unused_send(_message: Message) -> None:
+        return None
+
+    await wrap(downstream)({"type": "http"}, unused_receive, unused_send)
+
+    assert called.is_set()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "ack", ["lifespan.shutdown.complete", "lifespan.shutdown.failed"]
 )

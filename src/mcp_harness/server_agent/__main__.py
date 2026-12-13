@@ -102,11 +102,10 @@ async def _listen[TransportT: ClientTransport](
         _ = loop.remove_signal_handler(signal.SIGTERM)
 
 
-def _cancel_listener(listener: asyncio.Task[None] | None, stopping: list[bool]) -> None:
+def _cancel_listener(listener: asyncio.Task[None], stopping: list[bool]) -> None:
     if not stopping[0]:
         stopping[0] = True
-        if listener is not None:
-            _ = listener.cancel()
+        _ = listener.cancel()
 
 
 async def _listen_session[TransportT: ClientTransport](

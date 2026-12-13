@@ -234,3 +234,18 @@ def test_sigterm_cancels_listener_and_flushes_after_session_close(
     entry.main()
 
     assert steps[-1] == ("flush",)
+
+
+def test_unrelated_listener_cancellation_propagates_after_flush(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    steps = record(monkeypatch)
+
+    async def cancelled(_listener: Listener[ClientTransport]) -> None:
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(Listener, "run", cancelled)
+    with pytest.raises(asyncio.CancelledError):
+        entry.main()
+
+    assert steps[-1] == ("flush",)
