@@ -113,14 +113,26 @@ class Waits:
         """Poll the Task until it ends, in a trace of its own linked to `link`.
 
         The scope sits inside the span, so ending the wait ends the span
-        without an error.
+        without an error. An unexpected error ends the Task failed with one
+        frame and stays on the span as an error.
         """
         _ = context.attach(context.Context())
         with (
             logfire.span("task wait {task_id}", task_id=task_id, _links=[(link, None)]),
             scope,
         ):
-            self._report(await self._followed(server, task_id))
+            try:
+                snapshot = await self._followed(server, task_id)
+            except Exception as error:
+                self._report(
+                    Snapshot(
+                        task_id=task_id,
+                        status="failed",
+                        error=str(error) or type(error).__name__,
+                    )
+                )
+                raise
+            self._report(snapshot)
 
     async def _followed(self, server: TaskServer, task_id: str) -> Snapshot:
         """Poll the Task to its end, or until the server lost it or stays away."""
