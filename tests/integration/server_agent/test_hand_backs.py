@@ -238,8 +238,11 @@ async def test_an_unreachable_server_is_a_warning_and_the_agent_continues(
 
 
 @pytest.mark.parametrize(
-    ("fault", "hand_back_seconds", "status_code"),
-    [(Fault.CUT, None, "-32000"), (Fault.STALL, HAND_BACK_SECONDS, "-32001")],
+    ("fault", "hand_back_seconds", "status_code", "warned"),
+    [
+        (Fault.CUT, None, "-32000", (COMPLETE,)),
+        (Fault.STALL, HAND_BACK_SECONDS, "-32001", (COMPLETE, SEND_COMPLETE)),
+    ],
     ids=["dropped", "timed-out"],
 )
 async def test_a_lost_hand_back_is_a_warning_and_the_task_keeps_its_result(
@@ -247,6 +250,7 @@ async def test_a_lost_hand_back_is_a_warning_and_the_task_keeps_its_result(
     fault: Fault,
     hand_back_seconds: float | None,
     status_code: str,
+    warned: tuple[str, ...],
 ) -> None:
     model = RecordingModel()
     agent = (
@@ -272,7 +276,8 @@ async def test_a_lost_hand_back_is_a_warning_and_the_task_keeps_its_result(
     assert (failed.attributes or {}).get("task_id") == task.task_id
     span = failed_hand_back(capfire, COMPLETE)
     assert code(span) == status_code
-    assert_warning(span)
+    for name in warned:
+        assert_warning(failed_hand_back(capfire, name))
     assert error_names(capfire) == []
 
 
