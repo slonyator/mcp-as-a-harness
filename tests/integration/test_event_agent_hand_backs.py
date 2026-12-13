@@ -217,6 +217,8 @@ async def test_an_unreachable_server_is_a_warning_and_the_agent_continues(
                 await wait_for_completed(capfire, second)
     [failed] = logs(capfire, "hand-back failed {task_id}")
     assert_warning(failed)
+    assert model.prompts.count("First.") == 1
+    assert logs(capfire, "task failed {task_id}") == []
     span = failed_hand_back(capfire, COMPLETE)
     assert code(span) == "-32000"
     assert_warning(span)
@@ -226,15 +228,20 @@ async def test_an_unreachable_server_is_a_warning_and_the_agent_continues(
 async def test_a_dropped_response_is_a_warning_and_the_task_keeps_its_result(
     capfire: CaptureLogfire,
 ) -> None:
+    model = RecordingModel()
     async with (
-        serving(capfire, RecordingModel().agent(), Fault.CUT) as mcp,
+        serving(capfire, model.agent(), Fault.CUT) as mcp,
         Session.http(mcp.url) as client,
     ):
-        task = await start_task(client)
+        task = await start_task(client, "First.")
         outcome = outcome_of(await ended(task))
         await wait_for_logs(capfire, "hand-back failed {task_id}", 1)
+        second = await started(mcp, "Second.")
+        await wait_for_completed(capfire, second)
     assert not outcome.is_error
     assert outcome.structured_content == RESULT
+    assert model.prompts.count("First.") == 1
+    assert logs(capfire, "task failed {task_id}") == []
     [failed] = logs(capfire, "hand-back failed {task_id}")
     assert_warning(failed)
     span = failed_hand_back(capfire, COMPLETE)
@@ -244,15 +251,20 @@ async def test_a_dropped_response_is_a_warning_and_the_task_keeps_its_result(
 
 
 async def test_a_timed_out_hand_back_is_a_warning(capfire: CaptureLogfire) -> None:
-    timed = Agent(FunctionModel(RecordingModel()), hand_back_seconds=HAND_BACK_SECONDS)
+    model = RecordingModel()
+    timed = Agent(FunctionModel(model), hand_back_seconds=HAND_BACK_SECONDS)
     async with (
         serving(capfire, timed, Fault.STALL) as mcp,
         Session.http(mcp.url) as client,
     ):
-        task = await start_task(client)
+        task = await start_task(client, "First.")
         outcome = outcome_of(await ended(task))
         await wait_for_logs(capfire, "hand-back failed {task_id}", 1)
+        second = await started(mcp, "Second.")
+        await wait_for_completed(capfire, second)
     assert outcome.structured_content == RESULT
+    assert model.prompts.count("First.") == 1
+    assert logs(capfire, "task failed {task_id}") == []
     span = failed_hand_back(capfire, COMPLETE)
     assert code(span) == "-32001"
     assert_warning(span)
@@ -302,14 +314,17 @@ async def test_another_tool_error_on_a_hand_back_stays_an_error(
 async def test_a_server_error_response_on_a_hand_back_stays_an_error(
     capfire: CaptureLogfire,
 ) -> None:
+    model = RecordingModel()
     async with (
-        serving(capfire, RecordingModel().agent(), Fault.FAIL) as mcp,
+        serving(capfire, model.agent(), Fault.FAIL) as mcp,
         Session.http(mcp.url) as client,
     ):
-        _ = await start_task(client)
+        _ = await start_task(client, "First.")
         await wait_for_logs(capfire, "hand-back failed {task_id}", 1)
     [failed] = logs(capfire, "hand-back failed {task_id}")
     assert_warning(failed)
+    assert model.prompts.count("First.") == 1
+    assert logs(capfire, "task failed {task_id}") == []
     for name in (COMPLETE, SEND_COMPLETE):
         [span] = client_spans(capfire, name)
         assert code(span) == "-32603"
