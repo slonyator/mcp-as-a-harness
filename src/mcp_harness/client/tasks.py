@@ -14,7 +14,7 @@ from fastmcp.exceptions import ToolError
 from opentelemetry import trace
 from opentelemetry.trace import SpanContext
 from pydantic import JsonValue
-from pydantic_ai import ModelRetry, RunContext
+from pydantic_ai import ModelRetry, RunContext, UnexpectedModelBehavior
 from pydantic_ai.capabilities import MCP
 from pydantic_ai.mcp import CallToolFunc, MCPToolset
 from pydantic_ai.models import Model
@@ -72,6 +72,7 @@ class _Run[TransportT: ClientTransport]:
         self.start = start
         self.link = link
         self.claimed = False
+        self.rejected = False
         self.task_id: str | None = None
 
     async def call(
@@ -91,6 +92,7 @@ class _Run[TransportT: ClientTransport]:
             self.task_id = await self.start(self.client, str(description), self.link)
         except ToolError as error:
             self.claimed = False
+            self.rejected = True
             raise ModelRetry(str(error)) from error
         except PROTOCOL_ERROR as error:
             msg = "The server answered the start with an error"
@@ -182,6 +184,9 @@ class Agent:
             result = await self._agent.run(text, capabilities=[capability])
         except Exception as error:
             if run.task_id is None:
+                if run.rejected and isinstance(error, UnexpectedModelBehavior):
+                    msg = "The model did not start a task"
+                    raise NoTaskCreatedError(msg) from error
                 raise
             logfire.warning(
                 "reply failed {task_id}", task_id=run.task_id, reason=str(error)
