@@ -13,6 +13,8 @@ import httpx2
 import logfire
 import pytest
 from fastmcp_events import EventsClientExtension
+from logfire.testing import CaptureLogfire
+from mcp.types import INVALID_PARAMS
 from opentelemetry.sdk.trace import ReadableSpan, SpanProcessor
 from opentelemetry.sdk.trace.export import (
     BatchSpanProcessor,
@@ -26,12 +28,13 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 import mcp_harness
 from mcp_harness import telemetry
 from mcp_harness.client import __main__ as client_entry
-from mcp_harness.contract import PROTOCOL_ERROR, TASK_CREATED, Session
+from mcp_harness.contract import TASK_CREATED, Session
+from mcp_harness.contract.connection import MCP_ERROR
 from mcp_harness.mcp_server import __main__ as mcp_entry
 from mcp_harness.server_agent import __main__ as agent_entry
 from mcp_harness.server_agent.tasks import Agent as TaskAgent
 from tests.e2e.stack import free_port
-from tests.spans import is_error
+from tests.spans import error_records, is_error
 from tests.support.tasks import known_by_id, start_task
 
 STOP_SECONDS: Final = 7.0
@@ -178,7 +181,9 @@ def exported_before_flush(lines: list[str]) -> list[str]:
 @pytest.mark.filterwarnings(
     "ignore:Unclosed <MemoryObjectReceiveStream:ResourceWarning"
 )
-async def test_mcp_server_flushes_after_closing_an_open_event_stream() -> None:
+async def test_mcp_server_flushes_after_closing_an_open_event_stream(
+    capfire: CaptureLogfire,
+) -> None:
     port = free_port()
     url = f"http://127.0.0.1:{port}/mcp"
     async with (
@@ -189,7 +194,12 @@ async def test_mcp_server_flushes_after_closing_an_open_event_stream() -> None:
         ) as session,
         Session.http(url) as client,
     ):
-        with pytest.raises(PROTOCOL_ERROR) as unknown:
+        with (
+            telemetry.ExpectedOutcomes(
+                (telemetry.Outcome(method="tasks/get", code="-32602"),)
+            ),
+            pytest.raises(MCP_ERROR) as unknown,
+        ):
             _ = await known_by_id(client, "unknown-on-stop").status()
         feed = await session.follow(TASK_CREATED, on_loss="resume")
         events = feed.__aiter__()
@@ -205,7 +215,9 @@ async def test_mcp_server_flushes_after_closing_an_open_event_stream() -> None:
         with pytest.raises(asyncio.CancelledError):
             await receiver
         lines = await stopped(process)
-    assert "-32602" in repr(unknown.value)
+    assert error_records(capfire) == []
+    assert unknown.value.error.code == INVALID_PARAMS
+    assert unknown.value.error.message == "Task unknown-on-stop not found"
     assert received.event_id == task.task_id
     assert status.status == "working"
     assert process.returncode == -signal.SIGTERM
