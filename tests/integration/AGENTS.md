@@ -27,7 +27,8 @@ Compose stack with a real model is one tier up, in `tests/e2e/`.
   module, so the mirror layout of `tests/unit/AGENTS.md` does not apply.
 - **A test sits in the directory of the service it drives**, named after that
   service's package under `src/mcp_harness/`, and its file name does not
-  repeat the directory.
+  repeat the directory. A test that follows one task through all three
+  services sits at the tier root.
 - **Every behavior that crosses a package or service boundary has an
   integration test here**, and its trace in Logfire is the evidence that the
   system did the right thing (`make test-telemetry`).
