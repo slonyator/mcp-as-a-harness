@@ -2,7 +2,7 @@
 
 from logfire.testing import CaptureLogfire
 from opentelemetry.sdk.trace import ReadableSpan
-from opentelemetry.trace import SpanKind, StatusCode
+from opentelemetry.trace import SpanContext, SpanKind, StatusCode
 
 ERROR_LEVEL = 17
 
@@ -68,3 +68,28 @@ def finished(capfire: CaptureLogfire, prefix: str) -> list[ReadableSpan]:
         if span.name.startswith(prefix)
         and (span.attributes or {}).get("logfire.span_type") != "pending_span"
     ]
+
+
+def descends_from(
+    capfire: CaptureLogfire, span: ReadableSpan, ancestor: ReadableSpan
+) -> bool:
+    """Follow finished parent spans across local and remote boundaries."""
+    parents = {
+        span_context(record).span_id: record.parent
+        for record in capfire.exporter.exported_spans
+        if (record.attributes or {}).get("logfire.span_type") != "pending_span"
+    }
+    context = span_context(ancestor)
+    parent = span.parent
+    while parent is not None and parent.trace_id == context.trace_id:
+        if parent.span_id == context.span_id:
+            return True
+        parent = parents.get(parent.span_id)
+    return False
+
+
+def span_context(span: ReadableSpan) -> SpanContext:
+    """Read the context of an exported record."""
+    context = span.get_span_context()
+    assert context is not None
+    return context
