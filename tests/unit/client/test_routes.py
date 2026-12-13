@@ -16,7 +16,13 @@ from mcp_harness.mcp_server import create_server
 from tests.conftest import EVENT_TIMEOUT, connect
 from tests.spans import exception_types, server_span
 from tests.support.asgi import Served, serving
-from tests.support.client import REPLY, FastPolls, StartTaskModel, wait_for_logs
+from tests.support.client import (
+    REPLY,
+    FastPolls,
+    StartTaskModel,
+    instrumentation_undone,
+    wait_for_logs,
+)
 from tests.support.tasks import (
     RESULT,
     ending_tasks,
@@ -137,7 +143,7 @@ class TestCreate:
 
     @pytest.mark.asyncio
     async def test_a_model_run_without_a_task_records_an_exception(
-        self, capfire: CaptureLogfire
+        self, capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         server = held_server()
         app = App(
@@ -146,7 +152,8 @@ class TestCreate:
             FunctionModel(only_talks),
             attempts=1,
         ).build()
-        with logfire.instrument_fastapi(app):
+        with instrumentation_undone(monkeypatch):
+            _ = logfire.instrument_fastapi(app)
             async with serving(app) as served:
                 response = await served.post_task({"text": "Some text."})
         span = server_span(capfire, "POST /tasks")
@@ -209,11 +216,12 @@ class TestRead:
 
     @pytest.mark.asyncio
     async def test_an_unknown_task_is_404_and_records_no_exception(
-        self, capfire: CaptureLogfire
+        self, capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         server = held_server()
         app = app_on(server)
-        with logfire.instrument_fastapi(app):
+        with instrumentation_undone(monkeypatch):
+            _ = logfire.instrument_fastapi(app)
             async with serving(app) as served:
                 response = await served.http.get("/tasks/nope")
         span = server_span(capfire, "GET /tasks/{task_id}")
@@ -266,11 +274,12 @@ class TestCancel:
 
     @pytest.mark.asyncio
     async def test_an_unknown_task_is_404_and_records_no_exception(
-        self, capfire: CaptureLogfire
+        self, capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         server = held_server()
         app = app_on(server)
-        with logfire.instrument_fastapi(app):
+        with instrumentation_undone(monkeypatch):
+            _ = logfire.instrument_fastapi(app)
             async with serving(app) as served:
                 response = await served.http.delete("/tasks/nope")
         span = server_span(capfire, "DELETE /tasks/{task_id}")
