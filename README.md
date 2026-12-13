@@ -34,7 +34,7 @@ only `contract` and `telemetry`.
 |---|---|---|
 | `process_task` | `description` | Task mode is `required`. The result is a `TaskResult`. The body waits for a hand-back for at most `MCP_HARNESS_RESULT_TIMEOUT_SECONDS`. |
 | `complete_task` | `task_id`, `result` | The first hand-back for a waiting Task wins. Any hand-back without a waiter returns the tool error `task {task_id} is not waiting`. |
-| `fail_task` | `task_id`, `message` | Acknowledges the hand-back and ends the waiting MCP Task as `completed` with an error result. The client reports `failed` with the message. The same first-hand-back rule applies. |
+| `fail_task` | `task_id`, `message` | Acknowledges the hand-back and ends the waiting MCP Task as `completed` with an error result. The client reports `failed` with the message as `error`. The same first-hand-back rule applies. |
 
 - The MCP event `task.created` carries `{task_id, description}`. Its `event_id`
   equals `task_id`, and the MCP Task ID is the only work ID.
@@ -50,10 +50,10 @@ only `contract` and `telemetry`.
 
 | Request | Response |
 |---|---|
-| `POST /tasks` with `{"text": "..."}` | `201` with `{"task_id": "...", "reply": "..."}`, where `reply` can be `null`. Blank text is `422`, a run that starts no task is `502` and an unavailable MCP server is `503`. |
-| `GET /tasks/{task_id}` | `200` with a snapshot containing `task_id`, `status` (`working\|completed\|failed\|cancelled`) and, when available, `result` or `message`. Unknown ID is `404` and an unavailable MCP server is `503`. |
+| `POST /tasks` with `{"text": "..."}` | `201` with `{"task_id": "...", "reply": "..."}`, where `reply` is `null` when the model's reply failed after the Task started. Blank text is `422`. A run that starts no task is `502`, including one whose every start the server rejected. An MCP server that cannot be reached before a Task starts is `503`. |
+| `GET /tasks/{task_id}` | `200` with a snapshot containing `task_id`, `status` (`working\|completed\|failed\|cancelled`) and, when available, `result` (a summary and three keywords) or `error` (the failure message). Unknown ID is `404` and an unavailable MCP server is `503`. |
 | `DELETE /tasks/{task_id}` | `204` for a known Task, including one that has already ended. Unknown ID is `404` and an unavailable MCP server is `503`. |
-| `GET /events` | Server-Sent Events with frames `task.completed\|task.failed\|task.cancelled`. Each `id` is the Task ID and `data` is the GET snapshot. The stream stays open through MCP outages, has no replay and ends when the client agent shuts down. |
+| `GET /events` | Server-Sent Events with frames `task.completed\|task.failed\|task.cancelled`. Each `id` is the Task ID and `data` is the GET snapshot, so a failure carries `error`. The stream stays open through MCP outages, has no replay and ends when the client agent shuts down. |
 
 A Task cancelled while waiting for a processing slot never reaches the event
 agent. Each MCP call made by an HTTP request has a 10 s deadline and no retry.
@@ -93,7 +93,7 @@ This opt-in, paid tier builds the real Compose stack. Its three modules cover
 completion with a real summary and three keywords, restart of `mcp-server` and
 `server-agent` while a client stream stays open, and cancellation with the
 event agent stopped. The e2e project sets a 60 s hand-back timeout and the run
-prints the unique Logfire test run ID shared by pytest and all three services.
+prints the unique Logfire test run ID carried by the three services; pytest sends no telemetry of its own.
 It needs Docker and a `.env` with a real provider key. A worktree needs its own
 `.env` or a symlink. `make check` never runs this tier.
 
@@ -107,7 +107,7 @@ Copy `.env.example` to `.env` (git-ignored). Never commit keys.
 | `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` | Key for the chosen provider. |
 | `LOGFIRE_TOKEN` | Optional. Sends traces to Logfire when set. |
 | `MCP_HARNESS_CONNECT_ATTEMPTS` | Connection attempts, 1 s apart: at startup, and for each reconnect after the MCP server was lost. Also bounds how long the client follows a Task through an unresponsive server. Default 20. Leave unset rather than empty. |
-| `MCP_HARNESS_RESULT_TIMEOUT_SECONDS` | How long the MCP server waits for a hand-back. Default 300 seconds. Accepted values are positive and below 900 seconds. Blank means the default. The MCP Task completes with an error result on timeout and the client reports it as failed. |
+| `MCP_HARNESS_RESULT_TIMEOUT_SECONDS` | How long the MCP server waits for a hand-back. Default 300 seconds. Accepted values are positive and below 900 seconds. Blank means the default. The MCP Task completes with an error result on timeout and the client reports it as `failed` with an `error`. |
 | `MCP_HARNESS_MCP_URL` | Set by Compose to `http://mcp-server:8000/mcp`. |
 | `MCP_HARNESS_CLIENT_HOST` | Client API bind address. Default `127.0.0.1`; set by Compose to `0.0.0.0`. |
 | `MCP_HARNESS_CLIENT_PORT` | Client API port. Default `8001`; Compose publishes it on `127.0.0.1:8001`. |
@@ -139,7 +139,7 @@ Clean up with `docker compose down --rmi local`.
    exactly `client-agent`, `mcp-server` and `server-agent`.
 2. **Client scenario.** With `curl -N http://127.0.0.1:8001/events` running,
    post a sentence. The response is `201` with `task_id` and `reply`; the event
-   stream then shows `event: task.completed`, the task with its summary and three
+   stream then shows `event: task.completed`, the snapshot with the `result` summary and three
    keywords as `data`, and `id: <task_id>`. Use the ID from the POST response
    to find the ordered log lines.
 
