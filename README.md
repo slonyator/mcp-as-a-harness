@@ -9,20 +9,20 @@ Philipp Schmid's [Why I'm Bullish on MCP for 2027](https://www.philschmid.de/mcp
 ```mermaid
 flowchart TD
     U[User] -->|HTTP| C[Client Agent — FastAPI + PydanticAI]
-    C -->|Tool calls and skill discovery| M[MCP Server — FastMCP]
-    M -->|task.completed| C
+    C -->|"process_task as an MCP Task; tasks/get, tasks/cancel"| M[MCP Server — FastMCP]
     M -->|task.created| S[Server / Event Agent — PydanticAI]
-    S -->|Tool calls and skill discovery| M
+    S -->|complete_task / fail_task, skill discovery| M
 ```
 
-- **`client-agent`:** FastAPI app. A PydanticAI agent, limited to
-  `create_task`, turns each posted text into a task. One listener fetches and
-  logs each `task.completed` result once and streams it to every connected
-  `/events` client.
-- **`mcp-server`:** exposes tools, typed events and a skill, keeps task state in
-  memory.
-- **`server-agent`:** subscribes to `task.created`, loads the skill over MCP and
-  runs a PydanticAI agent for each task.
+- **`client-agent`** is a FastAPI app. Its PydanticAI agent can only call
+  `process_task` and starts one MCP Task per successful `POST /tasks`. The
+  service follows every Task it starts to its end and streams the outcomes
+  to `/events`.
+- **`mcp-server`** runs `process_task` as an MCP Task in an in-memory Docket
+  store with 10 processing slots. It emits `task.created`, serves the skill
+  and takes results back through `complete_task` or `fail_task`.
+- **`server-agent`** subscribes to `task.created`, loads the skill over MCP,
+  runs a PydanticAI agent on the event's description and hands the outcome back.
 
 Both agents are MCP clients only. There are no direct agent-to-agent calls and
 no `invoke_agent` tool. `tach` enforces that the three service modules import
@@ -32,24 +32,36 @@ only `contract` and `telemetry`.
 
 | Tool | Input | Behavior |
 |---|---|---|
-| `create_task` | `description` | Stores a pending task and emits `task.created`. |
-| `get_task` | `task_id` | Returns the task; unknown ID is a tool error result (`isError`), not a server exception. |
-| `complete_task` | `task_id`, `result` | First result wins and emits `task.completed` once. |
+| `process_task` | `description` | Task mode is `required`. The result is a `TaskResult`. The body waits for a hand-back for at most `MCP_HARNESS_RESULT_TIMEOUT_SECONDS`. |
+| `complete_task` | `task_id`, `result` | The first hand-back for a waiting Task wins. Any hand-back without a waiter returns the tool error `task {task_id} is not waiting`. |
+| `fail_task` | `task_id`, `message` | Acknowledges the hand-back and ends the waiting MCP Task as `completed` with an error result. The client reports `failed` with the message. The same first-hand-back rule applies. |
 
-- Events `task.created` and `task.completed` carry `task_id` only.
-- Skill `task-processing` at `skill://task-processing/SKILL.md`: a one-sentence
-  summary and exactly three keywords.
-- State is an in-memory dictionary. Nothing is persisted.
-- The Events extension is experimental (`fastmcp-events 4.2.6`, SEP-3415), with
-  push delivery over Streamable HTTP at `:8000/mcp`.
+- The MCP event `task.created` carries `{task_id, description}`. Its `event_id`
+  equals `task_id`, and the MCP Task ID is the only work ID.
+- Skill `task-processing` at `skill://task-processing/SKILL.md` asks for a
+  one-sentence summary and exactly three keywords.
+- The server uses the experimental Tasks extension (`fastmcp-tasks 4.2.6`,
+  SEP-2663, `io.modelcontextprotocol/tasks`) and Events extension
+  (`fastmcp-events 4.2.6`, SEP-3415), with event push delivery over Streamable
+  HTTP at `:8000/mcp`.
+- All state lives in memory.
 
 ## Client agent API
 
 | Request | Response |
 |---|---|
-| `POST /tasks` with `{"text": "..."}` | `201` with `{"task_id": "...", "reply": "..."}`. Blank text is `422`; a model run that creates no task is `502`. |
-| `GET /tasks/{task_id}` | The task: `task_id`, `description`, `status` and `result`. Unknown ID is `404`; an unreachable MCP server is `503`. |
-| `GET /events` | Server-Sent Events: one `task.completed` event (`id` is the task ID, `data` the task) for every task completed while connected. The stream ends when the client agent shuts down, the MCP server goes away or the completion listener fails. An unreachable MCP server is `503`, and so is a failed listener. |
+| `POST /tasks` with `{"text": "..."}` | `201` with `{"task_id": "...", "reply": "..."}`, where `reply` can be `null`. Blank text is `422`, a run that starts no task is `502` and an unavailable MCP server is `503`. |
+| `GET /tasks/{task_id}` | `200` with a snapshot containing `task_id`, `status` (`working\|completed\|failed\|cancelled`) and, when available, `result` or `message`. Unknown ID is `404` and an unavailable MCP server is `503`. |
+| `DELETE /tasks/{task_id}` | `204` for a known Task, including one that has already ended. Unknown ID is `404` and an unavailable MCP server is `503`. |
+| `GET /events` | Server-Sent Events with frames `task.completed\|task.failed\|task.cancelled`. Each `id` is the Task ID and `data` is the GET snapshot. The stream stays open through MCP outages, has no replay and ends when the client agent shuts down. |
+
+A Task cancelled while waiting for a processing slot never reaches the event
+agent. Each MCP call made by an HTTP request has a 10 s deadline and no retry.
+POST model time is outside those deadlines. A read or cancel has one 10 s
+deadline that includes waiting for the connection.
+
+**`POST /tasks` is not idempotent.** After a `503` the Task may still exist,
+and retrying the POST may create a second one.
 
 The interactive API documentation is at `http://127.0.0.1:8001/docs`. To run the
 client agent without Compose, start the MCP server, export
@@ -77,10 +89,13 @@ branch coverage. It makes no network or paid-model calls.
 make e2e
 ```
 
-Opt-in and paid: builds the Compose stack in a throwaway project, posts a
-sentence to the real client API and checks the streamed and stored task, the
-summary and the three keywords, using the real model. It needs
-Docker and a `.env` with a real provider key. `make check` never runs it.
+This opt-in, paid tier builds the real Compose stack. Its three modules cover
+completion with a real summary and three keywords, restart of `mcp-server` and
+`server-agent` while a client stream stays open, and cancellation with the
+event agent stopped. The e2e project sets a 60 s hand-back timeout and the run
+prints the unique Logfire test run ID shared by pytest and all three services.
+It needs Docker and a `.env` with a real provider key. A worktree needs its own
+`.env` or a symlink. `make check` never runs this tier.
 
 ## Configuration
 
@@ -91,7 +106,8 @@ Copy `.env.example` to `.env` (git-ignored). Never commit keys.
 | `MCP_HARNESS_MODEL` | PydanticAI model string, such as `openai:<model>` or `anthropic:<model>`. `test` runs offline with placeholder output. |
 | `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` | Key for the chosen provider. |
 | `LOGFIRE_TOKEN` | Optional. Sends traces to Logfire when set. |
-| `MCP_HARNESS_CONNECT_ATTEMPTS` | Connection attempts, 1 s apart: at startup, and for each reconnect after the MCP server was lost. Default 20. Leave unset rather than empty. |
+| `MCP_HARNESS_CONNECT_ATTEMPTS` | Connection attempts, 1 s apart: at startup, and for each reconnect after the MCP server was lost. Also bounds how long the client follows a Task through an unresponsive server. Default 20. Leave unset rather than empty. |
+| `MCP_HARNESS_RESULT_TIMEOUT_SECONDS` | How long the MCP server waits for a hand-back. Default 300 seconds. Accepted values are positive and below 900 seconds. Blank means the default. The MCP Task completes with an error result on timeout and the client reports it as failed. |
 | `MCP_HARNESS_MCP_URL` | Set by Compose to `http://mcp-server:8000/mcp`. |
 | `MCP_HARNESS_CLIENT_HOST` | Client API bind address. Default `127.0.0.1`; set by Compose to `0.0.0.0`. |
 | `MCP_HARNESS_CLIENT_PORT` | Client API port. Default `8001`; Compose publishes it on `127.0.0.1:8001`. |
@@ -108,7 +124,10 @@ curl -N http://127.0.0.1:8001/events   # keep open to watch results
 curl -s http://127.0.0.1:8001/tasks \
   -H 'content-type: application/json' \
   -d '{"text": "MCP lets agents share tools, events and skills."}'
-curl -s http://127.0.0.1:8001/tasks/<task_id>
+# Copy the returned task_id before running these commands.
+task_id='PASTE_ID_FROM_POST_RESPONSE'
+curl -s "http://127.0.0.1:8001/tasks/$task_id"
+curl -s -X DELETE "http://127.0.0.1:8001/tasks/$task_id"
 docker compose logs -f
 ```
 
@@ -121,12 +140,13 @@ Clean up with `docker compose down --rmi local`.
 2. **Client scenario.** With `curl -N http://127.0.0.1:8001/events` running,
    post a sentence. The response is `201` with `task_id` and `reply`; the event
    stream then shows `event: task.completed`, the task with its summary and three
-   keywords as `data`, and `id: <task_id>`. Find the ID and the ordered log
-   lines:
+   keywords as `data`, and `id: <task_id>`. Use the ID from the POST response
+   to find the ordered log lines.
 
    ```sh
-   ID=$(docker compose logs --no-color mcp-server | grep -o 'task created [0-9a-f]\{32\}' | tail -1 | cut -d' ' -f3)
-   docker compose logs --no-color -t | sort -k3,3 | grep -E "task created $ID|event received task.created $ID|skill loaded skill://task-processing/SKILL.md for $ID|agent run $ID|task completed $ID|task result $ID"
+   task_id='PASTE_ID_FROM_POST_RESPONSE'
+   docker compose logs --no-color --no-log-prefix --timestamps | LC_ALL=C sort |
+     grep -E -- "task created $task_id|event received task[.]created $task_id|skill loaded skill://task-processing/SKILL[.]md for $task_id|agent run $task_id|task completed $task_id|task result $task_id"
    ```
 
    Expected, in order: `task created <id>`,
@@ -135,42 +155,48 @@ Clean up with `docker compose down --rmi local`.
    `task completed <id>`, `task result <id>`. The client logs `task result` once
    per completion, whether or not a stream is connected.
 3. **MCP server restart.** With `curl -N http://127.0.0.1:8001/events` running,
-   restart the two services behind the client agent:
+   restart the two services behind the client agent and check the newly started
+   event agent's logs.
 
    ```sh
    docker compose restart mcp-server server-agent
+   worker_id=$(docker compose ps -q server-agent)
+   worker_started_at=$(docker inspect --format '{{.State.StartedAt}}' "$worker_id")
+   docker compose logs -f --since "$worker_started_at" server-agent
    ```
 
-   The `curl` ends. Run it again and post a sentence: the stream shows the
-   `task.completed` event, and `docker compose logs client-agent` shows
-   `task result <id>` once. `docker compose ps` shows that `client-agent` was not
-   restarted (its uptime is longer than the other two).
+   Once that log shows `subscribed to task.created`, post a sentence. The
+   same open stream shows `task.completed` and the client log shows
+   `task result <id>` once. The client agent keeps its original uptime.
 
-Verification notes: with `MCP_HARNESS_MODEL=test` the result has summary `a`
-and keywords `a`, `a`, `a`. Real summaries and keywords need a
-provider key (R1/R2 not verified: no provider key).
+With `MCP_HARNESS_MODEL=test` the result has summary `a` and keywords `a`, `a`,
+`a`. Real summaries and keywords need a provider key.
 
 ## Known limitations
 
-- A `task.created` emitted while the event agent is disconnected is not replayed
-  after a fresh subscription. Within one process the agent resumes from its last
-  cursor.
-- State is lost on restart.
+- At most 10 Tasks are processed at once. More stay `working` until a slot frees.
+- Results reach `/events` up to about 5 s after the hand-back, the poll interval.
+- A followed Task is reported as "MCP server unreachable" only after the
+  connect attempts run out. With 20 attempts by default, up to 10 s per
+  request or handshake, and 1 s between attempts, this can take several
+  minutes. Unanswered handshakes in one reconnect round and repeated
+  unanswered polls after successful handshakes exhaust the budget differently.
+- A hand-back just after a `DELETE` acknowledgement may still leave a
+  `task completed` log on the server. The Task reads `cancelled`.
+- Stopping or restarting the MCP server loses its Tasks. While it is down,
+  `GET /tasks/{task_id}` and `DELETE /tasks/{task_id}` answer `503`. When a
+  replacement reports the Task missing, the client emits `task.failed` with
+  "MCP server lost the task", and a read answers `404`. If the server remains
+  unreachable until the reconnect budget runs out, the client emits
+  `task.failed` with "MCP server unreachable".
+- A `task.created` missed while the event agent is disconnected is not replayed
+  on a fresh subscription. The Task waits for the hand-back deadline and ends
+  `failed`. While the session survives, the event agent resumes from its cursor.
 - The client API has no authentication. Keep it on loopback or a trusted
-  network; every `POST /tasks` calls the model.
-- `/events` does not replay completions from before the connection, including
-  after a reconnect with `Last-Event-ID`.
-- Open `/events` streams end when the MCP server goes away, with no error
-  event.
-- The client agent reconnects on the next `GET /tasks/{task_id}` or
-  `GET /events`, and its completion listener resubscribes by itself, trying
-  again every `MCP_HARNESS_CONNECT_ATTEMPTS` attempts, 1 s apart, for as long as
-  the server stays away. During an outage a request waits for up to that many
-  attempts, then gets `503`. Completions emitted while a caller or the listener
-  is not connected are not replayed.
-- A listener that fails for another reason (`completion listener failed` in the
-  log) is not restarted: open `/events` streams end and new ones get `503` until
-  `client-agent` is restarted.
-- The event agent replaces a lost session itself, trying
-  `MCP_HARNESS_CONNECT_ATTEMPTS` attempts, 1 s apart. When none connects it
-  exits and Compose restarts it (`restart: on-failure`).
+  network. Every `POST /tasks` calls the model. MCP Tasks share an anonymous
+  scope on the server, so possession of a Task ID grants access to that Task.
+- `/events` only delivers outcomes published during the connection, even when
+  the caller supplies `Last-Event-ID`.
+- The event agent tries `MCP_HARNESS_CONNECT_ATTEMPTS` times, 1 s apart, to
+  replace its connection. Once the attempts run out it exits and Compose
+  restarts it (`restart: on-failure`).

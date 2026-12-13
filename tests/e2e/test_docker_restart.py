@@ -1,88 +1,111 @@
-"""Opt-in end to end: the client agent survives an MCP server restart.
-
-Run with `make e2e`; it needs Docker and a `.env` with a real provider key.
-
-The reconnect timeout is longer than the client agent's own reconnect, about 20
-attempts 1 s apart. The worker logs its subscription once at the first start and
-again after the restart.
-"""
+"""An open client stream survives an MCP server and event-agent restart."""
 
 import asyncio
-from typing import Final
+import logging
+import secrets
 
 import httpx2
+import pytest
+from fastmcp_tasks.client_models import (
+    CancelTaskRequest,
+    CancelTaskRequestParams,
+    GetTaskRequest,
+    GetTaskRequestParams,
+)
+from mcp.types import INVALID_PARAMS, Result
 
-from tests.e2e.client_api import read_task, submit
+from mcp_harness.contract.connection import MCP_ERROR, Session
+from tests.e2e.client_api import find_task, post_task, read_task
 from tests.e2e.stack import (
     LLM_TIMEOUT,
+    SERVICES,
     STACK_MARKS,
     STARTUP_TIMEOUT,
+    SUBSCRIBED,
     TEXT,
+    Lifetime,
     Stack,
-    compose,
+    end_lifetimes,
     logs,
-    started_at,
+    service_lifetime,
+    timestamp,
     wait_for_log,
 )
 
 pytestmark = list(STACK_MARKS)
-
-RESTART_TIMEOUT: Final = 120.0
-RECONNECT_TIMEOUT: Final = 90.0
-SUBSCRIBED_TWICE: Final = r"(?s)(subscribed to task\.created.*){2}"
+LOGGER = logging.getLogger(__name__)
 
 
-def _restart(stack: Stack) -> None:
-    _ = compose(stack, "restart", "mcp-server", "server-agent")
+def restart_services(
+    stack: Stack, original: dict[str, Lifetime]
+) -> dict[str, Lifetime]:
+    """Restart the MCP services and establish readiness in the new lifetime."""
+    _ = end_lifetimes(
+        stack, "restart", original["mcp-server"], original["server-agent"]
+    )
+    current = {service: service_lifetime(stack, service) for service in SERVICES}
+    _ = wait_for_log(
+        stack,
+        "server-agent",
+        SUBSCRIBED,
+        STARTUP_TIMEOUT,
+        since=current["server-agent"].start,
+    )
+    for lifetime in current.values():
+        LOGGER.info("project=%s after restart %s", stack.project, lifetime)
+    return current
 
 
-def _wait_for_resubscription(stack: Stack) -> None:
-    """Wait until the restarted worker listens again; it misses earlier tasks."""
-    _ = wait_for_log(stack, "server-agent", SUBSCRIBED_TWICE, STARTUP_TIMEOUT)
-
-
-async def _restart_under_an_open_stream(stack: Stack) -> None:
-    """Restart the MCP server and the worker; the open stream must then end.
-
-    The stream ends only when the response does; a cut connection raises
-    instead.
-    """
-    async with (
-        asyncio.timeout(RESTART_TIMEOUT),
-        httpx2.AsyncClient(base_url=stack.client_url, timeout=RESTART_TIMEOUT) as http,
-        http.stream("GET", "/events") as events,
-    ):
-        _ = events.raise_for_status()
-        await asyncio.to_thread(_restart, stack)
-        async for _line in events.aiter_lines():
-            pass
-
-
-async def _events_status(stack: Stack) -> int:
-    async with (
-        httpx2.AsyncClient(
-            base_url=stack.client_url, timeout=RECONNECT_TIMEOUT
-        ) as http,
-        http.stream("GET", "/events") as events,
-    ):
-        return events.status_code
+async def check_unknown_task(stack: Stack) -> None:
+    """Exercise the MCP server's own expected status and cancel responses."""
+    task_id = secrets.token_urlsafe(32)
+    async with asyncio.timeout(10), Session.http(stack.url) as client:
+        requests = (
+            GetTaskRequest(params=GetTaskRequestParams(task_id=task_id)),
+            CancelTaskRequest(params=CancelTaskRequestParams(task_id=task_id)),
+        )
+        for request in requests:
+            before = timestamp()
+            with pytest.raises(MCP_ERROR) as rejected:
+                _response: Result = await client.session.send_request(request, Result)
+            LOGGER.info(
+                "unknown task %s %s project=%s request=%s to %s",
+                request.method,
+                task_id,
+                stack.project,
+                before,
+                timestamp(),
+            )
+            assert rejected.value.error.code == INVALID_PARAMS
+            assert rejected.value.error.message == f"Task {task_id} not found"
 
 
 async def test_client_agent_recovers_after_mcp_server_restart(stack: Stack) -> None:
-    started = await asyncio.to_thread(started_at, stack, "client-agent")
+    original = {
+        service: await asyncio.to_thread(service_lifetime, stack, service)
+        for service in SERVICES
+    }
+    async with (
+        asyncio.timeout(STARTUP_TIMEOUT + LLM_TIMEOUT),
+        httpx2.AsyncClient(base_url=stack.client_url, timeout=LLM_TIMEOUT) as http,
+        http.stream("GET", "/events") as events,
+    ):
+        _ = events.raise_for_status()
+        current: dict[str, Lifetime] = await asyncio.to_thread(
+            restart_services, stack, original
+        )
+        await check_unknown_task(stack)
+        task_id = await post_task(http, TEXT)
+        streamed = await find_task(events.aiter_lines(), task_id)
+    LOGGER.info("restart task %s event=%s", task_id, streamed.event)
+    fetched = await read_task(stack.client_url, task_id)
+    client_logs = await asyncio.to_thread(logs, stack, "client-agent")
 
-    await _restart_under_an_open_stream(stack)
-    assert await _events_status(stack) == 200
-    await asyncio.to_thread(_wait_for_resubscription, stack)
-    streamed = await submit(stack.client_url, TEXT, LLM_TIMEOUT)
-
+    assert current["mcp-server"].start > original["mcp-server"].start
+    assert current["server-agent"].start > original["server-agent"].start
+    assert current["client-agent"] == original["client-agent"]
+    assert streamed.event == "task.completed"
     assert streamed.task.status == "completed"
     assert streamed.task.result is not None
-    assert streamed.task.result.summary
-    assert len(streamed.task.result.keywords) == 3
-    assert await read_task(stack.client_url, streamed.task_id) == streamed.task
-    assert await asyncio.to_thread(started_at, stack, "client-agent") == started
-    client_logs = await asyncio.to_thread(logs, stack, "client-agent")
-    assert "MCP connection reopened" in client_logs
-    assert "completion listener failed" not in client_logs
-    assert client_logs.count(f"task result {streamed.task_id}") == 1
+    assert fetched == streamed.task
+    assert client_logs.count(f"task result {task_id}") == 1
