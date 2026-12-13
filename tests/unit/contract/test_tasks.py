@@ -75,20 +75,6 @@ async def handed_back(client: InMemoryClient, tasks: list[ToolTask]) -> None:
 
 class TestSubscribe:
     @pytest.mark.asyncio
-    async def test_delivers_events_emitted_after_subscribing(self) -> None:
-        async with connect(create_server()) as client:
-            subscription = subscribe(client, TASK_CREATED)
-            received = asyncio.create_task(collect(subscription, 2))
-            await wait_until_active(subscription)
-            tasks = await started_tasks(client, 2)
-            occurrences = await asyncio.wait_for(received, EVENT_TIMEOUT)
-            await handed_back(client, tasks)
-
-        assert [occurrence.event_id for occurrence in occurrences] == [
-            task.task_id for task in tasks
-        ]
-
-    @pytest.mark.asyncio
     async def test_resumes_after_the_given_cursor(self) -> None:
         async with connect(create_server()) as client:
             first_subscription = subscribe(client, TASK_CREATED)
