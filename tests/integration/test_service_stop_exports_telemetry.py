@@ -20,12 +20,16 @@ from opentelemetry.sdk.trace.export import (
     SpanExportResult,
 )
 from pydantic_ai import models
+from pydantic_ai.messages import ModelMessage, ModelResponse
+from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 import mcp_harness
 from mcp_harness import telemetry
 from mcp_harness.client import __main__ as client_entry
 from mcp_harness.contract import PROTOCOL_ERROR, TASK_CREATED, Session
 from mcp_harness.mcp_server import __main__ as mcp_entry
+from mcp_harness.server_agent import __main__ as agent_entry
+from mcp_harness.server_agent.tasks import Agent as TaskAgent
 from tests.e2e.stack import free_port
 from tests.spans import is_error
 from tests.support.tasks import known_by_id, start_task
@@ -89,8 +93,22 @@ def run_child(service: str, port: int) -> None:
         if service == "mcp":
             patch.setattr(mcp_entry, "PORT", port)
             mcp_entry.main()
-        else:
+        elif service == "client":
             client_entry.main()
+        else:
+
+            async def hold_model(
+                _messages: list[ModelMessage], _info: AgentInfo
+            ) -> ModelResponse:
+                emit("MODEL HELD")
+                await asyncio.Future()
+                raise RuntimeError("the held model resumed")
+
+            def held_agent(_model: str) -> TaskAgent:
+                return TaskAgent(FunctionModel(hold_model))
+
+            patch.setattr(agent_entry, "Agent", held_agent)
+            agent_entry.main()
 
 
 @asynccontextmanager
@@ -120,7 +138,8 @@ async def service_process(
         stderr=asyncio.subprocess.STDOUT,
     )
     try:
-        await wait_for_line(process, "Uvicorn running")
+        marker = "Uvicorn running" if service in ("mcp", "client") else "subscribed to"
+        await wait_for_line(process, marker)
         yield process
     finally:
         if process.returncode is None:
@@ -235,3 +254,44 @@ async def test_client_flushes_after_ending_open_sse(signum: signal.Signals) -> N
 
 if __name__ == "__main__":
     run_child(sys.argv[1], int(sys.argv[2]))
+
+
+@pytest.mark.asyncio
+@pytest.mark.filterwarnings(
+    "ignore:Unclosed <MemoryObjectReceiveStream:ResourceWarning"
+)
+async def test_event_agent_cancels_a_held_model_and_flushes_clean_spans() -> None:
+    port = free_port()
+    url = f"http://127.0.0.1:{port}/mcp"
+    async with (
+        service_process("mcp", port) as server,
+        service_process("agent", 0, mcp_url=url) as agent,
+        Session(
+            lambda: Session.http(url, EventsClientExtension()), attempts=1
+        ) as session,
+        Session.http(url) as client,
+    ):
+        feed = await session.follow(TASK_CREATED, on_loss="resume")
+        received = asyncio.create_task(anext(feed.__aiter__()))
+        await feed.wait_active()
+        task = await start_task(client, "Hold until SIGTERM.")
+        occurrence = await asyncio.wait_for(received, READY_SECONDS)
+        assert occurrence.event_id == task.task_id
+        await wait_for_line(agent, "MODEL HELD")
+        status = await task.status()
+        agent.send_signal(signal.SIGTERM)
+        lines = await stopped(agent)
+        server.send_signal(signal.SIGTERM)
+        server_lines = await stopped(server)
+    assert agent.returncode == 0
+    assert any(
+        "EXPORTED agent run {task_id} | INTERNAL | False" in line for line in lines
+    )
+    assert any(
+        "EXPORTED event agent task {task_id} | INTERNAL | False" in line
+        for line in lines
+    )
+    assert not any("task failed" in line or "fail_task" in line for line in lines)
+    assert exported_before_flush(lines)
+    assert status.status == "working"
+    assert exported_before_flush(server_lines)
