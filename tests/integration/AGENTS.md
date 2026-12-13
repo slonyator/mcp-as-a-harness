@@ -25,6 +25,9 @@ Compose stack with a real model is one tier up, in `tests/e2e/`.
   and spans that task leaves, read through `tests/spans.py`.
 - **Test files are named after the scenario they prove**, not after a `src/`
   module, so the mirror layout of `tests/unit/AGENTS.md` does not apply.
+- **A test sits in the directory of the service it drives**, named after that
+  service's package under `src/mcp_harness/`, and its file name does not
+  repeat the directory.
 - **Every behavior that crosses a package or service boundary has an
   integration test here**, and its trace in Logfire is the evidence that the
   system did the right thing (`make test-telemetry`).
