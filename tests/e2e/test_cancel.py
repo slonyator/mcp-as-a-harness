@@ -3,7 +3,7 @@
 import asyncio
 import logging
 
-from tests.e2e.client_api import post_and_cancel, read_task
+from tests.e2e.client_api import following, read_task
 from tests.e2e.stack import (
     LLM_TIMEOUT,
     STACK_MARKS,
@@ -40,7 +40,8 @@ async def test_task_cancelled_while_event_agent_is_stopped(stack: Stack) -> None
         _initial_stop: dict[str, str] = await asyncio.to_thread(
             end_lifetimes, stack, "stop", original
         )
-        status, streamed = await post_and_cancel(stack.client_url, TEXT, LLM_TIMEOUT)
+        async with following(stack.client_url, LLM_TIMEOUT) as client:
+            status, streamed = await client.post_and_cancel(TEXT)
         LOGGER.info("cancel task %s event=%s", streamed.task_id, streamed.event)
     finally:
         lifetime = await asyncio.to_thread(start_worker, stack)

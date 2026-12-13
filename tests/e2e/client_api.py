@@ -3,7 +3,8 @@
 import asyncio
 import logging
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Final
 
@@ -75,32 +76,36 @@ async def find_task(lines: AsyncIterator[str], task_id: str) -> Streamed:
     raise RuntimeError(msg)
 
 
-async def submit(base_url: str, text: str, limit: float) -> Streamed:
-    """Subscribe to /events, POST text and wait for the task's outcome."""
-    async with (
-        asyncio.timeout(limit),
-        httpx2.AsyncClient(base_url=base_url, timeout=limit) as http,
-        http.stream("GET", "/events") as events,
-    ):
-        _ = events.raise_for_status()
-        task_id = await post_task(http, text)
-        return await find_task(events.aiter_lines(), task_id)
+@dataclass(frozen=True)
+class Following:
+    """An HTTP client to the client agent and the lines of its open /events stream."""
 
+    http: httpx2.AsyncClient
+    lines: AsyncIterator[str]
 
-async def post_and_cancel(
-    base_url: str, text: str, limit: float
-) -> tuple[int, Streamed]:
-    """Cancel as soon as the POST returns and capture the published outcome."""
-    async with (
-        asyncio.timeout(limit),
-        httpx2.AsyncClient(base_url=base_url, timeout=limit) as http,
-        http.stream("GET", "/events") as events,
-    ):
-        _ = events.raise_for_status()
-        task_id = await post_task(http, text)
-        response = await http.delete(f"/tasks/{task_id}")
+    async def post(self, text: str) -> Streamed:
+        """POST text and wait for the task's outcome on the stream."""
+        task_id = await post_task(self.http, text)
+        return await find_task(self.lines, task_id)
+
+    async def post_and_cancel(self, text: str) -> tuple[int, Streamed]:
+        """Cancel as soon as the POST returns and capture the published outcome."""
+        task_id = await post_task(self.http, text)
+        response = await self.http.delete(f"/tasks/{task_id}")
         assert response.status_code == 204, response.text
-        return response.status_code, await find_task(events.aiter_lines(), task_id)
+        return response.status_code, await find_task(self.lines, task_id)
+
+
+@asynccontextmanager
+async def following(base_url: str, limit: float) -> AsyncGenerator[Following]:
+    """Open /events on the client agent before any task is posted."""
+    async with (
+        asyncio.timeout(limit),
+        httpx2.AsyncClient(base_url=base_url, timeout=limit) as http,
+        http.stream("GET", "/events") as events,
+    ):
+        _ = events.raise_for_status()
+        yield Following(http, events.aiter_lines())
 
 
 async def read_task(base_url: str, task_id: str) -> Snapshot:
