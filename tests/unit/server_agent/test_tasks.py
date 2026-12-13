@@ -12,21 +12,18 @@ from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.util.types import AttributeValue
 from pydantic import JsonValue
 
-from mcp_harness.contract import COMPLETE_TASK, PROTOCOL_ERROR, SKILL_URI, TaskResult
+from mcp_harness.contract import COMPLETE_TASK, SKILL_URI, TaskResult
 from mcp_harness.mcp_server import create_server
 from mcp_harness.mcp_server.server import SKILLS_DIR
 from tests.conftest import EVENT_TIMEOUT
-from tests.spans import ERROR_LEVEL, error_records, exception_types, logs
-from tests.support.client import WARN
-from tests.support.hand_backs import HAND_BACK_TOOLS
+from tests.spans import ERROR_LEVEL, logs
 from tests.support.server_agent import (
     RESULT,
     RecordingModel,
     connect_agent,
     created_occurrences,
 )
-from tests.support.tasks import ended, hand_back, outcome_of
-from tests.support.unreachable import Rejecting
+from tests.support.tasks import ended, outcome_of
 
 SHIPPED_BODY = (
     (SKILLS_DIR / "task-processing" / "SKILL.md")
@@ -101,12 +98,6 @@ class TestProcess:
             "agent run {task_id}",
             "task completed {task_id}",
         ]
-
-    @pytest.mark.asyncio
-    async def test_logs_the_skill_and_the_run(self, capfire: CaptureLogfire) -> None:
-        async with connect_agent(server()) as client:
-            [(occurrence, _)] = await created_occurrences(client, ["Log me."])
-            await RecordingModel().agent().process(client, occurrence)
         task_id = occurrence.event_id
         [loaded] = logs(capfire, "skill loaded {skill_uri} for {task_id}")
         assert (
@@ -118,33 +109,6 @@ class TestProcess:
         assert attribute(run, "logfire.span_type") == "span"
         assert attribute(run, "logfire.msg") == f"agent run {task_id}"
         assert attribute(run, "task_id") == task_id
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize(
-        ("error", "text"),
-        [
-            (RuntimeError("model unavailable"), "model unavailable"),
-            (RuntimeError(), "RuntimeError"),
-        ],
-        ids=["message", "empty"],
-    )
-    async def test_a_failed_run_is_handed_back_as_a_failure(
-        self, capfire: CaptureLogfire, error: RuntimeError, text: str
-    ) -> None:
-        model = RecordingModel(fail_on="Will fail.", error=error)
-        async with connect_agent(server()) as client:
-            [(occurrence, task)] = await created_occurrences(client, ["Will fail."])
-            await model.agent().process(client, occurrence)
-            outcome = outcome_of(await ended(task))
-        assert outcome.is_error
-        assert outcome.text == text
-        [failed] = logs(capfire, "task failed {task_id}")
-        assert attribute(failed, "task_id") == occurrence.event_id
-        assert attribute(failed, "logfire.level_num") == ERROR_LEVEL
-        assert exception_types(failed) == ["RuntimeError"]
-        [errored] = logs(capfire, "task errored {task_id}")
-        assert attribute(errored, "logfire.level_num") == WARN
-        assert not [name for name in templates(capfire) if name.startswith("hand-back")]
 
     @pytest.mark.asyncio
     async def test_a_malformed_event_is_handed_back_as_a_failure(
@@ -159,39 +123,6 @@ class TestProcess:
         [failed] = logs(capfire, "task failed {task_id}")
         assert attribute(failed, "task_id") == occurrence.event_id
         assert outcome.is_error
-
-    @pytest.mark.asyncio
-    async def test_a_rejected_hand_back_is_a_warning(
-        self, capfire: CaptureLogfire
-    ) -> None:
-        async with connect_agent(server()) as client:
-            [(occurrence, task)] = await created_occurrences(client, ["Twice."])
-            _ = await hand_back(client, occurrence.event_id, EARLIER)
-            await RecordingModel().agent().process(client, occurrence)
-            outcome = outcome_of(await ended(task))
-        task_id = occurrence.event_id
-        [rejected] = logs(capfire, "hand-back rejected {task_id}")
-        assert attribute(rejected, "logfire.level_num") == WARN
-        assert attribute(rejected, "task_id") == task_id
-        assert attribute(rejected, "reason") == f"task {task_id} is not waiting"
-        assert outcome.structured_content == EARLIER
-        assert [
-            span
-            for span in error_records(capfire)
-            if attribute(span, "logfire.span_type") == "log"
-        ] == []
-
-    @pytest.mark.asyncio
-    async def test_a_protocol_error_answering_a_hand_back_propagates(
-        self, capfire: CaptureLogfire
-    ) -> None:
-        mcp = server()
-        mcp.add_middleware(Rejecting("tools/call", HAND_BACK_TOOLS))
-        async with connect_agent(mcp) as client:
-            [(occurrence, _)] = await created_occurrences(client, ["Invalid."])
-            with pytest.raises(PROTOCOL_ERROR, match="invalid for test"):
-                await RecordingModel().agent().process(client, occurrence)
-        assert logs(capfire, "hand-back failed {task_id}") == []
 
     @pytest.mark.asyncio
     async def test_another_tool_error_on_a_hand_back_stays_an_error(

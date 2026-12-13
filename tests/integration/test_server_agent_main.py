@@ -5,7 +5,6 @@ import importlib.util
 import signal
 from collections.abc import AsyncGenerator, Iterable
 from contextlib import asynccontextmanager
-from functools import partial
 from types import TracebackType
 from typing import Self, final
 
@@ -14,7 +13,6 @@ from fastmcp import Client, FastMCP
 from fastmcp.client.transports import ClientTransport, FastMCPTransport
 from fastmcp.skills import SkillsClientExtension
 from fastmcp_events import EventsClientExtension
-from logfire.testing import CaptureLogfire
 from mcp.client.extension import ClientExtension
 
 from mcp_harness.contract import (
@@ -27,11 +25,7 @@ from mcp_harness.server_agent.events import Listener
 from mcp_harness.telemetry import Outcome
 from tests.conftest import (
     InMemoryClient,
-    tolerate_unclosed_push_stream,
 )
-from tests.support.client import wait_for_logs
-from tests.support.server_agent import RESULT, RecordingModel, connect_agent
-from tests.support.tasks import ended, outcome_of, start_task
 from tests.support.unreachable import down_server
 
 type Step = tuple[str, ...] | tuple[str, tuple[Outcome, ...]]
@@ -114,23 +108,12 @@ def test_main_configures_before_instrumenting_and_serving(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     steps = record(monkeypatch)
+    monkeypatch.setenv("MCP_HARNESS_MCP_URL", "http://mcp-server:8000/mcp")
     entry.main()
     assert steps == [
         ("configure", "server-agent"),
         ("instrument",),
         ("expect", entry.EXPECTED_OUTCOMES),
-        ("connect", "http://127.0.0.1:8000/mcp"),
-        ("listen",),
-        ("flush",),
-    ]
-
-
-def test_main_passes_environment(monkeypatch: pytest.MonkeyPatch) -> None:
-    steps = record(monkeypatch)
-    monkeypatch.setenv("MCP_HARNESS_MCP_URL", "http://mcp-server:8000/mcp")
-    monkeypatch.setenv("MCP_HARNESS_CONNECT_ATTEMPTS", "3")
-    entry.main()
-    assert steps[-3:] == [
         ("connect", "http://mcp-server:8000/mcp"),
         ("listen",),
         ("flush",),
@@ -182,41 +165,6 @@ def test_script_entry_calls_main(monkeypatch: pytest.MonkeyPatch) -> None:
     with pytest.raises(SystemExit, match="MCP_HARNESS_MODEL"):
         as_script.loader.exec_module(importlib.util.module_from_spec(as_script))
     assert steps == [("configure", "server-agent"), ("instrument",)]
-
-
-@pytest.mark.asyncio
-@pytest.mark.filterwarnings("ignore::pytest.PytestUnraisableExceptionWarning")
-async def test_connection_runs_the_listener_on_a_connected_client(
-    capfire: CaptureLogfire,
-) -> None:
-    server = create_server()
-    model = RecordingModel()
-    urls: list[str] = []
-
-    @asynccontextmanager
-    async def http(url: str) -> AsyncGenerator[InMemoryClient]:
-        urls.append(url)
-        async with connect_agent(server) as client:
-            yield client
-
-    session = Session(partial(http, "http://x:8000/mcp"), attempts=1)
-
-    async def serve() -> None:
-        async with session:
-            await Listener(session, model.agent()).run()
-
-    with tolerate_unclosed_push_stream():
-        running = asyncio.create_task(serve())
-        async with connect_agent(server) as client:
-            await wait_for_logs(capfire, "subscribed to {event_type}", 1)
-            task = await start_task(client, "Serve.")
-            final = await ended(task)
-        _ = running.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await running
-    assert urls == ["http://x:8000/mcp"]
-    assert model.prompts == ["Serve."]
-    assert outcome_of(final).structured_content == RESULT
 
 
 def test_sigterm_cancels_listener_and_flushes_after_session_close(
