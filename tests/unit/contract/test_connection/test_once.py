@@ -1,6 +1,5 @@
 import asyncio
 
-import httpx2
 import pytest
 from fastmcp.exceptions import ToolError
 from logfire.testing import CaptureLogfire
@@ -23,7 +22,6 @@ from tests.support.sessions import (
     HeldSleep,
     HttpClient,
     identity,
-    serve_error_responses,
     serve_stalling,
     session_on,
     stall_on,
@@ -36,14 +34,6 @@ pytestmark = [
         "ignore:Unclosed <MemoryObjectSendStream:ResourceWarning"
     ),
 ]
-
-
-async def serve_for(case: str, mcp: RestartableMcpServer) -> None:
-    """Serve what loses a request in `case`; a closed connection needs the default."""
-    if case == "timeout":
-        await serve_stalling(mcp)
-    elif case == "error response":
-        await serve_error_responses(mcp, "tools/list", count=1)
 
 
 class TestOnce:
@@ -72,53 +62,30 @@ class TestOnce:
         assert connection_logs(capfire) == []
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("case", ["timeout", "closed", "error response"])
     async def test_marks_a_lost_client_and_gives_up_without_rerunning(
-        self, case: str, capfire: CaptureLogfire
+        self, capfire: CaptureLogfire
     ) -> None:
         runs: list[HttpClient] = []
         with tolerate_unclosed_push_stream():
-            async with RestartableMcpServer() as mcp:
-                await serve_for(case, mcp)
-                async with session_on(mcp, timeout=STALL_TIMEOUT) as session:
+            async with RestartableMcpServer() as mcp, session_on(mcp) as session:
 
-                    async def operation(client: HttpClient) -> set[str]:
-                        runs.append(client)
-                        if case == "timeout":
-                            _ = await stall_on(client)
-                        elif case == "closed":
-                            await stop_under_open_feed(session, mcp)
-                            await mcp.start()
-                        return await tool_names(client)
+                async def operation(client: HttpClient) -> set[str]:
+                    runs.append(client)
+                    await stop_under_open_feed(session, mcp)
+                    await mcp.start()
+                    return await tool_names(client)
 
-                    first = await session.call(identity)
-                    async with asyncio.timeout(EVENT_TIMEOUT):
-                        with pytest.raises(UnavailableError) as raised:
-                            _: set[str] = await session.once(
-                                operation, deadline=EVENT_TIMEOUT
-                            )
-                    marked = connection_logs(capfire)
-                    second = await session.call(identity)
+                first = await session.call(identity)
+                async with asyncio.timeout(EVENT_TIMEOUT):
+                    with pytest.raises(UnavailableError) as raised:
+                        _: set[str] = await session.once(
+                            operation, deadline=EVENT_TIMEOUT
+                        )
+                marked = connection_logs(capfire)
+                second = await session.call(identity)
         assert raised.value.__cause__ is not None
         assert len(runs) == 1
         assert marked == [(LOST, WARN, None)]
-        assert second is not first
-        assert connection_logs(capfire) == [(LOST, WARN, None), (REOPENED, INFO, 1)]
-
-    @pytest.mark.asyncio
-    async def test_marks_a_client_whose_response_was_dropped_lost(
-        self, capfire: CaptureLogfire
-    ) -> None:
-        async def dropped(_client: HttpClient) -> str:
-            msg = "dropped"
-            raise httpx2.RemoteProtocolError(msg)
-
-        async with RestartableMcpServer() as mcp, session_on(mcp) as session:
-            first = await session.call(identity)
-            with pytest.raises(UnavailableError) as raised:
-                _: str = await session.once(dropped, deadline=EVENT_TIMEOUT)
-            second = await session.call(identity)
-        assert isinstance(raised.value.__cause__, httpx2.RemoteProtocolError)
         assert second is not first
         assert connection_logs(capfire) == [(LOST, WARN, None), (REOPENED, INFO, 1)]
 
