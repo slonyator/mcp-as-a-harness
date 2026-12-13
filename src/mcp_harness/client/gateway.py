@@ -6,7 +6,7 @@ from typing import Final, Literal, final
 
 from fastmcp import Client
 from fastmcp.client.transports import ClientTransport
-from fastmcp_tasks.client import ToolTask, call_tool_task
+from fastmcp_tasks.client import ToolTask
 from fastmcp_tasks.client_models import ClientCreateTaskResult, ClientGetTaskResult
 from mcp import MCPError
 from mcp.types import INVALID_PARAMS
@@ -21,6 +21,7 @@ from mcp_harness.contract import (
     is_loss,
     process_task_arguments,
 )
+from mcp_harness.contract.upstream.tasks import call_tool_task
 
 TIMEOUT_SECONDS: Final = 10.0
 """The bound of every MCP request the client agent makes."""

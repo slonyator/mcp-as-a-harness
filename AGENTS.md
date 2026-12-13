@@ -74,6 +74,8 @@ run `make check` before you push.
 - Preserve every strict checker setting when adding code. Solve findings
   structurally: no suppression comments, no `assert` in `src/`, imports at the
   top.
+- basedpyright allows unknown types only in `src/mcp_harness/contract/upstream/`,
+  as that directory's `AGENTS.md` says.
 - A guide holds rules that outlive a feature. Each rule is one headline that
   says what must stay true, never how the code achieves it. A guide names only
   directories and file paths: no class, function, field, flag or setting, and
@@ -86,7 +88,6 @@ run `make check` before you push.
   index above or in `tests/AGENTS.md`. `tests/lint/test_guides.py` enforces it.
 - Guides, docstrings and PR text state what is true now. Never narrate what
   changed or earlier versions; that belongs in the commit message.
-- Renames of modules and symbols go through `make rename`, never `sed`.
 - Before adding anything: existing helper, then stdlib, then an installed
   dependency, then new code. Pin new dependencies exactly in `pyproject.toml`.
 - Stay inside the task. Report anything else as a follow-up.

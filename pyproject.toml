@@ -41,7 +41,6 @@ dev = [
     "pytest-asyncio==1.4.0",
     "pytest-cov==7.1.0",
     "pytest-mock==3.15.1",
-    "rope==1.16.0",
     "ruff==0.17.1",
     "tach==0.35.3",
     "ty==1.0.0",
@@ -83,8 +82,8 @@ max-complexity = 5
 
 [tool.mypy]
 plugins = ["pydantic.mypy"]
-files = ["src", "tests", "tools"]
-mypy_path = ["src", "stubs"]
+files = ["src", "tests"]
+mypy_path = ["src"]
 python_version = "3.14"
 strict = true
 disallow_any_expr = true
@@ -131,18 +130,29 @@ module = ["tests.trace_roots"]
 disallow_any_expr = false
 
 [tool.basedpyright]
-include = ["src", "tests", "tools"]
+include = ["src", "tests"]
 pythonVersion = "3.14"
 extraPaths = ["src"]
-stubPath = "stubs"
 typeCheckingMode = "all"
 enableTypeIgnoreComments = false
 failOnWarnings = true
 
+# fastmcp-tasks annotates call_tool_task's client as a bare Client, which
+# basedpyright reads as Client[Unknown]. Only contract/upstream imports it, and
+# only there are unknown members allowed. Other code stays strict.
+[[tool.basedpyright.executionEnvironments]]
+root = "src/mcp_harness/contract/upstream"
+extraPaths = ["src"]
+reportUnknownMemberType = false
+
+[[tool.basedpyright.executionEnvironments]]
+root = "."
+extraPaths = ["src"]
+
 [tool.pyrefly]
-project-includes = ["src", "tests", "tools"]
+project-includes = ["src", "tests"]
 use-ignore-files = false
-search-path = ["src", ".", "stubs"]
+search-path = ["src", "."]
 python-version = "3.14"
 preset = "strict"
 check-unannotated-defs = true
@@ -204,11 +214,11 @@ strict-generic-narrowing = true
 return-type-inference = "always"
 
 [tool.ty.src]
-include = ["src", "tests", "tools"]
+include = ["src", "tests"]
 
 [tool.ty.environment]
 python-version = "3.14"
-extra-paths = ["src", "stubs"]
+extra-paths = ["src"]
 
 [tool.bandit]
 exclude_dirs = [".venv", "tests"]
@@ -234,7 +244,7 @@ filterwarnings = ["error"]
 
 [tool.coverage.run]
 branch = true
-source = ["src", "tools"]
+source = ["src"]
 relative_files = true
 
 [tool.coverage.report]
