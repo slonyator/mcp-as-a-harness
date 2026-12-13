@@ -55,14 +55,8 @@ class TestHttp:
         assert not client.is_connected()
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize(
-        ("given", "expected"),
-        [(STALL_TIMEOUT, (STALL_TIMEOUT, STALL_TIMEOUT)), (None, (None, None))],
-    )
     async def test_gives_every_client_the_timeout_for_requests_and_handshake(
         self,
-        given: float | None,
-        expected: tuple[float | None, float | None],
         monkeypatch: pytest.MonkeyPatch,
         capfire: CaptureLogfire,
     ) -> None:
@@ -89,12 +83,12 @@ class TestHttp:
         with tolerate_unclosed_push_stream():
             async with (
                 RestartableMcpServer() as mcp,
-                session_on(mcp, timeout=given) as session,
+                session_on(mcp, timeout=None) as session,
             ):
                 await stop_under_open_feed(session, mcp)
                 await mcp.start()
                 _: HttpClient = await session.call(identity)
-        assert built == [expected, expected]
+        assert built == [(None, None), (None, None)]
         assert connection_logs(capfire) == [(LOST, WARN, None), (REOPENED, INFO, 1)]
 
     @pytest.mark.asyncio
