@@ -4,7 +4,7 @@ import pytest
 from fastmcp import FastMCP
 from fastmcp.skills import Skill
 from fastmcp_events import EventOccurrence, EventsExtension
-from fastmcp_tasks.client import ToolTask, call_tool_task
+from fastmcp_tasks.client import ToolTask
 from pydantic import BaseModel, ValidationError
 
 from mcp_harness.contract import (
@@ -22,6 +22,7 @@ from mcp_harness.contract import (
     subscribe,
     task_created_from,
 )
+from mcp_harness.contract.upstream.tasks import call_tool_task
 from mcp_harness.mcp_server import create_server
 from tests.conftest import (
     EVENT_TIMEOUT,

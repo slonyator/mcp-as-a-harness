@@ -10,7 +10,7 @@ from fastmcp import Client, FastMCP
 from fastmcp.client.client import CallToolResult
 from fastmcp.client.transports import ClientTransport
 from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
-from fastmcp_tasks.client import ToolTask, call_tool_task
+from fastmcp_tasks.client import ToolTask
 from fastmcp_tasks.client_models import ClientCreateTaskResult, ClientGetTaskResult
 from logfire.testing import CaptureLogfire
 from mcp import MCPError
@@ -26,6 +26,7 @@ from mcp_harness.contract import (
     fail_task_arguments,
     process_task_arguments,
 )
+from mcp_harness.contract.upstream.tasks import call_tool_task
 from tests.conftest import EVENT_TIMEOUT, connect
 from tests.support.client import LOG_POLL_SECONDS, logged_task_ids
 

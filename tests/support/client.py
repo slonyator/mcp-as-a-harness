@@ -22,7 +22,6 @@ import pytest
 from fastapi import FastAPI
 from fastmcp import Client
 from fastmcp.client.transports import ClientTransport
-from fastmcp_tasks.client import call_tool_task
 from logfire import Logfire
 from logfire.testing import CaptureLogfire
 from opentelemetry import trace
@@ -44,6 +43,7 @@ from mcp_harness.contract import (
     TaskResult,
     process_task_arguments,
 )
+from mcp_harness.contract.upstream.tasks import call_tool_task
 from tests.conftest import EVENT_TIMEOUT, listen
 from tests.spans import logs
 
