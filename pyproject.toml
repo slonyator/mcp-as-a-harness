@@ -6,20 +6,21 @@ requires-python = ">=3.14"
 dependencies = [
     "fastmcp==4.2.6",
     "fastmcp-events==4.2.6",
+    "fastmcp-tasks==4.2.6",
     "logfire==6.0.1",
     "mcp==2.3.0",
+    "opentelemetry-api==1.45.2",
+    "opentelemetry-sdk==1.45.2",
     "pydantic==2.14.4",
 ]
 
 [project.optional-dependencies]
-mcp-server = []
+mcp-server = ["starlette==1.10.0"]
 client-agent = [
     "anyio==4.16.0",
     "fastapi==0.165.0",
     "httpx2==2.16.2",
     "logfire[fastapi]==6.0.1",
-    "opentelemetry-api==1.45.2",
-    "opentelemetry-sdk==1.45.2",
     "pydantic-ai-slim[mcp,openai,anthropic]==2.77.0",
     "uvicorn==0.55.0",
 ]

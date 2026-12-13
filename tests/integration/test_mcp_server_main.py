@@ -1,28 +1,76 @@
+import asyncio
 import importlib.util
+import threading
+from collections.abc import Callable, Iterable
+from types import TracebackType
+from typing import Self, cast, final
 
 import pytest
 from fastmcp import FastMCP
+from starlette.middleware import Middleware
 
 from mcp_harness.mcp_server import __main__ as entry
 from mcp_harness.mcp_server import create_server as real_create_server
-from mcp_harness.mcp_server.timer import AUTONOMOUS_DELAY_ENV
+from mcp_harness.telemetry import Outcome
+from tests.conftest import EVENT_TIMEOUT
+from tests.support.asgi import ASGIApp, Message, Receive, Scope, Send
 
-type Call = tuple[str, str, str | None, int | None, str | None]
+type Call = (
+    tuple[str, str, str | bool | None, int | None, str | None]
+    | tuple[str, tuple[Outcome, ...]]
+)
 
 
-def record(monkeypatch: pytest.MonkeyPatch) -> list[Call]:
+@final
+class Expect:
+    """Records the outcomes the entry point expects when it enters the scope."""
+
+    def __init__(self, calls: list[Call], outcomes: Iterable[Outcome]) -> None:
+        self.calls = calls
+        self.outcomes = tuple(outcomes)
+
+    def __enter__(self) -> Self:
+        self.calls.append(("expect", self.outcomes))
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
+        _ = (exc_type, exc, traceback)
+
+
+def record(
+    monkeypatch: pytest.MonkeyPatch, layers: list[Middleware] | None = None
+) -> list[Call]:
     recorded: list[Call] = []
 
-    def configure(service_name: str) -> None:
-        recorded.append(("configure", service_name, None, None, None))
+    def configure(
+        service_name: str, *, distributed_tracing: bool | None = None
+    ) -> None:
+        recorded.append(("configure", service_name, distributed_tracing, None, None))
 
     def run(
-        _self: FastMCP[None], transport: str, *, host: str, port: int, path: str
+        _self: FastMCP[None],
+        transport: str,
+        *,
+        host: str,
+        port: int,
+        path: str,
+        middleware: list[Middleware],
     ) -> None:
         recorded.append(("run", transport, host, port, path))
+        if layers is not None:
+            layers.extend(middleware)
 
-    monkeypatch.delenv(AUTONOMOUS_DELAY_ENV, raising=False)
+    def expected_outcomes(outcomes: Iterable[Outcome]) -> Expect:
+        return Expect(recorded, outcomes)
+
+    monkeypatch.delenv(entry.RESULT_TIMEOUT_ENV, raising=False)
     monkeypatch.setattr("mcp_harness.telemetry.configure", configure)
+    monkeypatch.setattr("mcp_harness.telemetry.ExpectedOutcomes", expected_outcomes)
     monkeypatch.setattr("fastmcp.FastMCP.run", run)
     return recorded
 
@@ -34,7 +82,8 @@ def test_main_configures_telemetry_before_serving(
     calls = record(monkeypatch)
     entry.main()
     assert calls == [
-        ("configure", "mcp-server", None, None, None),
+        ("configure", "mcp-server", True, None, None),
+        ("expect", entry.EXPECTED_OUTCOMES),
         ("run", "http", "127.0.0.1", 8000, "/mcp"),
     ]
 
@@ -56,38 +105,142 @@ def test_module_runs_main_as_script(monkeypatch: pytest.MonkeyPatch) -> None:
     assert script is not None
     assert script.loader is not None
     script.loader.exec_module(importlib.util.module_from_spec(script))
-    assert [call[0] for call in calls] == ["configure", "run"]
+    assert [call[0] for call in calls] == ["configure", "expect", "run"]
 
 
-def record_delay(monkeypatch: pytest.MonkeyPatch) -> list[float | None]:
-    delays: list[float | None] = []
+def record_timeout(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    timeouts: list[float] = []
 
-    def create_server(
-        *, autonomous_delay_seconds: float | None = None
-    ) -> FastMCP[None]:
-        delays.append(autonomous_delay_seconds)
-        return real_create_server()
+    def create_server(*, result_timeout_seconds: float) -> FastMCP[None]:
+        timeouts.append(result_timeout_seconds)
+        return real_create_server(result_timeout_seconds=result_timeout_seconds)
 
     monkeypatch.setattr("mcp_harness.mcp_server.__main__.create_server", create_server)
-    return delays
+    return timeouts
 
 
-def test_main_passes_the_autonomous_delay_from_the_environment(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("raw", [None, ""], ids=["unset", "blank"])
+def test_main_passes_the_default_result_timeout(
+    monkeypatch: pytest.MonkeyPatch, raw: str | None
 ) -> None:
     calls = record(monkeypatch)
-    delays = record_delay(monkeypatch)
-    monkeypatch.setenv(AUTONOMOUS_DELAY_ENV, "2.5")
+    timeouts = record_timeout(monkeypatch)
+    if raw is not None:
+        monkeypatch.setenv(entry.RESULT_TIMEOUT_ENV, raw)
     entry.main()
-    assert delays == [2.5]
-    assert [call[0] for call in calls] == ["configure", "run"]
+    assert timeouts == [300.0]
+    assert [call[0] for call in calls] == ["configure", "expect", "run"]
 
 
-def test_main_exits_on_an_invalid_delay_before_serving(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("raw", ["2.5", "899.5"])
+def test_main_passes_the_result_timeout_from_the_environment(
+    monkeypatch: pytest.MonkeyPatch, raw: str
 ) -> None:
     calls = record(monkeypatch)
-    monkeypatch.setenv(AUTONOMOUS_DELAY_ENV, "abc")
-    with pytest.raises(SystemExit):
+    timeouts = record_timeout(monkeypatch)
+    monkeypatch.setenv(entry.RESULT_TIMEOUT_ENV, raw)
+    entry.main()
+    assert timeouts == [float(raw)]
+    assert [call[0] for call in calls] == ["configure", "expect", "run"]
+
+
+@pytest.mark.parametrize("raw", ["abc", "0", "-1", "900", "1e3", "nan", "inf"])
+def test_main_exits_on_an_invalid_result_timeout_before_serving(
+    monkeypatch: pytest.MonkeyPatch, raw: str
+) -> None:
+    calls = record(monkeypatch)
+    monkeypatch.setenv(entry.RESULT_TIMEOUT_ENV, raw)
+    with pytest.raises(SystemExit) as exited:
         entry.main()
-    assert calls == [("configure", "mcp-server", None, None, None)]
+    assert isinstance(exited.value.code, str)
+    assert "MCP_HARNESS_RESULT_TIMEOUT_SECONDS" in exited.value.code
+    assert calls == [("configure", "mcp-server", True, None, None)]
+
+
+@pytest.mark.asyncio
+async def drive_shutdown_acknowledgment(
+    monkeypatch: pytest.MonkeyPatch, ack: str
+) -> None:
+    layers: list[Middleware] = []
+    _ = record(monkeypatch, layers)
+    loop = asyncio.get_running_loop()
+    flushing = asyncio.Event()
+    release = threading.Event()
+    forwarded: list[Message] = []
+
+    def force_flush() -> bool:
+        _ = loop.call_soon_threadsafe(flushing.set)
+        return release.wait(EVENT_TIMEOUT)
+
+    async def downstream(scope: Scope, receive: Receive, send: Send) -> None:
+        _ = scope
+        _ = await receive()
+        await send({"type": "lifespan.startup.complete"})
+        _ = await receive()
+        await send({"type": ack})
+
+    incoming: list[Message] = [
+        {"type": "lifespan.startup"},
+        {"type": "lifespan.shutdown"},
+    ]
+
+    async def receive() -> Message:
+        return incoming.pop(0)
+
+    async def send(message: Message) -> None:
+        forwarded.append(message)
+
+    monkeypatch.setattr("logfire.force_flush", force_flush)
+    entry.main()
+    [layer] = layers
+    wrap = cast("Callable[[ASGIApp], ASGIApp]", layer.cls)
+    app = wrap(downstream)
+    running = asyncio.ensure_future(app({"type": "lifespan"}, receive, send))
+    try:
+        async with asyncio.timeout(EVENT_TIMEOUT):
+            _ = await flushing.wait()
+        before_release = forwarded.copy()
+    finally:
+        release.set()
+        await asyncio.wait_for(running, EVENT_TIMEOUT)
+
+    assert before_release == [
+        {"type": "lifespan.startup.complete"},
+    ]
+    assert forwarded == [*before_release, {"type": ack}]
+
+
+@pytest.mark.asyncio
+async def test_http_traffic_passes_through_shutdown_middleware(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    layers: list[Middleware] = []
+    _ = record(monkeypatch, layers)
+    entry.main()
+    [layer] = layers
+    wrap = cast("Callable[[ASGIApp], ASGIApp]", layer.cls)
+    called = asyncio.Event()
+
+    async def downstream(scope: Scope, receive: Receive, send: Send) -> None:
+        _ = (scope, receive, send)
+        called.set()
+
+    async def unused_receive() -> Message:
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def unused_send(_message: Message) -> None:
+        return None
+
+    await wrap(downstream)({"type": "http"}, unused_receive, unused_send)
+
+    assert called.is_set()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "ack", ["lifespan.shutdown.complete", "lifespan.shutdown.failed"]
+)
+async def test_shutdown_acknowledgment_waits_for_the_flush(
+    monkeypatch: pytest.MonkeyPatch, ack: str
+) -> None:
+    await drive_shutdown_acknowledgment(monkeypatch, ack)

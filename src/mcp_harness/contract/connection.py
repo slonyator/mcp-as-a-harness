@@ -21,6 +21,12 @@ from fastmcp.exceptions import ToolError
 from fastmcp_events import EventOccurrence, EventSubscription, models
 from mcp import MCPError
 from mcp.client.extension import ClientExtension
+from mcp.types import (
+    INTERNAL_ERROR,
+    INVALID_REQUEST,
+    METHOD_NOT_FOUND,
+    REQUEST_TIMEOUT,
+)
 
 from mcp_harness.contract.tasks import Unconfirmed, subscribe
 
@@ -47,6 +53,23 @@ the server stays away.
 CLOSED_MESSAGE: Final = "Connection closed"
 """What the SDK answers a request that was open when its connection closed."""
 
+ERROR_RESPONSE_MESSAGE: Final = "Server returned an error response"
+"""What the SDK answers a request whose HTTP error status had no JSON-RPC body."""
+
+NOT_FOUND_RESPONSES: Final = (
+    (INVALID_REQUEST, "Session terminated"),
+    (METHOD_NOT_FOUND, "Not Found"),
+)
+"""What the SDK answers a request whose HTTP 404 had no JSON-RPC body."""
+
+MCP_ERROR: Final[type[MCPError]] = MCPError
+
+CONNECT_FAILURES: Final = (
+    "Client failed to connect",
+    "Failed to initialize server session",
+)
+"""How FastMCP's `RuntimeError` begins for a failed connect or a timed-out handshake."""
+
 LOST_ERRORS: Final = (
     RuntimeError,
     httpx2.TransportError,
@@ -56,8 +79,64 @@ LOST_ERRORS: Final = (
 """What a client raises when it connects to, or leaves, a server that is gone."""
 
 
+def _closed(error: BaseException | None) -> bool:
+    return isinstance(error, PROTOCOL_ERROR) and str(error) == CLOSED_MESSAGE
+
+
+def _timed_out(error: BaseException | None) -> bool:
+    return isinstance(error, MCP_ERROR) and error.code == REQUEST_TIMEOUT
+
+
+def _error_response(error: BaseException) -> bool:
+    return (
+        isinstance(error, MCP_ERROR)
+        and error.code == INTERNAL_ERROR
+        and str(error) == ERROR_RESPONSE_MESSAGE
+    )
+
+
+def _not_found_response(error: BaseException) -> bool:
+    return (
+        isinstance(error, MCP_ERROR)
+        and (
+            error.code,
+            str(error),
+        )
+        in NOT_FOUND_RESPONSES
+    )
+
+
+def is_loss(error: BaseException) -> bool:
+    """Whether `error` means a lost MCP server connection, not the server's answer.
+
+    A caller holding a client treats `not client.is_connected() or is_loss(error)`
+    as a loss, as `Session` does: some failures, such as FastMCP's
+    `RuntimeError` for a session closed unexpectedly, only leave the client
+    disconnected.
+    """
+    if isinstance(error, PROTOCOL_ERROR):
+        return (
+            _closed(error)
+            or _timed_out(error)
+            or _error_response(error)
+            or _not_found_response(error)
+        )
+    if isinstance(error, RuntimeError):
+        return str(error).startswith(CONNECT_FAILURES)
+    return isinstance(error, httpx2.TransportError | httpx2.HTTPStatusError)
+
+
 class UnavailableError(Exception):
     """The MCP server stayed unreachable for every allowed attempt."""
+
+
+@final
+class _LostError(UnavailableError):
+    """An operation lost its client."""
+
+    def __init__(self, error: Exception) -> None:
+        super().__init__()
+        self.error = error
 
 
 type Opened[TransportT: ClientTransport] = tuple[Client[TransportT], EventSubscription]
@@ -213,12 +292,27 @@ class Session[TransportT: ClientTransport]:
         self._reconnecting: asyncio.Task[Client[TransportT]] | None = None
 
     @staticmethod
+    def http(
+        url: str, *extensions: ClientExtension, timeout: float | None = None
+    ) -> AbstractAsyncContextManager[Client[StreamableHttpTransport]]:
+        """Connect a Streamable HTTP client with `extensions`.
+
+        `timeout` bounds every request and the handshake, in seconds; without
+        one, neither is bounded.
+        """
+        client = Client(
+            StreamableHttpTransport(url),
+            extensions=extensions,
+            timeout=timeout,
+            init_timeout=timeout,
+        )
+        return Session._entered(client)
+
+    @staticmethod
     @asynccontextmanager
-    async def http(
-        url: str, *extensions: ClientExtension
+    async def _entered(
+        client: Client[StreamableHttpTransport],
     ) -> AsyncGenerator[Client[StreamableHttpTransport]]:
-        """Connect a Streamable HTTP client with `extensions`."""
-        client = Client(StreamableHttpTransport(url), extensions=extensions)
         async with client:
             yield client
 
@@ -265,9 +359,64 @@ class Session[TransportT: ClientTransport]:
         except ToolError:
             raise
         except Exception as error:
-            if not await self._lost(client, error):
+            if not await self._request_lost(client, error):
                 raise
         return await self._rerun(operation)
+
+    async def repeat[ResultT](
+        self,
+        operation: Callable[[Client[TransportT]], Awaitable[ResultT]],
+        *,
+        lost: Callable[[Exception], None],
+    ) -> ResultT:
+        """Run `operation` until it returns, on a new client after each loss.
+
+        `lost` is called with the error of each loss before the replacement is
+        used. A call that loses as many clients in a row as the session has
+        connect attempts gives up; each call starts with the full budget. A
+        `ToolError` is the server's answer and passes through, as does any error
+        raised while the client stays connected.
+
+        Raises:
+            UnavailableError: No client could connect, or the budget of losses is
+                spent.
+        """
+        losses = 0
+        while True:
+            try:
+                return await self._run(await self._live_client(), operation)
+            except _LostError as loss:
+                lost(loss.error)
+                losses += 1
+                if losses >= self._attempts:
+                    msg = f"the MCP server was lost {losses} times in a row"
+                    raise UnavailableError(msg) from loss.error
+
+    async def once[ResultT](
+        self,
+        operation: Callable[[Client[TransportT]], Awaitable[ResultT]],
+        *,
+        deadline: float,
+    ) -> ResultT:
+        """Wait for a live client and run `operation` once, within `deadline` seconds.
+
+        A `ToolError` is the server's answer and passes through, as does any error
+        raised while the client stays connected. A lost client is replaced by the
+        next caller, not rerun. A reconnect still running at the deadline goes on
+        for the others, and an operation still running is cancelled without
+        marking its client lost.
+
+        Raises:
+            UnavailableError: The client was lost or the deadline passed.
+        """
+        scope = asyncio.timeout(deadline)
+        try:
+            async with scope:
+                return await self._run(await self._live_client(), operation)
+        except TimeoutError as error:
+            if not scope.expired():
+                raise
+            raise UnavailableError from error
 
     async def follow(
         self,
@@ -334,6 +483,21 @@ class Session[TransportT: ClientTransport]:
         position = await client.session.send_request(request, models.PollEventsResult)
         return (client, position.cursor)
 
+    async def _run[ResultT](
+        self,
+        client: Client[TransportT],
+        operation: Callable[[Client[TransportT]], Awaitable[ResultT]],
+    ) -> ResultT:
+        """Run `operation` once on `client`; losing the client raises `_LostError`."""
+        try:
+            return await operation(client)
+        except ToolError:
+            raise
+        except Exception as error:
+            if not await self._request_lost(client, error):
+                raise
+            raise _LostError(error) from error
+
     async def _rerun[ResultT](
         self, operation: Callable[[Client[TransportT]], Awaitable[ResultT]]
     ) -> ResultT:
@@ -343,24 +507,42 @@ class Session[TransportT: ClientTransport]:
         except ToolError:
             raise
         except Exception as error:
-            if not await self._lost(client, error):
+            if not await self._request_lost(client, error):
                 raise
             raise UnavailableError from error
 
-    @staticmethod
-    def _closed(error: Exception | None) -> bool:
-        return isinstance(error, PROTOCOL_ERROR) and str(error) == CLOSED_MESSAGE
+    async def _request_lost(self, client: Client[TransportT], error: Exception) -> bool:
+        """Whether a request on `client` lost its server, given the `error` it raised.
+
+        A request that fails because the connection was lost is a loss even
+        when the client has not noticed it yet; the client is then closed.
+        """
+        return await self._marked(
+            client, lost=not client.is_connected() or is_loss(error)
+        )
 
     async def _lost(self, client: Client[TransportT], error: Exception | None) -> bool:
-        """Whether `client` has lost its server, given the `error` it raised.
+        """Whether an event stream's `client` has lost its server, given its `error`.
 
-        A request that fails because the connection closed is a loss even when
-        the client has not noticed it yet; the client is then closed.
+        Only a closed connection or a request timeout counts: an error response
+        is the server's answer to the stream, which it would give every new
+        subscription too.
         """
-        lost = not client.is_connected() or self._closed(error)
+        return await self._marked(
+            client,
+            lost=not client.is_connected() or _closed(error) or _timed_out(error),
+        )
+
+    async def _marked(self, client: Client[TransportT], *, lost: bool) -> bool:
+        """Close `client` when it is the session's and `lost`; return `lost`."""
         if lost and client is self._client:
             await self._mark_lost()
         return lost
+
+    @staticmethod
+    def _retrieved(task: asyncio.Task[Client[TransportT]]) -> None:
+        """Read the error of a finished reconnect, which nobody may be awaiting."""
+        _ = task.cancelled() or task.exception()
 
     @staticmethod
     async def _settle[ResultT](task: asyncio.Task[ResultT]) -> None:
@@ -411,6 +593,7 @@ class Session[TransportT: ClientTransport]:
         reconnecting = self._reconnecting
         if reconnecting is None or reconnecting.done():
             reconnecting = asyncio.create_task(self._reconnect())
+            reconnecting.add_done_callback(self._retrieved)
             self._reconnecting = reconnecting
         await self._settle(reconnecting)
         if reconnecting.cancelled():
@@ -421,12 +604,12 @@ class Session[TransportT: ClientTransport]:
         """Open a new client in place of the lost one."""
         await self._mark_lost()
         self._client, attempt = await self._enter()
-        logfire.info("MCP events connection reopened", attempt=attempt)
+        logfire.info("MCP connection reopened", attempt=attempt)
         return self._client
 
     async def _mark_lost(self) -> None:
         """Log the loss and close the client, once until the next reconnect."""
         if self._client is None:
             return
-        logfire.warning("MCP events connection lost")
+        logfire.warning("MCP connection lost")
         await self._close_client()

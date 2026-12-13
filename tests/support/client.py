@@ -1,8 +1,20 @@
 """Client-agent test support: a scripted model, a worker and telemetry checks."""
 
 import asyncio
-from collections.abc import Awaitable, Callable, Generator, Mapping
-from contextlib import AbstractContextManager, ExitStack, contextmanager
+from collections.abc import (
+    AsyncGenerator,
+    Awaitable,
+    Callable,
+    Generator,
+    Mapping,
+    Sequence,
+)
+from contextlib import (
+    AbstractContextManager,
+    ExitStack,
+    asynccontextmanager,
+    contextmanager,
+)
 from typing import Final, final
 
 import logfire
@@ -10,29 +22,34 @@ import pytest
 from fastapi import FastAPI
 from fastmcp import Client
 from fastmcp.client.transports import ClientTransport
+from fastmcp_tasks.client import call_tool_task
 from logfire import Logfire
 from logfire.testing import CaptureLogfire
+from opentelemetry import trace
 from opentelemetry.sdk.trace import ReadableSpan
+from opentelemetry.trace import SpanContext
 from opentelemetry.util.types import AttributeValue
 from pydantic import JsonValue, TypeAdapter
-from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, TextPart
+from pydantic_ai.messages import (
+    ModelMessage,
+    ModelRequest,
+    ModelResponse,
+    TextPart,
+)
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from mcp_harness.contract import (
-    COMPLETE_TASK,
-    CREATE_TASK,
-    Task,
+    PROCESS_TASK,
+    TASK_CREATED,
     TaskResult,
-    complete_task_arguments,
-    create_task_arguments,
-    task_from_result,
+    process_task_arguments,
 )
-from tests.conftest import EVENT_TIMEOUT
+from tests.conftest import EVENT_TIMEOUT, listen
 from tests.spans import logs
 
 REPLY = "created"
-LOST: Final = "MCP events connection lost"
-REOPENED: Final = "MCP events connection reopened"
+LOST: Final = "MCP connection lost"
+REOPENED: Final = "MCP connection reopened"
 INFO: Final = 9
 WARN: Final = 13
 ERROR: Final = 17
@@ -45,15 +62,20 @@ RESPONSE = TypeAdapter(ModelResponse)
 type BeforeToolCall = Callable[[str], Awaitable[None]]
 
 
-async def create_and_complete[TransportT: ClientTransport](
+async def created_task_id[TransportT: ClientTransport](
     client: Client[TransportT], description: str
-) -> Task:
-    """Create a task and complete it, as a client and a worker would."""
-    created = task_from_result(
-        await client.call_tool(CREATE_TASK, create_task_arguments(description))
+) -> str:
+    """Start a Task; return its id once the server has emitted `task.created`.
+
+    The Task stays waiting, so a server that is stopped between tests ends it.
+    """
+    received = await listen(client, TASK_CREATED)
+    task = await call_tool_task(
+        client, PROCESS_TASK, process_task_arguments(description)
     )
-    arguments = complete_task_arguments(created.task_id, RESULT)
-    return task_from_result(await client.call_tool(COMPLETE_TASK, arguments))
+    [occurrence] = await asyncio.wait_for(received, EVENT_TIMEOUT)
+    assert occurrence.event_id == task.task_id
+    return task.task_id
 
 
 async def wait_for_logs(capfire: CaptureLogfire, template: str, count: int) -> None:
@@ -82,12 +104,14 @@ def instrumented(app: FastAPI) -> Generator[None]:
         yield
 
 
-def request_spans(capfire: CaptureLogfire) -> list[ReadableSpan]:
-    """The exported, finished `GET /events` request spans."""
+def request_spans(
+    capfire: CaptureLogfire, name: str = REQUEST_SPAN
+) -> list[ReadableSpan]:
+    """The exported, finished request spans called `name`, `GET /events` by default."""
     return [
         span
         for span in capfire.exporter.exported_spans
-        if span.name == REQUEST_SPAN
+        if span.name == name
         and span.instrumentation_scope is not None
         and (span.instrumentation_scope.name == INSTRUMENTATION)
         and (span.attributes is not None)
@@ -142,7 +166,7 @@ def assert_request_span_holds_its_subscription(capfire: CaptureLogfire) -> None:
 def connection_logs(
     capfire: CaptureLogfire,
 ) -> list[tuple[str, AttributeValue, AttributeValue | None]]:
-    """The events connection's logs: message, level number and `attempt`."""
+    """The session's connection logs: message, level number and `attempt`."""
     return [
         (
             span.name,
@@ -165,6 +189,27 @@ def tool_call(tool_name: str, arguments: Mapping[str, JsonValue]) -> ModelRespon
     return RESPONSE.validate_python(response)
 
 
+def tool_calls(
+    tool_name: str, arguments: Sequence[Mapping[str, JsonValue]]
+) -> ModelResponse:
+    """One response with a call of `tool_name` for each of `arguments`."""
+    parts: list[JsonValue] = [
+        {"part_kind": "tool-call", "tool_name": tool_name, "args": dict(each)}
+        for each in arguments
+    ]
+    response: dict[str, JsonValue] = {"parts": parts}
+    return RESPONSE.validate_python(response)
+
+
+def tool_returns(message: ModelMessage) -> list[str]:
+    """The text of every tool return a request carries, in order."""
+    return [
+        part.model_response_str()
+        for part in message.parts
+        if part.part_kind == "tool-return"
+    ]
+
+
 def user_prompt(request: ModelRequest) -> str | None:
     for part in request.parts:
         if part.part_kind == "user-prompt" and isinstance(part.content, str):
@@ -173,15 +218,26 @@ def user_prompt(request: ModelRequest) -> str | None:
 
 
 @final
-class CreateTaskModel:
-    """Scripted model: `calls` create_task calls per prompt, then a text reply."""
+class StartTaskModel:
+    """Scripted model: each response makes that many process_task calls, then a reply.
+
+    `calls_per_response` lists, response by response, how many parallel calls
+    the model makes before it answers with text. `returns` records, for each
+    request after the first, the tool returns it carried. With `reply_error`,
+    the model raises it instead of replying.
+    """
 
     def __init__(
-        self, before_tool_call: BeforeToolCall | None = None, calls: int = 1
+        self,
+        before_tool_call: BeforeToolCall | None = None,
+        calls_per_response: Sequence[int] = (1,),
+        reply_error: Exception | None = None,
     ) -> None:
-        self._calls = calls
+        self._calls_per_response = calls_per_response
+        self._reply_error = reply_error
         self.prompts: list[str] = []
         self.tool_names: list[list[str]] = []
+        self.returns: list[list[str]] = []
         self._before_tool_call = before_tool_call
         self.model = FunctionModel(self._respond)
 
@@ -189,25 +245,74 @@ class CreateTaskModel:
         self, messages: list[ModelMessage], info: AgentInfo
     ) -> ModelResponse:
         self.tool_names.append([tool.name for tool in info.function_tools])
-        last = messages[-1]
-        assert last.kind == "request"
-        returned = sum(
-            part.part_kind == "tool-return"
-            for message in messages
-            for part in message.parts
-        )
-        if returned >= self._calls:
-            return ModelResponse(parts=[TextPart(REPLY)])
-        if returned:
-            opening = messages[0]
-            assert opening.kind == "request"
-            first = user_prompt(opening)
-            return tool_call(
-                CREATE_TASK, create_task_arguments(f"{first} (call {returned + 1})")
-            )
-        prompt = user_prompt(last)
+        opening = messages[0]
+        assert opening.kind == "request"
+        prompt = user_prompt(opening)
         assert prompt is not None
-        self.prompts.append(prompt)
-        if self._before_tool_call is not None:
-            await self._before_tool_call(prompt)
-        return tool_call(CREATE_TASK, create_task_arguments(prompt))
+        made = sum(message.kind == "response" for message in messages)
+        if made:
+            self.returns.append(tool_returns(messages[-1]))
+        else:
+            self.prompts.append(prompt)
+            if self._before_tool_call is not None:
+                await self._before_tool_call(prompt)
+        if made >= len(self._calls_per_response):
+            if self._reply_error is not None:
+                raise self._reply_error
+            return ModelResponse(parts=[TextPart(REPLY)])
+        arguments = process_task_arguments(prompt)
+        return tool_calls(PROCESS_TASK, [arguments] * self._calls_per_response[made])
+
+
+def request_link() -> SpanContext:
+    """The span context of a request span, as a wait links to its POST."""
+    with logfire.span("request"):
+        return trace.get_current_span().get_span_context()
+
+
+@final
+class FastPolls:
+    """A pause between polls that records its length and sleeps a hundredth of it.
+
+    `polled` is set once the first pause starts, so the wait has read the Task.
+    `between` holds the wait asleep, so that no poll is in flight inside it.
+    """
+
+    def __init__(self) -> None:
+        self.seconds: list[float] = []
+        self.polled = asyncio.Event()
+        self._asleep = asyncio.Event()
+        self._free = asyncio.Event()
+        self._free.set()
+        self._counted: list[tuple[int, asyncio.Event]] = []
+
+    async def after(self, pauses: int) -> None:
+        """Wait until the wait has paused at least `pauses` times."""
+        if len(self.seconds) >= pauses:
+            return
+        reached = asyncio.Event()
+        self._counted.append((pauses, reached))
+        async with asyncio.timeout(EVENT_TIMEOUT):
+            _ = await reached.wait()
+
+    async def __call__(self, seconds: float) -> None:
+        self.seconds.append(seconds)
+        for pauses, reached in self._counted:
+            if len(self.seconds) >= pauses:
+                reached.set()
+        self.polled.set()
+        self._asleep.set()
+        await asyncio.sleep(seconds / 100)
+        _ = await self._free.wait()
+        self._asleep.clear()
+
+    @asynccontextmanager
+    async def between(self) -> AsyncGenerator[None]:
+        """Return once a wait is asleep and keep it asleep until the context exits."""
+        self._free.clear()
+        try:
+            async with asyncio.timeout(EVENT_TIMEOUT):
+                _ = await self._asleep.wait()
+            yield
+        finally:
+            self._free.set()

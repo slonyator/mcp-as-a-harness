@@ -5,10 +5,9 @@ from typing import Annotated, TypedDict
 
 from fastapi import Depends, Request
 
-from mcp_harness.client.broadcast import Listener
-from mcp_harness.client.gateway import TaskServer
+from mcp_harness.client.broadcast import Waits
+from mcp_harness.client.gateway import Snapshot, TaskServer
 from mcp_harness.client.tasks import Agent
-from mcp_harness.contract import Task
 
 
 class State(TypedDict):
@@ -16,7 +15,7 @@ class State(TypedDict):
 
     agent: Agent
     server: TaskServer
-    listener: Listener
+    waits: Waits
 
 
 class StateRequest(Request[State]):
@@ -41,18 +40,19 @@ class Provider:
         return request.state["server"]
 
     @staticmethod
-    def listener(request: StateRequest) -> Listener:
-        """Return the listener the lifespan runs."""
-        return request.state["listener"]
+    def waits(request: StateRequest) -> Waits:
+        """Return the waits the lifespan runs."""
+        return request.state["waits"]
 
     @staticmethod
-    async def stream(
-        listener: Annotated[Listener, Depends(listener)],
-    ) -> AsyncGenerator[Task]:
-        """Start following completions before the response to the caller starts."""
-        return await listener.open()
+    def stream(
+        waits: Annotated[Waits, Depends(waits)],
+    ) -> AsyncGenerator[Snapshot]:
+        """Open the stream before the response to the caller starts."""
+        return waits.open()
 
 
 type AgentDep = Annotated[Agent, Depends(Provider.agent)]
 type TaskServerDep = Annotated[TaskServer, Depends(Provider.task_server)]
-type StreamDep = Annotated[AsyncGenerator[Task], Depends(Provider.stream)]
+type WaitsDep = Annotated[Waits, Depends(Provider.waits)]
+type StreamDep = Annotated[AsyncGenerator[Snapshot], Depends(Provider.stream)]

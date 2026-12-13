@@ -1,27 +1,28 @@
 import asyncio
-from contextlib import aclosing
 
 import pytest
+from logfire.testing import CaptureLogfire
 
-from mcp_harness.client.broadcast import Listener
+from mcp_harness.client.broadcast import Waits
 from mcp_harness.client.dependencies import (
     Provider,
     State,
     StateRequest,
 )
-from mcp_harness.client.gateway import TaskServer
+from mcp_harness.client.gateway import Snapshot, TaskServer
 from mcp_harness.client.tasks import Agent
 from mcp_harness.contract import Session
 from mcp_harness.mcp_server import create_server
 from tests.conftest import EVENT_TIMEOUT, connect
-from tests.support.completions import ScriptedServer, started
+from tests.support.client import FastPolls, request_link
+from tests.support.tasks import RESULT, TEXT, hand_back_when_waiting
 
 
 def app_state() -> State:
     return {
         "agent": Agent(create_server(), "test"),
         "server": TaskServer(Session(lambda: connect(create_server()), attempts=1)),
-        "listener": Listener(),
+        "waits": Waits(),
     }
 
 
@@ -44,22 +45,29 @@ class TestTaskServer:
         assert Provider.task_server(request_of(state)) is state["server"]
 
 
-class TestListener:
-    def test_returns_the_completions_the_lifespan_runs(self) -> None:
+class TestWaits:
+    def test_returns_the_waits_the_lifespan_runs(self) -> None:
         state = app_state()
 
-        assert Provider.listener(request_of(state)) is state["listener"]
+        assert Provider.waits(request_of(state)) is state["waits"]
 
 
 class TestStream:
     @pytest.mark.asyncio
-    async def test_returns_the_completions_followed_from_now(self) -> None:
-        scripted = ScriptedServer()
-        async with started(scripted) as listener:
-            stream = await Provider.stream(listener)
-            completed = await scripted.complete("t")
-
-            async with asyncio.timeout(EVENT_TIMEOUT), aclosing(stream):
+    async def test_returns_the_outcomes_published_from_now(
+        self, capfire: CaptureLogfire
+    ) -> None:
+        mcp = create_server(result_timeout_seconds=EVENT_TIMEOUT)
+        waits = Waits(sleep=FastPolls())
+        async with (
+            Session(lambda: connect(mcp), attempts=1) as session,
+            connect(mcp) as client,
+            waits.running(TaskServer(session)),
+        ):
+            stream = Provider.stream(waits)
+            task_id = await waits.start(client, TEXT, request_link())
+            await hand_back_when_waiting(client, capfire, task_id)
+            async with asyncio.timeout(EVENT_TIMEOUT):
                 received = await anext(stream, None)
 
-        assert received == completed
+        assert received == Snapshot(task_id=task_id, status="completed", result=RESULT)

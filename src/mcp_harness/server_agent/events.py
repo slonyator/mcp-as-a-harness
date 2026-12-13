@@ -10,6 +10,7 @@ import logfire
 from fastmcp import Client
 from fastmcp.client.transports import ClientTransport
 from fastmcp_events import EventOccurrence
+from opentelemetry.context import Context, attach, detach
 
 from mcp_harness.contract import TASK_CREATED, Feed, Session
 from mcp_harness.server_agent.tasks import Agent
@@ -37,7 +38,14 @@ class Listener[TransportT: ClientTransport]:
                 occurrences: AsyncIterator[EventOccurrence] = stream
                 while True:
                     occurrence = await anext(occurrences)
-                    await self._session.call(partial(self._process, occurrence))
+                    token = attach(Context())
+                    try:
+                        with logfire.span(
+                            "event agent task {task_id}", task_id=occurrence.event_id
+                        ):
+                            await self._session.call(partial(self._process, occurrence))
+                    finally:
+                        detach(token)
         finally:
             _ = announcing.cancel()
 

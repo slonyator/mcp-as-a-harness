@@ -1,76 +1,99 @@
+import asyncio
 from typing import Final
 
 import logfire
 import pytest
+from fastapi import FastAPI
 from fastmcp import FastMCP
-from fastmcp_events import EventsExtension
 from logfire.testing import CaptureLogfire
-from pydantic import TypeAdapter, ValidationError
+from pydantic import TypeAdapter
 from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from mcp_harness.client.api import App
-from mcp_harness.client.gateway import UnreadableError
-from mcp_harness.contract import (
-    COMPLETE_TASK,
-    CREATE_TASK,
-    GET_TASK,
-    TASK_COMPLETED,
-    Task,
-    TaskCompleted,
-    TaskResult,
-    complete_task_arguments,
-    create_task_arguments,
-    get_task_arguments,
-    task_from_result,
-)
+from mcp_harness.client.gateway import Snapshot
 from mcp_harness.mcp_server import create_server
-from tests.conftest import connect, tolerate_unclosed_push_stream
+from tests.conftest import EVENT_TIMEOUT, connect
 from tests.spans import exception_types, server_span
-from tests.support.asgi import serving
-from tests.support.client import (
-    REPLY,
-    CreateTaskModel,
-    assert_request_span_holds_its_subscription,
-    create_and_complete,
-    instrumented,
-    request_spans,
+from tests.support.asgi import Served, serving
+from tests.support.client import REPLY, FastPolls, StartTaskModel, wait_for_logs
+from tests.support.tasks import (
+    RESULT,
+    ending_tasks,
+    hand_back_failure_when_waiting,
+    hand_back_when_waiting,
 )
 
 STRINGS: Final = TypeAdapter(dict[str, str])
-RESULT: Final = TaskResult(summary="Done.", keywords=["one", "two", "three"])
+JSON_OBJECT: Final = TypeAdapter(dict[str, object])
+READ_PAUSE: Final = 0.01
 
 
 def only_talks(_messages: list[ModelMessage], _info: AgentInfo) -> ModelResponse:
-    return ModelResponse(parts=[TextPart("I created task 1234.")])
+    return ModelResponse(parts=[TextPart("I started task 1234.")])
+
+
+def held_server() -> FastMCP[None]:
+    return create_server(result_timeout_seconds=EVENT_TIMEOUT)
+
+
+def app_on(server: FastMCP[None], scripted: StartTaskModel | None = None) -> FastAPI:
+    model = (scripted or StartTaskModel()).model
+    return App(
+        lambda: connect(server), server, model, attempts=1, sleep=FastPolls()
+    ).build()
+
+
+async def posted(served: Served) -> str:
+    response = await served.post_task({"text": "Some text."})
+    return STRINGS.validate_json(response.content)["task_id"]
+
+
+async def read_when_settled(served: Served, task_id: str) -> bytes:
+    for _ in range(int(EVENT_TIMEOUT / READ_PAUSE)):
+        response = await served.http.get(f"/tasks/{task_id}")
+        if JSON_OBJECT.validate_json(response.content)["status"] != "working":
+            return response.content
+        await asyncio.sleep(READ_PAUSE)
+    msg = f"task {task_id} never left working"
+    raise AssertionError(msg)
 
 
 class TestCreate:
     @pytest.mark.asyncio
-    async def test_post_tasks_creates_a_pending_task_and_returns_its_id(self) -> None:
-        server = create_server()
-        scripted = CreateTaskModel()
-        app = App(lambda: connect(server), server, scripted.model, attempts=1).build()
-        async with serving(app) as served, connect(server) as observer:
+    async def test_post_tasks_starts_a_task_and_returns_its_id(
+        self, capfire: CaptureLogfire
+    ) -> None:
+        server = held_server()
+        scripted = StartTaskModel()
+        app = app_on(server, scripted)
+        async with (
+            connect(server),
+            ending_tasks(server, capfire),
+            serving(app) as served,
+        ):
             response = await served.post_task({"text": "Summarize this text."})
             body = STRINGS.validate_json(response.content)
-            arguments = get_task_arguments(body["task_id"])
-            task = task_from_result(await observer.call_tool(GET_TASK, arguments))
+            read = await served.http.get(f"/tasks/{body['task_id']}")
         assert response.status_code == 201
-        assert body == {"task_id": task.task_id, "reply": REPLY}
+        assert set(body) == {"task_id", "reply"}
+        assert body["reply"] == REPLY
         assert scripted.prompts == ["Summarize this text."]
-        assert task.description == "Summarize this text."
-        assert task.status == "pending"
+        assert read.status_code == 200
 
     @pytest.mark.parametrize("payload", [{"text": ""}, {"text": " \n\t "}, {}])
     @pytest.mark.asyncio
     async def test_post_tasks_rejects_blank_text_without_running_the_model(
-        self, payload: dict[str, str]
+        self, payload: dict[str, str], capfire: CaptureLogfire
     ) -> None:
-        server = create_server()
-        scripted = CreateTaskModel()
-        app = App(lambda: connect(server), server, scripted.model, attempts=1).build()
-        async with serving(app) as served:
+        server = held_server()
+        scripted = StartTaskModel()
+        app = app_on(server, scripted)
+        async with (
+            connect(server),
+            ending_tasks(server, capfire),
+            serving(app) as served,
+        ):
             rejected = await served.post_task(payload)
             assert scripted.tool_names == []
             accepted = await served.post_task({"text": "  Some text.  "})
@@ -79,24 +102,50 @@ class TestCreate:
         assert scripted.prompts == ["Some text."]
 
     @pytest.mark.asyncio
-    async def test_post_tasks_fails_when_the_model_creates_no_task(self) -> None:
-        server = create_server()
-        model = FunctionModel(only_talks)
-        app = App(lambda: connect(server), server, model, attempts=1).build()
+    async def test_post_tasks_fails_when_the_model_starts_no_task(self) -> None:
+        server = held_server()
+        app = App(
+            lambda: connect(server),
+            server,
+            FunctionModel(only_talks),
+            attempts=1,
+        ).build()
         async with serving(app) as served:
             response = await served.post_task({"text": "Some text."})
         assert response.status_code == 502
         assert STRINGS.validate_json(response.content) == {
-            "detail": "The model did not create a task"
+            "detail": "The model did not start a task"
         }
+
+    @pytest.mark.asyncio
+    async def test_post_tasks_has_no_reply_when_the_model_fails_after_the_start(
+        self, capfire: CaptureLogfire
+    ) -> None:
+        server = held_server()
+        failing = StartTaskModel(reply_error=RuntimeError("model down"))
+        app = app_on(server, failing)
+        async with (
+            connect(server),
+            ending_tasks(server, capfire),
+            serving(app) as served,
+        ):
+            response = await served.post_task({"text": "Some text."})
+        body = JSON_OBJECT.validate_json(response.content)
+        assert response.status_code == 201
+        assert body.keys() == {"task_id", "reply"}
+        assert body["reply"] is None
 
     @pytest.mark.asyncio
     async def test_a_model_run_without_a_task_records_an_exception(
         self, capfire: CaptureLogfire
     ) -> None:
-        server = create_server()
-        model = FunctionModel(only_talks)
-        app = App(lambda: connect(server), server, model, attempts=1).build()
+        server = held_server()
+        app = App(
+            lambda: connect(server),
+            server,
+            FunctionModel(only_talks),
+            attempts=1,
+        ).build()
         with logfire.instrument_fastapi(app):
             async with serving(app) as served:
                 response = await served.post_task({"text": "Some text."})
@@ -109,146 +158,198 @@ class TestCreate:
 
 class TestRead:
     @pytest.mark.asyncio
-    async def test_get_task_returns_the_task_from_the_mcp_server(self) -> None:
-        server = create_server()
-        app = App(lambda: connect(server), server, "test", attempts=1).build()
-        async with serving(app) as served, connect(server) as other:
-            arguments = create_task_arguments("Created elsewhere.")
-            created = task_from_result(await other.call_tool(CREATE_TASK, arguments))
-            pending = await served.http.get(f"/tasks/{created.task_id}")
-            completion = complete_task_arguments(created.task_id, RESULT)
-            _ = await other.call_tool(COMPLETE_TASK, completion)
-            completed = await served.http.get(f"/tasks/{created.task_id}")
-        assert pending.status_code == 200
-        assert Task.model_validate_json(pending.content) == created
-        assert completed.status_code == 200
-        assert Task.model_validate_json(completed.content) == Task(
-            task_id=created.task_id,
-            description="Created elsewhere.",
-            status="completed",
-            result=RESULT,
+    async def test_get_task_reads_a_waiting_task_as_working(
+        self, capfire: CaptureLogfire
+    ) -> None:
+        server = held_server()
+        async with (
+            connect(server),
+            ending_tasks(server, capfire),
+            serving(app_on(server)) as served,
+        ):
+            task_id = await posted(served)
+            response = await served.http.get(f"/tasks/{task_id}")
+        assert response.status_code == 200
+        assert response.content == (
+            f'{{"task_id":"{task_id}","status":"working"}}'.encode()
         )
 
     @pytest.mark.asyncio
-    async def test_an_unknown_task_records_no_exception(
+    async def test_get_task_reads_a_result_without_an_error_key(
         self, capfire: CaptureLogfire
     ) -> None:
-        server = create_server()
-        app = App(lambda: connect(server), server, "test", attempts=1).build()
+        server = held_server()
+        async with connect(server) as worker, serving(app_on(server)) as served:
+            task_id = await posted(served)
+            await hand_back_when_waiting(worker, capfire, task_id)
+            content = await read_when_settled(served, task_id)
+        assert Snapshot.model_validate_json(content) == Snapshot(
+            task_id=task_id, status="completed", result=RESULT
+        )
+        assert set(JSON_OBJECT.validate_json(content)) == {
+            "task_id",
+            "status",
+            "result",
+        }
+
+    @pytest.mark.asyncio
+    async def test_get_task_reads_a_failure_without_a_result_key(
+        self, capfire: CaptureLogfire
+    ) -> None:
+        server = held_server()
+        async with connect(server) as worker, serving(app_on(server)) as served:
+            task_id = await posted(served)
+            await hand_back_failure_when_waiting(worker, capfire, task_id, "x")
+            content = await read_when_settled(served, task_id)
+        assert JSON_OBJECT.validate_json(content) == {
+            "task_id": task_id,
+            "status": "failed",
+            "error": "x",
+        }
+
+    @pytest.mark.asyncio
+    async def test_an_unknown_task_is_404_and_records_no_exception(
+        self, capfire: CaptureLogfire
+    ) -> None:
+        server = held_server()
+        app = app_on(server)
         with logfire.instrument_fastapi(app):
             async with serving(app) as served:
                 response = await served.http.get("/tasks/nope")
         span = server_span(capfire, "GET /tasks/{task_id}")
         assert response.status_code == 404
         assert response.headers["content-type"] == "application/json"
-        assert response.content == b'{"detail":"Unknown task_id: nope"}'
+        assert response.content == b'{"detail":"task nope not found"}'
         assert span.attributes is not None
         assert span.attributes["http.status_code"] == 404
         assert exception_types(span) == []
 
+
+class TestCancel:
     @pytest.mark.asyncio
-    async def test_an_unreadable_task_records_an_exception(
+    async def test_delete_cancels_a_running_task(self) -> None:
+        server = held_server()
+        async with (
+            serving(app_on(server)) as served,
+            served.events(graceful=True) as stream,
+        ):
+            task_id = await posted(served)
+            response = await served.http.delete(f"/tasks/{task_id}")
+            event = await stream.next_event()
+            read = await read_when_settled(served, task_id)
+        assert response.status_code == 204
+        assert response.content == b""
+        assert event["event"] == "task.cancelled"
+        assert event["id"] == task_id
+        assert JSON_OBJECT.validate_json(event["data"]) == {
+            "task_id": task_id,
+            "status": "cancelled",
+        }
+        assert JSON_OBJECT.validate_json(read) == {
+            "task_id": task_id,
+            "status": "cancelled",
+        }
+
+    @pytest.mark.asyncio
+    async def test_delete_after_the_end_is_204_and_keeps_the_outcome(
         self, capfire: CaptureLogfire
     ) -> None:
-        server: FastMCP[None] = FastMCP("broken")
-        events = EventsExtension()
-        server.add_extension(events)
-        _ = events.event(TASK_COMPLETED)(TaskCompleted)
+        server = held_server()
+        async with connect(server) as worker, serving(app_on(server)) as served:
+            task_id = await posted(served)
+            await hand_back_when_waiting(worker, capfire, task_id)
+            await wait_for_logs(capfire, "task result {task_id}", 1)
+            response = await served.http.delete(f"/tasks/{task_id}")
+            read = await served.http.get(f"/tasks/{task_id}")
+        assert response.status_code == 204
+        assert Snapshot.model_validate_json(read.content).status == "completed"
 
-        def get_task(task_id: str) -> dict[str, str]:
-            return {"task_id": task_id}
-
-        _ = server.add_tool(get_task)
-        app = App(lambda: connect(server), server, "test", attempts=1).build()
+    @pytest.mark.asyncio
+    async def test_an_unknown_task_is_404_and_records_no_exception(
+        self, capfire: CaptureLogfire
+    ) -> None:
+        server = held_server()
+        app = app_on(server)
         with logfire.instrument_fastapi(app):
             async with serving(app) as served:
-                with pytest.raises(UnreadableError) as raised:
-                    _ = await served.http.get("/tasks/any")
-        span = server_span(capfire, "GET /tasks/{task_id}")
-        assert isinstance(raised.value.__cause__, ValidationError)
-        assert any(
-            event.attributes is not None
-            and "pydantic_core._pydantic_core.ValidationError"
-            in str(event.attributes.get("exception.stacktrace"))
-            for event in span.events
-        )
-        assert "mcp_harness.client.gateway.UnreadableError" in exception_types(span)
+                response = await served.http.delete("/tasks/nope")
+        span = server_span(capfire, "DELETE /tasks/{task_id}")
+        assert response.status_code == 404
+        assert response.content == b'{"detail":"task nope not found"}'
+        assert exception_types(span) == []
 
 
 class TestStream:
     @pytest.mark.asyncio
-    async def test_events_streams_a_task_completed_right_after_connecting(
-        self,
+    async def test_events_streams_a_completion_with_its_read_body(
+        self, capfire: CaptureLogfire
     ) -> None:
-        server = create_server()
-        app = App(lambda: connect(server), server, "test", attempts=1).build()
-        with tolerate_unclosed_push_stream():
-            async with (
-                serving(app) as served,
-                connect(server) as worker,
-                served.events() as stream,
-            ):
-                assert stream.status == 200
-                task = await create_and_complete(worker, "Some text.")
-                event = await stream.next_event()
+        server = held_server()
+        async with (
+            connect(server) as worker,
+            serving(app_on(server)) as served,
+            served.events(graceful=True) as stream,
+        ):
+            task_id = await posted(served)
+            await hand_back_when_waiting(worker, capfire, task_id)
+            event = await stream.next_event()
+            read = await read_when_settled(served, task_id)
+        assert stream.status == 200
         assert stream.headers[b"content-type"].startswith(b"text/event-stream")
         assert set(event) == {"event", "id", "data"}
         assert event["event"] == "task.completed"
-        assert event["id"] == task.task_id
-        assert Task.model_validate_json(event["data"]) == task
+        assert event["id"] == task_id
+        assert Snapshot.model_validate_json(
+            event["data"]
+        ) == Snapshot.model_validate_json(read)
 
     @pytest.mark.asyncio
-    async def test_events_delivers_a_completion_during_an_agent_run(self) -> None:
-        server = create_server()
-        delivered: list[tuple[str, str]] = []
-
-        async def complete_elsewhere(_prompt: str) -> None:
-            task = await create_and_complete(worker, "Elsewhere.")
-            delivered.append((task.task_id, (await stream.next_event())["id"]))
-
-        scripted = CreateTaskModel(before_tool_call=complete_elsewhere)
-        app = App(lambda: connect(server), server, scripted.model, attempts=1).build()
-        with tolerate_unclosed_push_stream():
-            async with (
-                serving(app) as served,
-                connect(server) as worker,
-                served.events() as stream,
-            ):
-                response = await served.post_task({"text": "Mine."})
-        assert response.status_code == 201
-        [(completed, streamed)] = delivered
-        assert streamed == completed
+    async def test_events_streams_a_failure(self, capfire: CaptureLogfire) -> None:
+        server = held_server()
+        async with (
+            connect(server) as worker,
+            serving(app_on(server)) as served,
+            served.events(graceful=True) as stream,
+        ):
+            task_id = await posted(served)
+            await hand_back_failure_when_waiting(worker, capfire, task_id, "x")
+            event = await stream.next_event()
+        assert event["event"] == "task.failed"
+        assert event["id"] == task_id
+        assert Snapshot.model_validate_json(event["data"]) == Snapshot(
+            task_id=task_id, status="failed", error="x"
+        )
 
     @pytest.mark.asyncio
-    async def test_events_sends_each_completion_to_every_connected_client(
-        self,
-    ) -> None:
-        server = create_server()
-        app = App(lambda: connect(server), server, "test", attempts=1).build()
-        with tolerate_unclosed_push_stream():
-            async with (
-                serving(app) as served,
-                connect(server) as worker,
-                served.events() as first,
-            ):
-                async with served.events() as second:
-                    one = await create_and_complete(worker, "One.")
-                    received = [await first.next_event(), await second.next_event()]
-                two = await create_and_complete(worker, "Two.")
-                remaining = await first.next_event()
-        assert [event["id"] for event in received] == [one.task_id, one.task_id]
-        assert remaining["id"] == two.task_id
-
-    @pytest.mark.asyncio
-    async def test_disconnecting_exports_the_request_span(
+    async def test_events_sends_each_outcome_to_every_connected_client(
         self, capfire: CaptureLogfire
     ) -> None:
-        server = create_server()
-        app = App(lambda: connect(server), server, "test", attempts=1).build()
-        with tolerate_unclosed_push_stream(), instrumented(app):
-            async with serving(app) as served, connect(server) as worker:
-                async with served.events() as stream:
-                    _ = await create_and_complete(worker, "Some text.")
-                    _ = await stream.next_event()
-                    assert request_spans(capfire) == []
-                assert_request_span_holds_its_subscription(capfire)
+        server = held_server()
+        async with (
+            connect(server) as worker,
+            serving(app_on(server)) as served,
+            served.events() as first,
+            served.events(graceful=True) as second,
+        ):
+            task_id = await posted(served)
+            await hand_back_when_waiting(worker, capfire, task_id)
+            received = [await first.next_event(), await second.next_event()]
+        assert [event["id"] for event in received] == [task_id, task_id]
+
+    @pytest.mark.asyncio
+    async def test_events_replays_nothing_to_a_later_stream(
+        self, capfire: CaptureLogfire
+    ) -> None:
+        server = held_server()
+        async with (
+            connect(server) as worker,
+            serving(app_on(server)) as served,
+        ):
+            before = await posted(served)
+            await hand_back_when_waiting(worker, capfire, before)
+            await wait_for_logs(capfire, "task result {task_id}", 1)
+            async with served.events(graceful=True) as stream:
+                after = await posted(served)
+                await hand_back_when_waiting(worker, capfire, after)
+                event = await stream.next_event()
+        assert event["id"] == after

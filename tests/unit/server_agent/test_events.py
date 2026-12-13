@@ -9,6 +9,7 @@ import pytest
 from fastmcp.client.transports import FastMCPTransport
 from fastmcp.skills import SkillsClientExtension
 from fastmcp_events import EventsClientExtension, EventSubscription
+from fastmcp_tasks.client import ToolTask
 from logfire.testing import CaptureLogfire
 from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.util.types import AttributeValue
@@ -16,17 +17,10 @@ from pydantic_ai.messages import ModelMessage, ModelResponse
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from mcp_harness.contract import (
-    CREATE_TASK,
-    GET_TASK,
-    TASK_COMPLETED,
     Session,
-    Task,
     UnavailableError,
     connection,
-    create_task_arguments,
-    get_task_arguments,
     subscribe,
-    task_from_result,
 )
 from mcp_harness.mcp_server import create_server
 from mcp_harness.server_agent.events import Listener
@@ -34,20 +28,30 @@ from mcp_harness.server_agent.tasks import Agent
 from tests.conftest import (
     EVENT_TIMEOUT,
     InMemoryClient,
-    listen,
     tolerate_unclosed_push_stream,
 )
 from tests.spans import logs
-from tests.support.client import wait_for_logs
+from tests.support import unreachable
+from tests.support.client import WARN, logged_task_ids, wait_for_logs
+from tests.support.hand_backs import HAND_BACK_TOOLS, faulty_app
 from tests.support.http_server import RestartableMcpServer
 from tests.support.server_agent import (
     RESULT,
     RecordingModel,
     connect_agent,
+    event_agent,
+    started,
+    stop_on_first_prompt,
+    wait_for_completed,
+    wait_for_pending,
 )
 from tests.support.streams import Ending, Failing, Gated, Rejecting, Tracked
+from tests.support.tasks import ended, outcome_of, start_task
+from tests.support.unreachable import Fault
 
 SUBSCRIBED = "subscribed to {event_type}"
+RETRY_SECONDS = 0.05
+HAND_BACK_SECONDS = 0.2
 
 
 def attribute(span: ReadableSpan, key: str) -> AttributeValue | None:
@@ -55,24 +59,12 @@ def attribute(span: ReadableSpan, key: str) -> AttributeValue | None:
     return span.attributes.get(key)
 
 
-async def fetch_task(client: InMemoryClient, task_id: str) -> Task:
-    return task_from_result(
-        await client.call_tool(GET_TASK, get_task_arguments(task_id))
-    )
-
-
-async def create_task(client: InMemoryClient, description: str) -> str:
-    created = await client.call_tool(CREATE_TASK, create_task_arguments(description))
-    return task_from_result(created).task_id
-
-
-async def completed_after(client: InMemoryClient, *descriptions: str) -> list[str]:
-    """Create tasks in order and wait until each has been completed."""
-    completed = await listen(client, TASK_COMPLETED, count=len(descriptions))
-    ids = [await create_task(client, description) for description in descriptions]
-    occurrences = await asyncio.wait_for(completed, EVENT_TIMEOUT)
-    assert [occurrence.event_id for occurrence in occurrences] == ids
-    return ids
+async def completed_after(client: InMemoryClient, *descriptions: str) -> list[ToolTask]:
+    """Start Tasks in order and wait until each has been completed."""
+    tasks = [await start_task(client, description) for description in descriptions]
+    for task in tasks:
+        _ = await ended(task)
+    return tasks
 
 
 @asynccontextmanager
@@ -100,11 +92,12 @@ class TestRun:
     ) -> None:
         model = RecordingModel()
         async with running(capfire, model) as client:
-            ids = await completed_after(client, "One.", "Two.")
-            tasks = [await fetch_task(client, task_id) for task_id in ids]
+            tasks = await completed_after(client, "One.", "Two.")
+            finals = [await ended(task) for task in tasks]
+        ids = [task.task_id for task in tasks]
         assert model.prompts == ["One.", "Two."]
-        assert [task.status for task in tasks] == ["completed", "completed"]
-        assert tasks[0].result == RESULT
+        assert [final.status for final in finals] == ["completed", "completed"]
+        assert outcome_of(finals[0]).structured_content == RESULT
         runs = logs(capfire, "agent run {task_id}")
         received = logs(capfire, "event received {event_type} {task_id}")
         assert [attribute(span, "task_id") for span in runs] == ids
@@ -123,18 +116,14 @@ class TestRun:
     ) -> None:
         model = RecordingModel(fail_on="Will fail.")
         async with running(capfire, model) as client:
-            completed = await listen(client, TASK_COMPLETED)
-            failing = await create_task(client, "Will fail.")
-            passing = await create_task(client, "Fine.")
-            [done] = await asyncio.wait_for(completed, EVENT_TIMEOUT)
-            first = await fetch_task(client, failing)
-            second = await fetch_task(client, passing)
-        assert done.event_id == passing
-        assert first.status == "pending"
-        assert first.result is None
-        assert second.result == RESULT
+            failing = await start_task(client, "Will fail.")
+            passing = await start_task(client, "Fine.")
+            second = await ended(passing)
+            first = await ended(failing)
+        assert outcome_of(first).is_error is True
+        assert outcome_of(second).structured_content == RESULT
         [failed] = logs(capfire, "task failed {task_id}")
-        assert attribute(failed, "task_id") == failing
+        assert attribute(failed, "task_id") == failing.task_id
         assert attribute(failed, "logfire.level_num") == 17
         assert [event.name for event in failed.events] == ["exception"]
 
@@ -227,12 +216,13 @@ class TestRun:
                 listener = Listener(session, Agent(FunctionModel(hang)))
                 task = asyncio.create_task(listener.run())
                 await wait_for_logs(capfire, SUBSCRIBED, 1)
-                _ = await create_task(client, "Held.")
+                held = await start_task(client, "Held.")
                 async with asyncio.timeout(EVENT_TIMEOUT):
                     _ = await processing.wait()
                 _ = task.cancel()
                 with pytest.raises(asyncio.CancelledError):
                     await task
+                await held.cancel()
                 released = tracked[0].released
         assert released
 
@@ -258,10 +248,9 @@ class TestRun:
         monkeypatch.setattr(connection, "subscribe", drop_first)
         monkeypatch.setattr(connection, "RETRY_INTERVAL_SECONDS", 0)
         async with running(capfire, model) as client:
-            [done] = await completed_after(client, "After.")
+            _ = await completed_after(client, "After.")
         [resubscribed] = logs(capfire, "resubscribing to {event_type} from {cursor}")
         assert model.prompts == ["After."]
-        assert done
         assert attribute(resubscribed, "cursor") == dropped[0].cursor
         expected_failures = 1 if stream is Failing else 0
         assert (
@@ -269,7 +258,6 @@ class TestRun:
         )
 
     @pytest.mark.asyncio
-    @pytest.mark.filterwarnings("ignore:Found propagated context:RuntimeWarning")
     async def test_raises_when_the_server_is_gone_for_good(
         self, capfire: CaptureLogfire
     ) -> None:
@@ -284,3 +272,64 @@ class TestRun:
                     await mcp.stop()
                     with pytest.raises(UnavailableError):
                         await asyncio.wait_for(running_listener, EVENT_TIMEOUT)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("fault", ["refused", *Fault], ids=str)
+    @pytest.mark.filterwarnings(
+        "ignore:Unclosed <MemoryObjectSendStream:ResourceWarning"
+    )
+    async def test_a_failed_hand_back_is_a_warning_and_the_run_is_not_repeated(
+        self,
+        capfire: CaptureLogfire,
+        monkeypatch: pytest.MonkeyPatch,
+        fault: Fault | str,
+    ) -> None:
+        monkeypatch.setattr(connection, "RETRY_INTERVAL_SECONDS", RETRY_SECONDS)
+        model = RecordingModel()
+        with tolerate_unclosed_push_stream():
+            async with RestartableMcpServer() as mcp:
+                if isinstance(fault, Fault):
+                    await mcp.stop()
+                    await mcp.start(faulty_app(fault))
+                agent = Agent(
+                    FunctionModel(
+                        stop_on_first_prompt(mcp, model, stop=fault == "refused")
+                    ),
+                    hand_back_seconds=HAND_BACK_SECONDS,
+                )
+                async with event_agent(mcp, agent):
+                    await wait_for_logs(capfire, SUBSCRIBED, 1)
+                    first = await started(mcp, "First.")
+                    await wait_for_logs(capfire, "hand-back failed {task_id}", 1)
+                    if fault == "refused":
+                        await mcp.start()
+                        await wait_for_pending(capfire, "events/stream", 2)
+                    second = await started(mcp, "Second.")
+                    await wait_for_completed(capfire, second)
+        assert model.prompts.count("First.") == 1
+        [failed] = logs(capfire, "hand-back failed {task_id}")
+        assert attribute(failed, "task_id") == first
+        assert attribute(failed, "logfire.level_num") == WARN
+        assert list(failed.events) == []
+        assert logs(capfire, "task failed {task_id}") == []
+        assert second in logged_task_ids(
+            capfire, "event received {event_type} {task_id}"
+        )
+
+    @pytest.mark.asyncio
+    async def test_a_protocol_error_answering_a_hand_back_stops_the_listener(
+        self, capfire: CaptureLogfire
+    ) -> None:
+        server = create_server(result_timeout_seconds=EVENT_TIMEOUT)
+        server.add_middleware(unreachable.Rejecting("tools/call", HAND_BACK_TOOLS))
+        model = RecordingModel()
+        session = Session(partial(connect_agent, server), attempts=1)
+        with tolerate_unclosed_push_stream():
+            async with session, connect_agent(server) as client:
+                listening = asyncio.create_task(Listener(session, model.agent()).run())
+                await wait_for_logs(capfire, SUBSCRIBED, 1)
+                _ = await start_task(client, "Invalid.")
+                with pytest.raises(connection.PROTOCOL_ERROR, match="invalid"):
+                    await asyncio.wait_for(listening, EVENT_TIMEOUT)
+        assert model.prompts == ["Invalid."]
+        assert logs(capfire, "hand-back failed {task_id}") == []

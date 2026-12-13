@@ -1,9 +1,17 @@
 # Test-only: publish both servers on free loopback ports chosen per run.
 services:
   mcp-server:
+    environment:
+      MCP_HARNESS_RESULT_TIMEOUT_SECONDS: "60"
+      OTEL_RESOURCE_ATTRIBUTES: "test.run_id=${TELEMETRY_RUN_ID:?run make e2e}"
     ports:
       - "127.0.0.1:${MCP_HARNESS_E2E_PORT}:8000"
   client-agent:
+    environment:
+      OTEL_RESOURCE_ATTRIBUTES: "test.run_id=${TELEMETRY_RUN_ID:?run make e2e}"
     # Replace, not extend, so the stack never claims the default port 8001.
     ports: !override
       - "127.0.0.1:${MCP_HARNESS_E2E_CLIENT_PORT}:8001"
+  server-agent:
+    environment:
+      OTEL_RESOURCE_ATTRIBUTES: "test.run_id=${TELEMETRY_RUN_ID:?run make e2e}"

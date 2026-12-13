@@ -1,9 +1,7 @@
 # End-to-end test standards
 
-These tests start the real Docker Compose stack in a throwaway project, post to
-the real client API and check what the three services do with a real model:
-the streamed and stored task, the summary, the three keywords and the timer task,
-plus the behavior across a restart of the MCP server.
+Real Docker tests cover completion, restart and cancellation. They use the
+real client API and a real model in a throwaway Compose project.
 
 **They are opt-in and paid.** `make check` never runs them.
 

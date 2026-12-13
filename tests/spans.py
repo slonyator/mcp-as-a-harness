@@ -2,7 +2,9 @@
 
 from logfire.testing import CaptureLogfire
 from opentelemetry.sdk.trace import ReadableSpan
-from opentelemetry.trace import SpanKind
+from opentelemetry.trace import SpanContext, SpanKind, StatusCode
+
+ERROR_LEVEL = 17
 
 
 def server_span(capfire: CaptureLogfire, name: str) -> ReadableSpan:
@@ -36,3 +38,58 @@ def logs(capfire: CaptureLogfire, template: str) -> list[ReadableSpan]:
         and span.attributes.get("logfire.msg_template") == template
         and span.attributes.get("logfire.span_type") != "pending_span"
     ]
+
+
+def is_error(span: ReadableSpan) -> bool:
+    """Whether the span or log has error level, error status or an exception."""
+    level = (span.attributes or {}).get("logfire.level_num")
+    return (
+        span.status.status_code is StatusCode.ERROR
+        or (isinstance(level, int) and level >= ERROR_LEVEL)
+        or any(event.name == "exception" for event in span.events)
+    )
+
+
+def error_records(capfire: CaptureLogfire) -> list[ReadableSpan]:
+    """Finished spans and logs with error level, error status or an exception."""
+    return [
+        span
+        for span in capfire.exporter.exported_spans
+        if (span.attributes or {}).get("logfire.span_type") != "pending_span"
+        and is_error(span)
+    ]
+
+
+def finished(capfire: CaptureLogfire, prefix: str) -> list[ReadableSpan]:
+    """Finished spans and logs whose name starts with `prefix`, in export order."""
+    return [
+        span
+        for span in capfire.exporter.exported_spans
+        if span.name.startswith(prefix)
+        and (span.attributes or {}).get("logfire.span_type") != "pending_span"
+    ]
+
+
+def descends_from(
+    capfire: CaptureLogfire, span: ReadableSpan, ancestor: ReadableSpan
+) -> bool:
+    """Follow finished parent spans across local and remote boundaries."""
+    parents = {
+        span_context(record).span_id: record.parent
+        for record in capfire.exporter.exported_spans
+        if (record.attributes or {}).get("logfire.span_type") != "pending_span"
+    }
+    context = span_context(ancestor)
+    parent = span.parent
+    while parent is not None and parent.trace_id == context.trace_id:
+        if parent.span_id == context.span_id:
+            return True
+        parent = parents.get(parent.span_id)
+    return False
+
+
+def span_context(span: ReadableSpan) -> SpanContext:
+    """Read the context of an exported record."""
+    context = span.get_span_context()
+    assert context is not None
+    return context

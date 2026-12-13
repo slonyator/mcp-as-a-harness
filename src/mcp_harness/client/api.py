@@ -1,5 +1,6 @@
 """The client agent application: its FastAPI app and the server that runs it."""
 
+import asyncio
 import contextlib
 import signal
 import socket
@@ -14,17 +15,49 @@ from fastapi import FastAPI, Request, status
 from fastapi.responses import JSONResponse
 from fastmcp import Client
 from fastmcp.client.transports import ClientTransport
-from pydantic_ai.mcp import MCPToolsetClient
 from pydantic_ai.models import Model
 
-from mcp_harness.client.broadcast import Listener, StoppedError
+from mcp_harness import telemetry
+from mcp_harness.client.broadcast import Waits
 from mcp_harness.client.dependencies import State
 from mcp_harness.client.gateway import TaskServer
 from mcp_harness.client.routes import Events, Tasks
-from mcp_harness.client.spans import StreamLoss
-from mcp_harness.client.tasks import Agent
-from mcp_harness.contract import Session, UnavailableError
+from mcp_harness.client.tasks import Agent, Source
+from mcp_harness.contract import PROCESS_TASK, Session, Sleep, UnavailableError
 
+EXPECTED_OUTCOMES: Final = (
+    *(
+        outcome
+        for method in ("tasks/get", "tasks/cancel")
+        for outcome in (
+            telemetry.Outcome(
+                method=method, code="-32602", message=r"Task .+ not found"
+            ),
+            telemetry.Outcome(
+                method=method, code="-32000", message="Connection closed"
+            ),
+            telemetry.Outcome(method=method, code="-32001"),
+            telemetry.Outcome(name=f"MCP send {method}", raised=(TimeoutError,)),
+        )
+    ),
+    telemetry.Outcome(method="tools/list", code="-32001"),
+    telemetry.Outcome(method="tools/list", code="-32000"),
+    telemetry.Outcome(name="MCP send tools/list", raised=(TimeoutError,)),
+    telemetry.Outcome(name="tools/call", code="-32001"),
+    telemetry.Outcome(name="tools/call", code="-32000"),
+    telemetry.Outcome(
+        name=f"MCP send tools/call {PROCESS_TASK}", raised=(TimeoutError,)
+    ),
+    telemetry.Outcome(name=f"execute_tool {PROCESS_TASK}", raised=(UnavailableError,)),
+    telemetry.Outcome(name="invoke_agent agent", raised=(UnavailableError,)),
+    telemetry.Outcome(http_status=503),
+)
+"""A Task the server forgot, a closed connection and a request left unanswered.
+
+Each of them is an outage the client agent follows through, not a failure. So
+are a start or a tool listing the server lost or never answered, and every
+request answered `503`.
+"""
 SHUTDOWN_TIMEOUT_SECONDS: Final = 5
 """The server ends the event streams itself; this bounds any other request."""
 
@@ -38,15 +71,15 @@ class _Server(uvicorn.Server):
     when the graceful timeout expires.
     """
 
-    def __init__(self, config: uvicorn.Config, listener: Listener) -> None:
-        """Serve `config`; `listener` holds the app's open event streams."""
+    def __init__(self, config: uvicorn.Config, waits: Waits) -> None:
+        """Serve `config`; `waits` holds the app's open event streams."""
         super().__init__(config)
-        self.listener = listener
+        self.waits = waits
 
     @override
     async def shutdown(self, sockets: list[socket.socket] | None = None) -> None:
         """End the event streams, then shut down as uvicorn does."""
-        self.listener.close()
+        self.waits.close()
         await super().shutdown(sockets)
 
     @override
@@ -74,30 +107,32 @@ class App[TransportT: ClientTransport]:
     """The client agent: builds its FastAPI app and serves it over HTTP.
 
     The client is replaced when the MCP server goes away and a request needs it.
-    The app's lifespan also runs the listener that records task completions;
-    closing the listener ends the app's open event streams.
+    The app's lifespan also runs the waits that follow every started task;
+    closing them ends the app's open event streams.
     """
 
     def __init__[ClientT](
         self,
         connect: Callable[[], AbstractAsyncContextManager[Client[TransportT]]],
-        url: MCPToolsetClient,
+        url: Source,
         model: Model[ClientT] | str,
         *,
         attempts: int,
-        listener: Listener | None = None,
+        sleep: Sleep = asyncio.sleep,
     ) -> None:
-        """Connect with `connect`, up to `attempts` times, and run `model`."""
+        """Connect with `connect`, up to `attempts` times, and run `model`.
+
+        `sleep` is the pause between polls of a started task.
+        """
         self.connect = connect
         self.agent: Callable[[], Agent] = lambda: Agent(url, model)
         self.attempts = attempts
-        self.listener = listener or Listener()
+        self.waits = Waits(sleep=sleep)
 
     def build(self) -> FastAPI:
         """Build the app; its lifespan connects the client, then enters the agent."""
         app = FastAPI(title="MCP Harness client agent", lifespan=self._lifespan)
         app.add_exception_handler(UnavailableError, self._mcp_unavailable)
-        app.add_exception_handler(StoppedError, self._completions_stopped)
         app.include_router(Tasks.router)
         app.include_router(Events.router)
         return app
@@ -112,34 +147,24 @@ class App[TransportT: ClientTransport]:
             port=port,
             timeout_graceful_shutdown=SHUTDOWN_TIMEOUT_SECONDS,
         )
-        _Server(config, self.listener).run()
+        _Server(config, self.waits).run()
 
     @asynccontextmanager
     async def _lifespan(self, _app: FastAPI) -> AsyncGenerator[State]:
-        """Connect the client, enter the agent and run the listener.
+        """Connect the client and run the waits.
 
-        The listener subscribes before startup ends, so no later completion is
-        missed. It stops while the connection it uses is still open; one that
-        already failed was handled then, and is not awaited.
+        The waits end while the connection they use is still open; one that
+        already failed was recorded on its span, and is not awaited.
         """
-        agent = self.agent()
-        with StreamLoss():
-            async with (
-                Session(self.connect, attempts=self.attempts) as session,
-                agent,
-            ):
+        with telemetry.ExpectedOutcomes(EXPECTED_OUTCOMES):
+            async with Session(self.connect, attempts=self.attempts) as session:
                 task_server = TaskServer(session)
-                async with self.listener.running(task_server):
+                async with self.waits.running(task_server):
                     yield {
-                        "agent": agent,
+                        "agent": self.agent(),
                         "server": task_server,
-                        "listener": self.listener,
+                        "waits": self.waits,
                     }
-
-    @staticmethod
-    def _completions_stopped(_request: Request, _error: Exception) -> JSONResponse:
-        body: dict[str, str] = {"detail": "Completion listener stopped"}
-        return JSONResponse(body, status.HTTP_503_SERVICE_UNAVAILABLE)
 
     @staticmethod
     def _mcp_unavailable(_request: Request, _error: Exception) -> JSONResponse:

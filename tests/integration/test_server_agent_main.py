@@ -2,40 +2,39 @@
 
 import asyncio
 import importlib.util
-from collections.abc import AsyncGenerator
+import signal
+from collections.abc import AsyncGenerator, Iterable
 from contextlib import asynccontextmanager
 from functools import partial
-from typing import final
+from types import TracebackType
+from typing import Self, final
 
 import pytest
 from fastmcp import Client, FastMCP
-from fastmcp.client.transports import FastMCPTransport
+from fastmcp.client.transports import ClientTransport, FastMCPTransport
 from fastmcp.skills import SkillsClientExtension
 from fastmcp_events import EventsClientExtension
 from logfire.testing import CaptureLogfire
 from mcp.client.extension import ClientExtension
 
 from mcp_harness.contract import (
-    CREATE_TASK,
-    TASK_COMPLETED,
     Session,
     connection,
-    create_task_arguments,
 )
 from mcp_harness.mcp_server import create_server
 from mcp_harness.server_agent import __main__ as entry
 from mcp_harness.server_agent.events import Listener
+from mcp_harness.telemetry import Outcome
 from tests.conftest import (
-    EVENT_TIMEOUT,
     InMemoryClient,
-    listen,
     tolerate_unclosed_push_stream,
 )
 from tests.support.client import wait_for_logs
-from tests.support.server_agent import RecordingModel, connect_agent
+from tests.support.server_agent import RESULT, RecordingModel, connect_agent
+from tests.support.tasks import ended, outcome_of, start_task
 from tests.support.unreachable import down_server
 
-type Step = tuple[str, ...]
+type Step = tuple[str, ...] | tuple[str, tuple[Outcome, ...]]
 
 
 @final
@@ -52,6 +51,9 @@ class Entry:
     def instrument_pydantic_ai(self) -> None:
         self.steps.append(("instrument",))
 
+    def expected_outcomes(self, outcomes: Iterable[Outcome]) -> Expect:
+        return Expect(self.steps, tuple(outcomes))
+
     @asynccontextmanager
     async def http(
         self, url: str, *_extensions: ClientExtension
@@ -66,12 +68,39 @@ class Entry:
         self.steps.append(("listen",))
 
 
+@final
+class Expect:
+    """Records the outcomes the entry point expects when it enters the scope."""
+
+    def __init__(self, steps: list[Step], outcomes: tuple[Outcome, ...]) -> None:
+        self.steps = steps
+        self.outcomes = outcomes
+
+    def __enter__(self) -> Self:
+        self.steps.append(("expect", self.outcomes))
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
+        _ = (exc_type, exc, traceback)
+
+
 def record(
     monkeypatch: pytest.MonkeyPatch, server: FastMCP[None] | None = None
 ) -> list[Step]:
     fakes = Entry(server or create_server())
     monkeypatch.setattr("mcp_harness.telemetry.configure", fakes.configure)
+    monkeypatch.setattr(
+        "mcp_harness.telemetry.flush", lambda: fakes.steps.append(("flush",))
+    )
     monkeypatch.setattr("logfire.instrument_pydantic_ai", fakes.instrument_pydantic_ai)
+    monkeypatch.setattr(
+        "mcp_harness.telemetry.ExpectedOutcomes", fakes.expected_outcomes
+    )
     monkeypatch.setattr(Session, "http", staticmethod(fakes.http))
     monkeypatch.setattr(connection, "RETRY_INTERVAL_SECONDS", 0.0)
     monkeypatch.setattr(Listener, "run", fakes.listen)
@@ -89,8 +118,10 @@ def test_main_configures_before_instrumenting_and_serving(
     assert steps == [
         ("configure", "server-agent"),
         ("instrument",),
+        ("expect", entry.EXPECTED_OUTCOMES),
         ("connect", "http://127.0.0.1:8000/mcp"),
         ("listen",),
+        ("flush",),
     ]
 
 
@@ -99,7 +130,11 @@ def test_main_passes_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("MCP_HARNESS_MCP_URL", "http://mcp-server:8000/mcp")
     monkeypatch.setenv("MCP_HARNESS_CONNECT_ATTEMPTS", "3")
     entry.main()
-    assert steps[-2:] == [("connect", "http://mcp-server:8000/mcp"), ("listen",)]
+    assert steps[-3:] == [
+        ("connect", "http://mcp-server:8000/mcp"),
+        ("listen",),
+        ("flush",),
+    ]
 
 
 def test_missing_model_exits_with_message(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -174,12 +209,43 @@ async def test_connection_runs_the_listener_on_a_connected_client(
         running = asyncio.create_task(serve())
         async with connect_agent(server) as client:
             await wait_for_logs(capfire, "subscribed to {event_type}", 1)
-            completed = await listen(client, TASK_COMPLETED)
-            _ = await client.call_tool(CREATE_TASK, create_task_arguments("Serve."))
-            [done] = await asyncio.wait_for(completed, EVENT_TIMEOUT)
+            task = await start_task(client, "Serve.")
+            final = await ended(task)
         _ = running.cancel()
         with pytest.raises(asyncio.CancelledError):
             await running
     assert urls == ["http://x:8000/mcp"]
     assert model.prompts == ["Serve."]
-    assert done.event_id
+    assert outcome_of(final).structured_content == RESULT
+
+
+def test_sigterm_cancels_listener_and_flushes_after_session_close(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    steps = record(monkeypatch)
+
+    async def listening(_listener: Listener[ClientTransport]) -> None:
+        signal.raise_signal(signal.SIGTERM)
+        signal.raise_signal(signal.SIGTERM)
+        await asyncio.sleep(0)
+        await asyncio.Future()
+
+    monkeypatch.setattr(Listener, "run", listening)
+    entry.main()
+
+    assert steps[-1] == ("flush",)
+
+
+def test_unrelated_listener_cancellation_propagates_after_flush(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    steps = record(monkeypatch)
+
+    async def cancelled(_listener: Listener[ClientTransport]) -> None:
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(Listener, "run", cancelled)
+    with pytest.raises(asyncio.CancelledError):
+        entry.main()
+
+    assert steps[-1] == ("flush",)

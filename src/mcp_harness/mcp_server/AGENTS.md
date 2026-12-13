@@ -1,9 +1,9 @@
 # mcp_server
 
-The MCP server over Streamable HTTP. It exposes the task tools, the typed
-events and the `task-processing` skill, keeps task state in memory and creates
-one autonomous task with an internal timer. The tool, event and skill contract
-is in `README.md` and `src/mcp_harness/contract.py`.
+The MCP server over Streamable HTTP. It runs the processing tool as an MCP
+Task, takes results back through the hand-back tools, emits `task.created` and
+serves the `task-processing` skill; waiting tasks live in memory. The tool,
+event and skill contract is in `README.md` and `src/mcp_harness/contract/`.
 
 ## Rules
 
@@ -11,16 +11,15 @@ is in `README.md` and `src/mcp_harness/contract.py`.
   tool that invokes an agent.
 - **Task state is in memory and isolated per server instance.** Nothing is
   persisted, and one factory call builds one independent server.
-- **A task completes once.** The first result wins, repeated completions return
-  it, and `task.completed` is emitted once.
-- **Every task is created through one path**, whether a client or the timer asks
-  for it, so each creation emits `task.created` and logs its source.
-- **An unknown task id is a tool error result, not a raised exception.** An
-  expected lookup miss records no server exception and no error log; the
-  advertised output schema stays that of a task.
-- **Events carry the task id only.** The task itself is read through the tools.
-- **The timer fires at most once per server process**, is cancelled on shutdown,
-  and an invalid delay stops the process with a message naming the variable.
+- **The processing tool runs only as an MCP Task.** A client that cannot run
+  tasks gets an error, never a blocking call.
+- **A waiting task takes the first hand-back.** A later or unknown hand-back is
+  a tool error result, not a raised exception, and records no error.
+- **A waiting task is bounded.** It ends with an error when no hand-back arrives
+  in time; an invalid bound stops the process with a message naming the
+  variable.
+- **The created event carries everything the event agent needs.** No task state
+  is read back through a tool.
 - **The skill is a directory the server serves as it is.** Its text is the
   contract with the event agent: a one-sentence summary and exactly three
   keywords.

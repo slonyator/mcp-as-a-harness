@@ -34,6 +34,7 @@ def memory_capture() -> CaptureLogfire:
     _ = logfire.configure(
         send_to_logfire=False,
         console=False,
+        distributed_tracing=True,
         advanced=logfire.AdvancedOptions(
             id_generator=IncrementalIdGenerator(),
             ns_timestamp_generator=time_generator,

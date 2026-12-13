@@ -13,7 +13,7 @@ about to edit.
 | `src/mcp_harness/` | The package map, the shared modules and the dependency rule | `src/mcp_harness/AGENTS.md` |
 | `src/mcp_harness/contract/` | The shared MCP contract: schemas, names and the helpers both sides use | `src/mcp_harness/contract/AGENTS.md` |
 | `src/mcp_harness/client/` | The HTTP service that turns user text into tasks and streams results | `src/mcp_harness/client/AGENTS.md` |
-| `src/mcp_harness/mcp_server/` | The MCP server: tools, events, skill and the timer | `src/mcp_harness/mcp_server/AGENTS.md` |
+| `src/mcp_harness/mcp_server/` | MCP server task tools, the created event and the skill | `src/mcp_harness/mcp_server/AGENTS.md` |
 | `src/mcp_harness/server_agent/` | The event agent that processes created tasks | `src/mcp_harness/server_agent/AGENTS.md` |
 | `tests/` | Rules shared by every test tier, and the tier index (unit, repo-wide lint gates in `tests/lint/`, integration, e2e) | `tests/AGENTS.md` |
 | `docs/logfire.md` | Logfire smoke test and delivery check | `docs/logfire.md` |
@@ -77,8 +77,10 @@ run `make check` before you push.
 - A guide holds rules that outlive a feature. Each rule is one headline that
   says what must stay true, never how the code achieves it. A guide names only
   directories and file paths: no class, function, field, flag or setting, and
-  never a line number (`tests/lint/test_no_line_references.py`). Edit a guide
-  only when a rule is added, dropped or reversed.
+  never a line number (`tests/lint/test_no_line_references.py`). A rule changes
+  only when it is added, dropped or reversed; rewording or restyling a rule is
+  forbidden. A guide's intro and the index rows describe what exists, so they
+  stay true and are corrected whenever what they describe changes.
 - Every directory with rules has an `AGENTS.md` and a `CLAUDE.md` containing only
   `@AGENTS.md`. A new source package or test tier gets both, and a row in the
   index above or in `tests/AGENTS.md`. `tests/lint/test_guides.py` enforces it.
@@ -95,4 +97,5 @@ run `make check` before you push.
 Check the change against every `AGENTS.md` on its path and against the code it
 describes. Order findings by severity, cite file and line, and mark each as
 blocking or not. Flag only what the change introduces or rewrites. A guide edit
-that does not add, drop or reverse a rule is a blocking finding.
+is blocking unless it adds, drops or reverses a rule, or corrects an intro or
+index row that was false against the code.
