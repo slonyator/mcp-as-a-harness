@@ -1,39 +1,26 @@
 import asyncio
+from typing import Final
 
 import pytest
-from fastmcp import Client
-from fastmcp.client.transports import StreamableHttpTransport
-from logfire.testing import CaptureLogfire
-from mcp.client.extension import ClientExtension
 
 from mcp_harness.contract import (
     COMPLETE_TASK,
     FAIL_TASK,
     PROCESS_TASK,
-    connection,
 )
 from mcp_harness.contract.connection import (
     PROTOCOL_ERROR,
     Session,
 )
-from tests.conftest import EVENT_TIMEOUT, tolerate_unclosed_push_stream
-from tests.support.client import (
-    INFO,
-    LOST,
-    REOPENED,
-    WARN,
-    connection_logs,
-)
-from tests.support.http_server import RestartableMcpServer
+from tests.conftest import EVENT_TIMEOUT
+from tests.support.http_server import RestartableMcpServer, serve_holding
 from tests.support.sessions import (
     STALL_TIMEOUT,
-    HttpClient,
-    identity,
-    session_on,
-    stop_under_open_feed,
     tool_names,
 )
 from tests.support.unreachable import STALL, stalling_app
+
+LIST_TOOLS: Final = "tools/list"
 
 pytestmark = [
     pytest.mark.filterwarnings(
@@ -55,41 +42,19 @@ class TestHttp:
         assert not client.is_connected()
 
     @pytest.mark.asyncio
-    async def test_gives_every_client_the_timeout_for_requests_and_handshake(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-        capfire: CaptureLogfire,
-    ) -> None:
-        built: list[tuple[float | None, float | None]] = []
-
-        class Recording(Client[StreamableHttpTransport]):
-            def __init__(
-                self,
-                transport: StreamableHttpTransport,
-                *,
-                extensions: tuple[ClientExtension, ...] = (),
-                timeout: float | None = None,
-                init_timeout: float | None = None,
-            ) -> None:
-                built.append((timeout, init_timeout))
-                super().__init__(
-                    transport,
-                    extensions=extensions,
-                    timeout=timeout,
-                    init_timeout=init_timeout,
-                )
-
-        monkeypatch.setattr(connection, "Client", Recording)
-        with tolerate_unclosed_push_stream():
-            async with (
-                RestartableMcpServer() as mcp,
-                session_on(mcp, timeout=None) as session,
-            ):
-                await stop_under_open_feed(session, mcp)
-                await mcp.start()
-                _: HttpClient = await session.call(identity)
-        assert built == [(None, None), (None, None)]
-        assert connection_logs(capfire) == [(LOST, WARN, None), (REOPENED, INFO, 1)]
+    async def test_waits_for_an_answer_without_a_timeout(self) -> None:
+        async with RestartableMcpServer() as mcp:
+            held = await serve_holding(mcp)
+            held.hold(LIST_TOOLS)
+            async with Session.http(mcp.url) as client:
+                listing = asyncio.create_task(tool_names(client))
+                async with asyncio.timeout(EVENT_TIMEOUT):
+                    _ = await held.held.wait()
+                await asyncio.sleep(2 * STALL_TIMEOUT)
+                held.release()
+                async with asyncio.timeout(EVENT_TIMEOUT):
+                    names = await listing
+        assert names == {COMPLETE_TASK, PROCESS_TASK, FAIL_TASK}
 
     @pytest.mark.asyncio
     async def test_ends_an_unanswered_request_with_a_request_timeout(self) -> None:
