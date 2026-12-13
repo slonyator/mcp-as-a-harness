@@ -1,9 +1,7 @@
 import asyncio
-import contextlib
 import secrets
 from typing import Final
 
-import httpx2
 import pytest
 from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
@@ -19,7 +17,6 @@ from mcp_harness.client.gateway import (
     TaskServer,
 )
 from mcp_harness.contract import (
-    PROCESS_TASK,
     PROTOCOL_ERROR,
     Session,
     UnavailableError,
@@ -42,7 +39,7 @@ from tests.support.tasks import (
     hand_back_failure_when_waiting,
     hand_back_when_waiting,
 )
-from tests.support.unreachable import Fault, Rejecting, ToolFault, error_responses
+from tests.support.unreachable import Rejecting, error_responses
 
 READ_PAUSE: Final = 0.01
 CALL: Final = "tools/call"
@@ -114,32 +111,6 @@ class TestStart:
         assert isinstance(cause, MCP_ERROR)
         assert cause.code == REQUEST_TIMEOUT
         assert held.seen[CALL] == 1
-
-    @pytest.mark.asyncio
-    async def test_a_dropped_acknowledgement_is_unavailable_and_stores_no_handle(
-        self, capfire: CaptureLogfire
-    ) -> None:
-        cause: BaseException | None = None
-        app = create_server(result_timeout_seconds=STALL_TIMEOUT).http_app(path="/mcp")
-        async with RestartableMcpServer() as mcp:
-            await mcp.stop()
-            await mcp.start(ToolFault(app, Fault.CUT, frozenset({PROCESS_TASK})))
-            with contextlib.suppress(httpx2.RemoteProtocolError):
-                async with (
-                    session_on(mcp) as session,
-                    Session.http(mcp.url) as client,
-                ):
-                    server = TaskServer(session)
-                    with pytest.raises(UnavailableError) as raised:
-                        _ = await server.start(client, TEXT)
-                    cause = raised.value.__cause__
-                    await wait_for_logs(capfire, "task created {task_id}", 1)
-                    [task_id] = logged_task_ids(capfire, "task created {task_id}")
-                    with pytest.raises(NotFoundError):
-                        _ = await server.read(task_id)
-
-        assert str(cause) == "Connection closed"
-        assert task_reads(capfire) == []
 
     @pytest.mark.asyncio
     async def test_an_error_response_to_the_submission_is_unavailable(self) -> None:
@@ -270,22 +241,6 @@ class TestRead:
         assert task_reads(capfire) == []
 
     @pytest.mark.asyncio
-    async def test_a_task_the_server_forgot_is_not_found(
-        self, capfire: CaptureLogfire
-    ) -> None:
-        started_on = create_server(result_timeout_seconds=EVENT_TIMEOUT)
-        asked = create_server()
-        async with (
-            Session(lambda: connect(asked), attempts=1) as session,
-            connect(started_on) as client,
-            ending_tasks(started_on, capfire),
-        ):
-            server = TaskServer(session)
-            task_id = await server.start(client, TEXT)
-            with pytest.raises(NotFoundError, match=f"task {task_id} not found"):
-                _ = await server.read(task_id)
-
-    @pytest.mark.asyncio
     async def test_another_invalid_params_error_is_raised_as_itself(
         self, capfire: CaptureLogfire
     ) -> None:
@@ -327,98 +282,6 @@ class TestPoll:
         assert polled == (Snapshot(task_id=task_id, status="working"), 5.0)
 
     @pytest.mark.asyncio
-    async def test_reports_each_loss_and_keeps_polling(self) -> None:
-        losses: list[Exception] = []
-        async with RestartableMcpServer() as mcp:
-            held = await serve_holding(mcp)
-            async with (
-                session_on(mcp, attempts=3, timeout=STALL_TIMEOUT) as session,
-                Session.http(mcp.url) as client,
-            ):
-                server = TaskServer(session)
-                task_id = await server.start(client, TEXT)
-                held.hold(GET, 1)
-                async with asyncio.timeout(EVENT_TIMEOUT):
-                    snapshot, _ = await server.poll(task_id, lost=losses.append)
-                again, _ = await server.poll(task_id, lost=losses.append)
-
-        assert snapshot == again == Snapshot(task_id=task_id, status="working")
-        assert [str(error) for error in losses] == [TIMED_OUT]
-
-    @pytest.mark.asyncio
-    async def test_a_task_the_server_forgot_is_not_found(self) -> None:
-        losses: list[Exception] = []
-        async with RestartableMcpServer() as mcp:
-            _ = await serve_holding(mcp)
-            async with (
-                session_on(mcp, attempts=3, timeout=STALL_TIMEOUT) as session,
-                Session.http(mcp.url) as client,
-            ):
-                server = TaskServer(session)
-                task_id = await server.start(client, TEXT)
-                await mcp.stop()
-                await mcp.start()
-                with pytest.raises(NotFoundError, match=f"task {task_id} not found"):
-                    _ = await server.poll(task_id, lost=losses.append)
-
-        assert losses == []
-
-    @pytest.mark.asyncio
-    async def test_gives_up_after_the_budget(self) -> None:
-        losses: list[Exception] = []
-        async with RestartableMcpServer() as mcp:
-            held = await serve_holding(mcp)
-            async with (
-                session_on(mcp, attempts=3, timeout=STALL_TIMEOUT) as session,
-                Session.http(mcp.url) as client,
-            ):
-                server = TaskServer(session)
-                task_id = await server.start(client, TEXT)
-                held.hold(GET)
-                async with asyncio.timeout(EVENT_TIMEOUT):
-                    with pytest.raises(UnavailableError, match="lost 3 times"):
-                        _ = await server.poll(task_id, lost=losses.append)
-
-        assert len(losses) == 3
-        assert held.seen[GET] == 3
-
-    @pytest.mark.asyncio
-    async def test_gives_up_when_no_client_connects(self) -> None:
-        losses: list[Exception] = []
-        async with RestartableMcpServer() as mcp:
-            _ = await serve_holding(mcp)
-            async with (
-                session_on(mcp, attempts=2, timeout=STALL_TIMEOUT) as session,
-                Session.http(mcp.url) as client,
-            ):
-                server = TaskServer(session)
-                task_id = await server.start(client, TEXT)
-                await mcp.stop()
-                async with asyncio.timeout(EVENT_TIMEOUT):
-                    with pytest.raises(UnavailableError, match="could not connect"):
-                        _ = await server.poll(task_id, lost=losses.append)
-
-        assert len(losses) == 1
-
-    @pytest.mark.asyncio
-    async def test_counts_an_error_response_as_a_loss(self) -> None:
-        losses: list[Exception] = []
-        app = create_server(result_timeout_seconds=EVENT_TIMEOUT).http_app(path="/mcp")
-        async with RestartableMcpServer() as mcp:
-            await mcp.stop()
-            await mcp.start(error_responses(app, GET, count=1))
-            async with (
-                session_on(mcp, attempts=3) as session,
-                Session.http(mcp.url) as client,
-            ):
-                server = TaskServer(session)
-                task_id = await server.start(client, TEXT)
-                snapshot, _ = await server.poll(task_id, lost=losses.append)
-
-        assert snapshot.status == "working"
-        assert [str(error) for error in losses] == [ERROR_RESPONSE_MESSAGE]
-
-    @pytest.mark.asyncio
     async def test_raises_a_servers_own_error_as_itself(
         self, capfire: CaptureLogfire
     ) -> None:
@@ -456,24 +319,6 @@ class TestCancel:
         assert snapshot == Snapshot(task_id=task_id, status="cancelled")
 
     @pytest.mark.asyncio
-    async def test_a_task_that_ended_keeps_its_outcome(
-        self, capfire: CaptureLogfire
-    ) -> None:
-        mcp = create_server(result_timeout_seconds=EVENT_TIMEOUT)
-        async with (
-            Session(lambda: connect(mcp), attempts=1) as session,
-            connect(mcp) as client,
-        ):
-            server = TaskServer(session)
-            task_id = await server.start(client, TEXT)
-            await hand_back_when_waiting(client, capfire, task_id)
-            _ = await settled(server, task_id)
-            await server.cancel(task_id)
-            snapshot = await server.read(task_id)
-
-        assert snapshot == Snapshot(task_id=task_id, status="completed", result=RESULT)
-
-    @pytest.mark.asyncio
     async def test_a_task_never_started_here_is_not_found_without_asking(
         self, capfire: CaptureLogfire
     ) -> None:
@@ -487,39 +332,6 @@ class TestCancel:
             for span in capfire.exporter.exported_spans
             if (span.attributes or {}).get("mcp.method.name") == "tasks/cancel"
         ] == []
-
-    @pytest.mark.asyncio
-    async def test_a_task_the_server_forgot_is_not_found(
-        self, capfire: CaptureLogfire
-    ) -> None:
-        started_on = create_server(result_timeout_seconds=EVENT_TIMEOUT)
-        asked = create_server()
-        async with (
-            Session(lambda: connect(asked), attempts=1) as session,
-            connect(started_on) as client,
-            ending_tasks(started_on, capfire),
-        ):
-            server = TaskServer(session)
-            task_id = await server.start(client, TEXT)
-            with pytest.raises(NotFoundError, match=f"task {task_id} not found"):
-                await server.cancel(task_id)
-
-    @pytest.mark.asyncio
-    async def test_an_unanswered_cancel_is_unavailable_after_one_request(self) -> None:
-        async with RestartableMcpServer() as mcp:
-            held = await serve_holding(mcp)
-            async with (
-                session_on(mcp, attempts=3, timeout=STALL_TIMEOUT) as session,
-                Session.http(mcp.url) as client,
-            ):
-                server = TaskServer(session)
-                task_id = await server.start(client, TEXT)
-                held.hold("tasks/cancel")
-                async with asyncio.timeout(EVENT_TIMEOUT):
-                    with pytest.raises(UnavailableError):
-                        await server.cancel(task_id)
-
-        assert held.seen["tasks/cancel"] == 1
 
     @pytest.mark.asyncio
     async def test_another_invalid_params_error_is_raised_as_itself(

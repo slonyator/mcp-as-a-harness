@@ -34,7 +34,6 @@ SUBMISSION: Final = TypeAdapter(Receipt)
 GET: Final = "tasks/get"
 CANCEL: Final = "tasks/cancel"
 LOST_LOG: Final = "task connection lost {task_id}"
-RESULT_LOG: Final = "task result {task_id}"
 FAILED_LOG: Final = "task result failed {task_id}"
 CANCELLED_LOG: Final = "task cancelled {task_id}"
 SETTLE: Final = 0.3
