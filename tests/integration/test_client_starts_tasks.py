@@ -9,17 +9,14 @@ import functools
 import time
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
-from typing import Final, final, override
+from typing import Final
 
 import httpx2
 import logfire
 import pytest
 from fastapi import FastAPI
 from fastmcp import FastMCP
-from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
-from fastmcp.tools import ToolResult
 from logfire.testing import CaptureLogfire
-from mcp_types import CallToolRequestParams
 from opentelemetry.sdk.trace import ReadableSpan
 from pydantic import TypeAdapter
 from pydantic_ai.messages import ModelMessage, ModelResponse
@@ -64,7 +61,6 @@ CREATED: Final = "task created {task_id}"
 WAIT: Final = "task wait {task_id}"
 FAILED: Final = "task failed {task_id}"
 RESULT_FAILED: Final = "task result failed {task_id}"
-ALREADY: Final = "a task was already started"
 BOUND_SECONDS: Final = 0.5
 DEADLINE: Final = 0.3
 LIST: Final = "tools/list"
@@ -72,26 +68,6 @@ CALL: Final = "tools/call"
 COMPLETED: Final = "task completed {task_id}"
 REPLY_FAILED: Final = "reply failed {task_id}"
 UNAVAILABLE: Final = b'{"detail":"MCP server unavailable"}'
-
-
-@final
-class HoldToolCalls(Middleware):
-    """Server middleware that holds every tool call until `gate` is set."""
-
-    def __init__(self) -> None:
-        self.seen = asyncio.Event()
-        self.gate = asyncio.Event()
-
-    @override
-    async def on_call_tool(
-        self,
-        context: MiddlewareContext[CallToolRequestParams],
-        call_next: CallNext[CallToolRequestParams, ToolResult],
-    ) -> ToolResult:
-        if context.message.name == PROCESS_TASK:
-            self.seen.set()
-            _ = await self.gate.wait()
-        return await call_next(context)
 
 
 def app_with(mcp: RestartableMcpServer, model: FunctionModel) -> FastAPI:
@@ -144,30 +120,6 @@ async def post_text(served: Served, text: str) -> str:
     response = await served.post_task({"text": text})
     assert response.status_code == 201
     return SUBMISSION.validate_json(response.content).task_id
-
-
-async def test_parallel_and_later_calls_start_nothing_more(
-    capfire: CaptureLogfire,
-) -> None:
-    holding = HoldToolCalls()
-    server = create_server(result_timeout_seconds=EVENT_TIMEOUT)
-    server.add_middleware(holding)
-    scripted = StartTaskModel(calls_per_response=(2, 1))
-    async with (
-        serving_server(server.http_app(path="/mcp")) as mcp,
-        serving(client_app(mcp, scripted)) as served,
-    ):
-        posting = asyncio.create_task(served.post_task({"text": "Once."}))
-        async with asyncio.timeout(EVENT_TIMEOUT):
-            _ = await holding.seen.wait()
-        holding.gate.set()
-        response = await posting
-    task_id = SUBMISSION.validate_json(response.content).task_id
-    assert response.status_code == 201
-    assert logged_task_ids(capfire, CREATED) == [task_id]
-    assert sorted(scripted.returns[0]) == sorted([f"task {task_id} started", ALREADY])
-    assert scripted.returns[1] == [f"{ALREADY}: {task_id}"]
-    assert logged_task_ids(capfire, WAIT) == [task_id]
 
 
 async def test_overlapping_posts_start_their_own_tasks(

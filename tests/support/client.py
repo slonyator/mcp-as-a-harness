@@ -52,11 +52,9 @@ LOST: Final = "MCP connection lost"
 REOPENED: Final = "MCP connection reopened"
 INFO: Final = 9
 WARN: Final = 13
-ERROR: Final = 17
 LOG_POLL_SECONDS: Final = 0.01
 RESULT: Final = TaskResult(summary="Done.", keywords=["one", "two", "three"])
 REQUEST_SPAN: Final = "GET /events"
-POLL_SPAN: Final = "MCP send events/poll task.completed"
 INSTRUMENTATION: Final = "opentelemetry.instrumentation.fastapi"
 RESPONSE = TypeAdapter(ModelResponse)
 type BeforeToolCall = Callable[[str], Awaitable[None]]
@@ -95,13 +93,6 @@ def logged_task_ids(capfire: CaptureLogfire, template: str) -> list[str]:
         for log in logs(capfire, template)
         if log.attributes is not None
     ]
-
-
-@contextmanager
-def instrumented(app: FastAPI) -> Generator[None]:
-    """Trace the app's requests as `__main__` does."""
-    with logfire.instrument_fastapi(app):
-        yield
 
 
 def request_spans(
@@ -145,24 +136,6 @@ def instrumentation_undone(monkeypatch: pytest.MonkeyPatch) -> Generator[None]:
         yield
 
 
-def assert_request_span_holds_its_subscription(capfire: CaptureLogfire) -> None:
-    """One finished request span is the parent of its subscription's first poll."""
-    [request] = request_spans(capfire)
-    context = request.get_span_context()
-    assert context is not None
-    [poll] = [
-        span
-        for span in capfire.exporter.exported_spans
-        if span.name == POLL_SPAN
-        and span.parent is not None
-        and (span.parent.span_id == context.span_id)
-        and (span.attributes is not None)
-        and (span.attributes.get("logfire.span_type") == "span")
-    ]
-    assert poll.parent is not None
-    assert poll.parent.trace_id == context.trace_id
-
-
 def connection_logs(
     capfire: CaptureLogfire,
 ) -> list[tuple[str, AttributeValue, AttributeValue | None]]:
@@ -176,17 +149,6 @@ def connection_logs(
         for span in capfire.exporter.exported_spans
         if span.name in {LOST, REOPENED} and span.attributes is not None
     ]
-
-
-def tool_call(tool_name: str, arguments: Mapping[str, JsonValue]) -> ModelResponse:
-    part: dict[str, JsonValue] = {
-        "part_kind": "tool-call",
-        "tool_name": tool_name,
-        "args": dict(arguments),
-    }
-    parts: list[JsonValue] = [part]
-    response: dict[str, JsonValue] = {"parts": parts}
-    return RESPONSE.validate_python(response)
 
 
 def tool_calls(
