@@ -15,7 +15,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-mcp-server = []
+mcp-server = ["starlette==1.10.0"]
 client-agent = [
     "anyio==4.16.0",
     "fastapi==0.165.0",

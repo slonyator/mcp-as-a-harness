@@ -20,7 +20,7 @@ from mcp_harness.contract import (
 )
 from mcp_harness.server_agent import __main__ as entry
 from tests.conftest import collect, tolerate_unclosed_push_stream
-from tests.spans import error_records, exception_types, is_error
+from tests.spans import error_records, exception_types, is_error, logs, span_context
 from tests.support.client import WARN, logged_task_ids, wait_for_logs
 from tests.support.http_server import RestartableMcpServer
 from tests.support.server_agent import (
@@ -38,6 +38,7 @@ pytestmark = [
     ),
 ]
 
+EVENT_TASK: Final = "event agent task {task_id}"
 STREAM: Final = "MCP send events/stream task.created"
 
 
@@ -63,11 +64,15 @@ async def test_a_server_restart_under_the_event_agent_is_a_warning(
             event_agent(mcp, RecordingModel().agent()),
         ):
             await wait_for_logs(capfire, "subscribed to {event_type}", 1)
+            first = await started(mcp, "Before the restart.")
+            await wait_for_completed(capfire, first)
+            await wait_for_logs(capfire, EVENT_TASK, 1)
             await mcp.stop()
             await mcp.start()
             await wait_for_pending(capfire, STREAM, 2)
             task_id = await started(mcp, "After the restart.")
             await wait_for_completed(capfire, task_id)
+            await wait_for_logs(capfire, EVENT_TASK, 2)
     [lost] = [
         span
         for span in stream_spans(capfire, STREAM)
@@ -77,7 +82,17 @@ async def test_a_server_restart_under_the_event_agent_is_a_warning(
     assert (lost.attributes or {}).get("logfire.level_num") == WARN
     assert lost.status.status_code is StatusCode.UNSET
     assert exception_types(lost) == []
-    assert logged_task_ids(capfire, "task completed {task_id}") == [task_id]
+    assert logged_task_ids(capfire, "task completed {task_id}") == [first, task_id]
+    roots = logs(capfire, EVENT_TASK)
+    assert [(root.attributes or {}).get("task_id") for root in roots] == [
+        first,
+        task_id,
+    ]
+    assert all(root.parent is None for root in roots)
+    traces = {span_context(root).trace_id for root in roots}
+    assert len(traces) == 2
+    [reopened] = [span for span in stream_spans(capfire, STREAM) if span is not lost]
+    assert span_context(reopened).trace_id not in traces
 
 
 async def test_an_unknown_event_on_the_stream_stays_an_error(

@@ -1,8 +1,12 @@
 """Serve the MCP server over Streamable HTTP."""
 
+import asyncio
 import os
 from collections.abc import Mapping
-from typing import Final
+from typing import Final, cast
+
+from starlette.middleware import Middleware
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from mcp_harness import telemetry
 from mcp_harness.mcp_server import create_server
@@ -43,13 +47,41 @@ def read_result_timeout(environ: Mapping[str, str]) -> float:
     return value
 
 
+def _drain_on_lifespan(app: ASGIApp) -> ASGIApp:
+    """Drain after transport shutdown, before Uvicorn replays its signal."""
+
+    async def wrapped(scope: Scope, receive: Receive, send: Send) -> None:
+        if cast("str", scope["type"]) != "lifespan":
+            await app(scope, receive, send)
+            return
+
+        async def send_after_drain(message: Message) -> None:
+            if cast("str", message["type"]) in (
+                "lifespan.shutdown.complete",
+                "lifespan.shutdown.failed",
+            ):
+                await asyncio.to_thread(telemetry.flush)
+            await send(message)
+
+        await app(scope, receive, send_after_drain)
+
+    return wrapped
+
+
 def main() -> None:
     """Configure telemetry, then serve Streamable HTTP until stopped."""
     telemetry.configure("mcp-server", distributed_tracing=True)
     host = os.environ.get("MCP_HARNESS_HOST", DEFAULT_HOST)
     server = create_server(result_timeout_seconds=read_result_timeout(os.environ))
+    middleware = [Middleware(_drain_on_lifespan)]
     with telemetry.ExpectedOutcomes(EXPECTED_OUTCOMES):
-        server.run(transport="http", host=host, port=PORT, path=PATH)
+        server.run(
+            transport="http",
+            host=host,
+            port=PORT,
+            path=PATH,
+            middleware=middleware,
+        )
 
 
 if __name__ == "__main__":

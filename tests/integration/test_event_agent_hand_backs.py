@@ -24,7 +24,14 @@ from mcp_harness.mcp_server import create_server
 from mcp_harness.server_agent import __main__ as entry
 from mcp_harness.server_agent.tasks import Agent
 from tests.conftest import tolerate_unclosed_push_stream
-from tests.spans import error_records, exception_types, finished, is_error, logs
+from tests.spans import (
+    descends_from,
+    error_records,
+    exception_types,
+    finished,
+    is_error,
+    logs,
+)
 from tests.support.client import WARN, wait_for_logs
 from tests.support.hand_backs import faulty_app
 from tests.support.http_server import RestartableMcpServer
@@ -150,6 +157,12 @@ async def test_a_failed_run_is_handed_back_and_exports_one_error(
     ):
         task = await start_task(client, "Will fail.")
         outcome = outcome_of(await ended(task))
+        await wait_for_logs(capfire, "event agent task {task_id}", 1)
+    [root] = logs(capfire, "event agent task {task_id}")
+    [hand_back] = client_spans(capfire, "tools/call fail_task")
+    assert root.parent is None
+    assert (root.attributes or {}).get("task_id") == task.task_id
+    assert descends_from(capfire, hand_back, root)
     assert outcome.is_error
     assert outcome.text == text
     [failed] = error_records(capfire)
@@ -157,6 +170,9 @@ async def test_a_failed_run_is_handed_back_and_exports_one_error(
         "task failed {task_id}"
     )
     assert exception_types(failed) == ["RuntimeError"]
+    [run] = logs(capfire, "agent run {task_id}")
+    assert descends_from(capfire, run, root)
+    assert descends_from(capfire, failed, root)
     for name in RUN_SPANS:
         [span] = finished(capfire, name)
         assert_warning(span)

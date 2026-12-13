@@ -9,6 +9,7 @@ services:
       MCP_HARNESS_HOST: 0.0.0.0
       MCP_HARNESS_RESULT_TIMEOUT_SECONDS: ${MCP_HARNESS_RESULT_TIMEOUT_SECONDS:-300}
       LOGFIRE_TOKEN: ${LOGFIRE_TOKEN:-}
+    init: true
     networks: [harness]
 
   client-agent:
