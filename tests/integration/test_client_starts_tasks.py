@@ -193,6 +193,7 @@ async def test_overlapping_posts_start_their_own_tasks(
     ids = [SUBMISSION.validate_json(r.content).task_id for r in (first, second)]
     assert [first.status_code, second.status_code] == [201, 201]
     assert len(set(ids)) == 2
+    assert sorted(scripted.prompts) == ["First.", "Second."]
     assert sorted(logged_task_ids(capfire, CREATED)) == sorted(ids)
     requests = request_spans(capfire, "POST /tasks")
     assert len(requests) == 2
@@ -390,6 +391,7 @@ async def test_a_stalled_discovery_gets_503_without_error(
     assert_unavailable_without_error(capfire, response)
     assert DEADLINE <= elapsed < EVENT_TIMEOUT
     assert scripted.prompts == []
+    assert finished(capfire, "invoke_agent") == []
 
 
 @pytest.mark.usefixtures("pydantic_ai_instrumented", "short_deadline")
