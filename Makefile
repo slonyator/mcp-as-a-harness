@@ -34,7 +34,14 @@ endif
 
 .PHONY: e2e
 e2e:
-	MCP_HARNESS_E2E=1 uv run --locked --all-extras pytest tests/e2e --no-cov -p no:cacheprovider -o log_cli=true -o log_cli_level=INFO
+	@branch="$$(git rev-parse --abbrev-ref HEAD)"; \
+	run_id="$$(uv run --locked python -m tests.run_id "$$branch" "$$(git rev-parse --short HEAD)")" || exit $$?; \
+	echo "e2e run $$run_id started $$(date -u +%FT%TZ)"; \
+	status=0; \
+	MCP_HARNESS_E2E=1 TELEMETRY_RUN_ID="$$run_id" OTEL_RESOURCE_ATTRIBUTES="test.run_id=$$run_id" \
+	  uv run --locked --all-extras pytest tests/e2e --no-cov -p no:cacheprovider -o log_cli=true -o log_cli_level=INFO || status=$$?; \
+	echo "e2e run $$run_id finished $$(date -u +%FT%TZ)"; \
+	exit $$status
 
 .PHONY: test-telemetry
 TELEMETRY_TESTS ?= tests/integration
