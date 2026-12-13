@@ -31,7 +31,7 @@ class Listener[TransportT: ClientTransport]:
         Raises:
             UnavailableError: The session is gone for good.
         """
-        feed = await self._session.follow(TASK_CREATED, on_loss="resume")
+        feed = await self._session.follow(TASK_CREATED)
         announcing = asyncio.create_task(self._announce(feed))
         try:
             async with aclosing(aiter(feed)) as stream:

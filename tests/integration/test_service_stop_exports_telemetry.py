@@ -201,7 +201,7 @@ async def test_mcp_server_flushes_after_closing_an_open_event_stream(
             pytest.raises(MCP_ERROR) as unknown,
         ):
             _ = await known_by_id(client, "unknown-on-stop").status()
-        feed = await session.follow(TASK_CREATED, on_loss="resume")
+        feed = await session.follow(TASK_CREATED)
         events = feed.__aiter__()
         receiver = asyncio.create_task(anext(events))
         await feed.wait_active()
@@ -297,7 +297,7 @@ async def test_event_agent_cancels_a_held_model_and_flushes_clean_spans(
                 ),
             )
         ):
-            feed = await session.follow(TASK_CREATED, on_loss="resume")
+            feed = await session.follow(TASK_CREATED)
             received = asyncio.create_task(anext(feed.__aiter__()))
             await feed.wait_active()
         task = await start_task(client, "Hold until SIGTERM.")

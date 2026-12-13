@@ -11,20 +11,17 @@ from contextlib import (
 from functools import partial
 from typing import Final, final
 
-import pytest
 from fastmcp import Client
 from fastmcp.client.transports import ClientTransport, StreamableHttpTransport
 from fastmcp_events import (
     EventOccurrence,
     EventsClientExtension,
-    EventSubscription,
-    models,
 )
 from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.util.types import AttributeValue
 from starlette.applications import Starlette
 
-from mcp_harness.contract import TASK_CREATED, connection, subscribe, task_created_from
+from mcp_harness.contract import TASK_CREATED, subscribe, task_created_from
 from mcp_harness.contract.connection import LOST_ERRORS, Session
 from mcp_harness.mcp_server import create_server
 from tests.conftest import EVENT_TIMEOUT, tolerate_unclosed_push_stream
@@ -212,58 +209,6 @@ class Sleeps:
 async def next_id(occurrences: AsyncGenerator[EventOccurrence]) -> str:
     async with asyncio.timeout(EVENT_TIMEOUT):
         return task_created_from(await anext(occurrences)).task_id
-
-
-@final
-class HeldPosition:
-    """Connections whose first client keeps its first answer until `release`.
-
-    The first request of that client is `follow`'s poll for the position.
-    """
-
-    def __init__(
-        self, mcp: RestartableMcpServer, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        self.mcp = mcp
-        self.monkeypatch = monkeypatch
-        self.clients: list[HttpClient] = []
-        self.answered = asyncio.Event()
-        self.release = asyncio.Event()
-
-    @asynccontextmanager
-    async def connect(self) -> AsyncGenerator[HttpClient]:
-        async with worker(self.mcp) as client:
-            if not self.clients:
-                self.hold_next_answer(client)
-            self.clients.append(client)
-            yield client
-
-    def hold_next_answer(self, client: HttpClient) -> None:
-        async def held(
-            request: models.PollEventsRequest,
-            result_type: type[models.PollEventsResult],
-        ) -> models.PollEventsResult:
-            self.monkeypatch.delattr(client.session, "send_request")
-            answer = await client.session.send_request(request, result_type)
-            self.answered.set()
-            _ = await self.release.wait()
-            return answer
-
-        self.monkeypatch.setattr(client.session, "send_request", held)
-
-
-def record_subscribers(monkeypatch: pytest.MonkeyPatch) -> list[HttpClient]:
-    """The clients `follow` feeds subscribe on from now, in order."""
-    subscribed: list[HttpClient] = []
-
-    def record(
-        client: HttpClient, event_type: str, *, cursor: str | None
-    ) -> EventSubscription:
-        subscribed.append(client)
-        return subscribe(client, event_type, cursor=cursor)
-
-    monkeypatch.setattr(connection, "subscribe", record)
-    return subscribed
 
 
 def holding_app() -> tuple[Unanswered, Starlette]:

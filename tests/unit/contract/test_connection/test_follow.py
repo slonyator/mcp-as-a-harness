@@ -15,8 +15,6 @@ from mcp_harness.contract import (
 from mcp_harness.contract.connection import (
     ERROR_RESPONSE_MESSAGE,
     PROTOCOL_ERROR,
-    Loss,
-    Session,
     UnavailableError,
 )
 from tests.conftest import EVENT_TIMEOUT, tolerate_unclosed_push_stream
@@ -33,7 +31,6 @@ from tests.support.client import (
 from tests.support.http_server import RestartableMcpServer
 from tests.support.sessions import (
     POLL_SECONDS,
-    HeldPosition,
     HttpClient,
     Sleeps,
     close,
@@ -41,10 +38,8 @@ from tests.support.sessions import (
     drain,
     identity,
     next_id,
-    record_subscribers,
     session_and_worker,
     session_on,
-    stop_under_open_feed,
     worker,
 )
 from tests.support.streams import Ending, ErrorResponding, Failing, Rejecting
@@ -87,27 +82,6 @@ class TestFollow:
         assert connection_logs(capfire) == [(LOST, WARN, None), (REOPENED, INFO, 2)]
 
     @pytest.mark.asyncio
-    async def test_retries_every_interval_while_the_server_stays_away(
-        self, capfire: CaptureLogfire
-    ) -> None:
-        with tolerate_unclosed_push_stream():
-            async with RestartableMcpServer() as mcp:
-                sleeps = Sleeps(mcp, starts_at=3)
-                async with session_on(mcp, sleep=sleeps) as session:
-                    feed = await session.follow(TASK_CREATED, on_loss="retry")
-                    occurrences = aiter(feed)
-                    waiting = asyncio.create_task(next_id(occurrences))
-                    await asyncio.sleep(POLL_SECONDS)
-                    await mcp.stop()
-                    await wait_for_logs(capfire, REOPENED, 1)
-                    async with worker(mcp) as other:
-                        after = await created_task_id(other, "After.")
-                    received = await waiting
-                    await close(occurrences)
-        assert received == after
-        assert sleeps.seconds == [1.0, 1.0, 1.0]
-
-    @pytest.mark.asyncio
     async def test_raises_when_unreachable_and_continues_from_the_cursor(
         self,
     ) -> None:
@@ -130,58 +104,20 @@ class TestFollow:
         assert received == after
 
     @pytest.mark.asyncio
-    async def test_ends_when_the_server_is_lost_and_the_loss_is_to_end(self) -> None:
-        with tolerate_unclosed_push_stream():
-            async with RestartableMcpServer() as mcp, session_on(mcp) as session:
-                await stop_under_open_feed(session, mcp)
-
-    @pytest.mark.asyncio
-    async def test_ends_when_its_server_is_lost_before_the_first_subscription(
-        self, capfire: CaptureLogfire
+    async def test_continues_after_the_last_occurrence_when_iterated_again(
+        self,
     ) -> None:
-        with tolerate_unclosed_push_stream():
-            async with RestartableMcpServer() as mcp, session_on(mcp) as session:
-                feed = await session.follow(TASK_CREATED, on_loss="end")
-                await stop_under_open_feed(session, mcp)
-                await mcp.start()
-                async with asyncio.timeout(EVENT_TIMEOUT):
-                    await drain(aiter(feed))
-        assert REOPENED not in {name for name, _, _ in connection_logs(capfire)}
-
-    @pytest.mark.asyncio
-    async def test_ends_when_its_client_is_replaced_while_the_position_is_pending(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        subscribed = record_subscribers(monkeypatch)
-        with tolerate_unclosed_push_stream():
-            async with RestartableMcpServer() as mcp:
-                held = HeldPosition(mcp, monkeypatch)
-                async with Session(held.connect, attempts=1) as session:
-                    following = asyncio.create_task(
-                        session.follow(TASK_CREATED, on_loss="end")
-                    )
-                    async with asyncio.timeout(EVENT_TIMEOUT):
-                        _ = await held.answered.wait()
-                    await stop_under_open_feed(session, mcp)
-                    await mcp.start()
-                    replacement = await session.call(identity)
-                    held.release.set()
-                    feed = await following
-                    async with asyncio.timeout(EVENT_TIMEOUT):
-                        await drain(aiter(feed))
-        assert replacement is not held.clients[0]
-        assert subscribed == []
-
-    @pytest.mark.asyncio
-    async def test_continues_from_a_given_cursor(self) -> None:
         async with session_and_worker() as (session, other):
-            start = (await session.follow(TASK_CREATED)).cursor
-            missed = await created_task_id(other, "Missed.")
-            feed = await session.follow(TASK_CREATED, cursor=start)
-            occurrences = aiter(feed)
-            received = await next_id(occurrences)
-            await close(occurrences)
-        assert received == missed
+            feed = await session.follow(TASK_CREATED)
+            first = aiter(feed)
+            _ = await created_task_id(other, "One.")
+            _ = await next_id(first)
+            await close(first)
+            second = await created_task_id(other, "Two.")
+            again = aiter(feed)
+            received = await next_id(again)
+            await close(again)
+        assert received == second
 
     @pytest.mark.parametrize("stream", [Ending, Failing])
     @pytest.mark.asyncio
@@ -229,42 +165,22 @@ class TestFollow:
         assert resubscribed.attributes["event_type"] == TASK_CREATED
         assert len(failures) == (1 if stream is Failing else 0)
 
-    @pytest.mark.parametrize("on_loss", ["end", "retry"])
-    @pytest.mark.parametrize("stream", [Ending, Failing])
-    @pytest.mark.asyncio
-    async def test_passes_a_dropped_stream_on_unless_the_loss_is_to_resume(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-        stream: type[Ending[StreamableHttpTransport]],
-        on_loss: Loss,
-    ) -> None:
-        monkeypatch.setattr(connection, "subscribe", stream)
-        async with RestartableMcpServer() as mcp, session_on(mcp) as session:
-            feed = await session.follow(TASK_CREATED, on_loss=on_loss)
-            if stream is Failing:
-                with pytest.raises(RuntimeError, match="stream dropped"):
-                    await drain(aiter(feed))
-            else:
-                await drain(aiter(feed))
-
-    @pytest.mark.parametrize("on_loss", ["end", "resume", "retry"])
     @pytest.mark.asyncio
     async def test_raises_a_protocol_error_of_its_stream_on_a_connected_client(
-        self, monkeypatch: pytest.MonkeyPatch, on_loss: Loss
+        self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setattr(connection, "subscribe", Rejecting)
         async with RestartableMcpServer() as mcp, session_on(mcp) as session:
-            feed = await session.follow(TASK_CREATED, on_loss=on_loss)
+            feed = await session.follow(TASK_CREATED)
             with pytest.raises(
                 connection.PROTOCOL_ERROR, match="events/stream rejected"
             ):
                 async with asyncio.timeout(EVENT_TIMEOUT):
                     await drain(aiter(feed))
 
-    @pytest.mark.parametrize("on_loss", ["resume", "end"])
     @pytest.mark.asyncio
     async def test_raises_an_error_response_on_its_stream(
-        self, monkeypatch: pytest.MonkeyPatch, capfire: CaptureLogfire, on_loss: Loss
+        self, monkeypatch: pytest.MonkeyPatch, capfire: CaptureLogfire
     ) -> None:
         subscribed: list[HttpClient] = []
 
@@ -277,7 +193,7 @@ class TestFollow:
         monkeypatch.setattr(connection, "subscribe", answered_with_an_error_response)
         async with RestartableMcpServer() as mcp, session_on(mcp) as session:
             first = await session.call(identity)
-            feed = await session.follow(TASK_CREATED, on_loss=on_loss)
+            feed = await session.follow(TASK_CREATED)
             with pytest.raises(PROTOCOL_ERROR, match=ERROR_RESPONSE_MESSAGE):
                 async with asyncio.timeout(EVENT_TIMEOUT):
                     await drain(aiter(feed))
@@ -287,18 +203,29 @@ class TestFollow:
         assert current is first
 
     @pytest.mark.asyncio
-    async def test_ends_when_its_stream_fails_with_a_lost_client(
+    async def test_resumes_when_its_stream_fails_with_a_lost_client(
         self, monkeypatch: pytest.MonkeyPatch, capfire: CaptureLogfire
     ) -> None:
+        failed: list[Failing[StreamableHttpTransport]] = []
 
-        def failing_after_loss(
+        def failing_once_after_loss(
             client: HttpClient, event_type: str, *, cursor: str | None
-        ) -> Failing[StreamableHttpTransport]:
+        ) -> EventSubscription | Failing[StreamableHttpTransport]:
+            if failed:
+                return subscribe(client, event_type, cursor=cursor)
             monkeypatch.setattr(client, "is_connected", disconnected)
-            return Failing(client, event_type, cursor=cursor)
+            failed.append(Failing(client, event_type, cursor=cursor))
+            return failed[0]
 
-        monkeypatch.setattr(connection, "subscribe", failing_after_loss)
-        async with RestartableMcpServer() as mcp, session_on(mcp) as session:
-            feed = await session.follow(TASK_CREATED, on_loss="end")
-            await drain(aiter(feed))
-        assert connection_logs(capfire) == [(LOST, WARN, None)]
+        monkeypatch.setattr(connection, "subscribe", failing_once_after_loss)
+        with tolerate_unclosed_push_stream():
+            async with RestartableMcpServer() as mcp, session_on(mcp) as session:
+                occurrences = aiter(await session.follow(TASK_CREATED))
+                waiting = asyncio.create_task(next_id(occurrences))
+                await wait_for_logs(capfire, REOPENED, 1)
+                async with worker(mcp) as other:
+                    after = await created_task_id(other, "After.")
+                received = await waiting
+                await close(occurrences)
+        assert received == after
+        assert connection_logs(capfire) == [(LOST, WARN, None), (REOPENED, INFO, 1)]
