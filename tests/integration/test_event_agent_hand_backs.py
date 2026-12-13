@@ -93,6 +93,16 @@ def client_spans(capfire: CaptureLogfire, name: str) -> list[ReadableSpan]:
     ]
 
 
+def hand_back_records(capfire: CaptureLogfire) -> list[ReadableSpan]:
+    return [
+        span
+        for span in capfire.exporter.exported_spans
+        if str((span.attributes or {}).get("logfire.msg_template")).startswith(
+            "hand-back"
+        )
+    ]
+
+
 def code(span: ReadableSpan) -> str | None:
     value = (span.attributes or {}).get("rpc.response.status_code")
     return None if value is None else str(value)
@@ -173,6 +183,7 @@ async def test_a_failed_run_is_handed_back_and_exports_one_error(
     [run] = logs(capfire, "agent run {task_id}")
     assert descends_from(capfire, run, root)
     assert descends_from(capfire, failed, root)
+    assert hand_back_records(capfire) == []
     for name in RUN_SPANS:
         [span] = finished(capfire, name)
         assert_warning(span)
@@ -293,6 +304,10 @@ async def test_a_rejected_hand_back_is_a_warning(capfire: CaptureLogfire) -> Non
     assert outcome.structured_content == EARLIER
     [rejected] = logs(capfire, "hand-back rejected {task_id}")
     assert (rejected.attributes or {}).get("logfire.level_num") == WARN
+    assert (rejected.attributes or {}).get("task_id") == task.task_id
+    assert (rejected.attributes or {}).get("reason") == (
+        f"task {task.task_id} is not waiting"
+    )
     assert_warning(failed_hand_back(capfire, COMPLETE))
     assert error_names(capfire) == []
 

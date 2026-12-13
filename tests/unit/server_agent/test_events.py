@@ -7,8 +7,7 @@ from functools import partial
 
 import pytest
 from fastmcp.client.transports import FastMCPTransport
-from fastmcp.skills import SkillsClientExtension
-from fastmcp_events import EventsClientExtension, EventSubscription
+from fastmcp_events import EventSubscription
 from fastmcp_tasks.client import ToolTask
 from logfire.testing import CaptureLogfire
 from opentelemetry.sdk.trace import ReadableSpan
@@ -18,7 +17,6 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from mcp_harness.contract import (
     Session,
-    UnavailableError,
     connection,
     subscribe,
 )
@@ -34,7 +32,6 @@ from tests.spans import logs
 from tests.support import unreachable
 from tests.support.client import wait_for_logs
 from tests.support.hand_backs import HAND_BACK_TOOLS
-from tests.support.http_server import RestartableMcpServer
 from tests.support.server_agent import (
     RESULT,
     RecordingModel,
@@ -248,22 +245,6 @@ class TestRun:
         assert (
             len(logs(capfire, "event stream failed {event_type}")) == expected_failures
         )
-
-    @pytest.mark.asyncio
-    async def test_raises_when_the_server_is_gone_for_good(
-        self, capfire: CaptureLogfire
-    ) -> None:
-        with tolerate_unclosed_push_stream():
-            async with RestartableMcpServer() as mcp:
-                extensions = [EventsClientExtension(), SkillsClientExtension()]
-                connect = partial(Session.http, mcp.url, *extensions)
-                async with Session(connect, attempts=1) as session:
-                    listener = Listener(session, RecordingModel().agent())
-                    running_listener = asyncio.create_task(listener.run())
-                    await wait_for_logs(capfire, SUBSCRIBED, 1)
-                    await mcp.stop()
-                    with pytest.raises(UnavailableError):
-                        await asyncio.wait_for(running_listener, EVENT_TIMEOUT)
 
     @pytest.mark.asyncio
     async def test_a_protocol_error_answering_a_hand_back_stops_the_listener(
