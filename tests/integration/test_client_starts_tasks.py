@@ -316,6 +316,7 @@ def assert_unavailable_without_error(
 ) -> None:
     request = post_request_span(capfire)
     assert response.status_code == 503
+    assert response.headers["content-type"] == "application/json"
     assert response.content == UNAVAILABLE
     assert (request.attributes or {})["http.status_code"] == 503
     assert (request.attributes or {})["logfire.level_num"] == WARN
