@@ -220,7 +220,7 @@ async def test_an_unreachable_server_is_a_warning_and_the_agent_continues(
             agent = Agent(FunctionModel(stop_on_first_prompt(mcp, model, stop=True)))
             async with event_agent(mcp, agent):
                 await wait_for_logs(capfire, "subscribed to {event_type}", 1)
-                _ = await started(mcp, "First.")
+                first = await started(mcp, "First.")
                 await wait_for_logs(capfire, "hand-back failed {task_id}", 1)
                 await mcp.start()
                 await wait_for_pending(capfire, "events/stream", 2)
@@ -228,6 +228,7 @@ async def test_an_unreachable_server_is_a_warning_and_the_agent_continues(
                 await wait_for_completed(capfire, second)
     [failed] = logs(capfire, "hand-back failed {task_id}")
     assert_warning(failed)
+    assert (failed.attributes or {}).get("task_id") == first
     assert model.prompts.count("First.") == 1
     assert logs(capfire, "task failed {task_id}") == []
     span = failed_hand_back(capfire, COMPLETE)
@@ -255,6 +256,7 @@ async def test_a_dropped_response_is_a_warning_and_the_task_keeps_its_result(
     assert logs(capfire, "task failed {task_id}") == []
     [failed] = logs(capfire, "hand-back failed {task_id}")
     assert_warning(failed)
+    assert (failed.attributes or {}).get("task_id") == task.task_id
     span = failed_hand_back(capfire, COMPLETE)
     assert code(span) == "-32000"
     assert_warning(span)
@@ -273,7 +275,10 @@ async def test_a_timed_out_hand_back_is_a_warning(capfire: CaptureLogfire) -> No
         await wait_for_logs(capfire, "hand-back failed {task_id}", 1)
         second = await started(mcp, "Second.")
         await wait_for_completed(capfire, second)
+    [failed] = logs(capfire, "hand-back failed {task_id}")
     assert outcome.structured_content == RESULT
+    assert_warning(failed)
+    assert (failed.attributes or {}).get("task_id") == task.task_id
     assert model.prompts.count("First.") == 1
     assert logs(capfire, "task failed {task_id}") == []
     span = failed_hand_back(capfire, COMPLETE)
@@ -334,14 +339,17 @@ async def test_a_server_error_response_on_a_hand_back_stays_an_error(
         serving(capfire, model.agent(), Fault.FAIL) as mcp,
         Session.http(mcp.url) as client,
     ):
-        _ = await start_task(client, "First.")
+        task = await start_task(client, "First.")
         await wait_for_logs(capfire, "hand-back failed {task_id}", 1)
+        second = await started(mcp, "Second.")
+        await wait_for_completed(capfire, second)
     [failed] = logs(capfire, "hand-back failed {task_id}")
     assert_warning(failed)
+    assert (failed.attributes or {}).get("task_id") == task.task_id
     assert model.prompts.count("First.") == 1
     assert logs(capfire, "task failed {task_id}") == []
     for name in (COMPLETE, SEND_COMPLETE):
-        [span] = client_spans(capfire, name)
+        span = failed_hand_back(capfire, name)
         assert code(span) == "-32603"
         assert is_error(span)
 
