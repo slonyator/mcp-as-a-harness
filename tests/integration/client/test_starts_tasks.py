@@ -30,6 +30,7 @@ from mcp_harness.client.tasks import Receipt
 from mcp_harness.contract import PROCESS_TASK, Session, process_task_arguments
 from mcp_harness.mcp_server import create_server
 from tests.conftest import EVENT_TIMEOUT
+from tests.integration.client.responses import WAIT_SPAN, assert_unavailable
 from tests.spans import error_records, exception_types, finished, is_error, logs
 from tests.support.asgi import ASGIApp, Served, serving
 from tests.support.client import (
@@ -42,7 +43,7 @@ from tests.support.client import (
     tool_calls,
     wait_for_logs,
 )
-from tests.support.following import serving_server
+from tests.support.following import post, serving_server
 from tests.support.http_server import RestartableMcpServer, holding_app
 from tests.support.server_agent import RecordingModel, event_agent
 from tests.support.unreachable import Fault, Rejecting, ToolFault, silent_app
@@ -57,7 +58,6 @@ pytestmark = [
 SUBMISSION: Final = TypeAdapter(Receipt)
 OPTIONAL_STRINGS: Final = TypeAdapter(dict[str, str | None])
 CREATED: Final = "task created {task_id}"
-WAIT: Final = "task wait {task_id}"
 FAILED: Final = "task failed {task_id}"
 RESULT_FAILED: Final = "task result failed {task_id}"
 BOUND_SECONDS: Final = 0.5
@@ -66,7 +66,6 @@ LIST: Final = "tools/list"
 CALL: Final = "tools/call"
 COMPLETED: Final = "task completed {task_id}"
 REPLY_FAILED: Final = "reply failed {task_id}"
-UNAVAILABLE: Final = b'{"detail":"MCP server unavailable"}'
 
 
 def app_with(mcp: RestartableMcpServer, model: FunctionModel) -> FastAPI:
@@ -115,12 +114,6 @@ def descendant_names(capfire: CaptureLogfire, root: ReadableSpan) -> list[str]:
     return [span.name for span in spans if span_id_of(span) in below]
 
 
-async def post_text(served: Served, text: str) -> str:
-    response = await served.post_task({"text": text})
-    assert response.status_code == 201
-    return SUBMISSION.validate_json(response.content).task_id
-
-
 async def test_overlapping_posts_start_their_own_tasks(
     capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -166,7 +159,7 @@ async def failing_run(
         served.events(graceful=True) as stream,
     ):
         await wait_for_logs(capfire, "subscribed to {event_type}", 1)
-        task_id = await post_text(served, "Will fail.")
+        task_id = await post(served, "Will fail.")
         event = await stream.next_event()
         read = await served.http.get(f"/tasks/{task_id}")
     assert event["event"] == "task.failed"
@@ -220,7 +213,7 @@ async def test_a_task_nobody_hands_back_fails_at_the_servers_bound(
         serving(client_app(mcp, StartTaskModel())) as served,
         served.events(graceful=True) as stream,
     ):
-        task_id = await post_text(served, "Nobody answers.")
+        task_id = await post(served, "Nobody answers.")
         event = await stream.next_event()
         read = await served.http.get(f"/tasks/{task_id}")
     expected = Snapshot(task_id=task_id, status="failed", error="no result within 0.5s")
@@ -266,9 +259,7 @@ def assert_unavailable_without_error(
     capfire: CaptureLogfire, response: httpx2.Response
 ) -> None:
     request = post_request_span(capfire)
-    assert response.status_code == 503
-    assert response.headers["content-type"] == "application/json"
-    assert response.content == UNAVAILABLE
+    assert_unavailable(response)
     assert (request.attributes or {})["http.status_code"] == 503
     assert (request.attributes or {})["logfire.level_num"] == WARN
     assert exception_types(request) == []
@@ -358,7 +349,7 @@ async def test_an_unacknowledged_submission_gets_503_without_error(
     assert DEADLINE <= elapsed < EVENT_TIMEOUT
     assert held.seen[CALL] == 1
     assert logs(capfire, CREATED) == []
-    assert logs(capfire, WAIT) == []
+    assert logs(capfire, WAIT_SPAN) == []
 
 
 @pytest.mark.usefixtures("pydantic_ai_instrumented", "short_deadline")
@@ -381,7 +372,7 @@ async def test_a_dropped_acknowledgement_gets_503_and_the_task_still_completes(
     assert_unavailable_without_error(capfire, response)
     assert read.status_code == 404
     assert logged_task_ids(capfire, COMPLETED) == [task_id]
-    assert logs(capfire, WAIT) == []
+    assert logs(capfire, WAIT_SPAN) == []
     assert [
         span
         for span in capfire.exporter.exported_spans
