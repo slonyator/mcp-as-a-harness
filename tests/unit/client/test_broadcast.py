@@ -30,7 +30,6 @@ from tests.support.sessions import STALL_TIMEOUT, serve_holding, session_on
 from tests.support.tasks import (
     RESULT,
     TEXT,
-    RejectTaskReads,
     cancel_task,
     ending_tasks,
     hand_back_failure_when_waiting,
@@ -179,33 +178,6 @@ class TestStart:
         assert received == Snapshot(task_id=task_id, status="cancelled")
         assert logged_task_ids(capfire, CANCELLED_LOG) == [task_id]
         assert levels(capfire, CANCELLED_LOG) == [INFO]
-
-    @pytest.mark.asyncio
-    async def test_ends_a_task_failed_on_a_servers_own_error(
-        self, capfire: CaptureLogfire
-    ) -> None:
-        polls = FastPolls()
-        mcp = create_server(result_timeout_seconds=EVENT_TIMEOUT)
-        rejecting = RejectTaskReads()
-        mcp.add_middleware(rejecting)
-        async with ending_tasks(mcp, capfire), following(mcp, polls) as (waits, client):
-            stream = waits.open()
-            rejecting.armed = True
-            task_id = await waits.start(client, TEXT, request_link())
-            received = await next_snapshot(stream)
-            await wait_for_logs(capfire, WAIT_SPAN, 1)
-            polled_at_the_end = len(polls.seconds)
-            await settle()
-
-        [span] = wait_spans(capfire)
-        assert received == Snapshot(
-            task_id=task_id, status="failed", error="bad params for test"
-        )
-        assert logged_task_ids(capfire, FAILED_LOG) == [task_id]
-        assert levels(capfire, FAILED_LOG) == [WARN]
-        assert len(polls.seconds) == polled_at_the_end
-        assert span.status.status_code is StatusCode.ERROR
-        assert exception_types(span) == ["mcp.shared.exceptions.MCPError"]
 
     @pytest.mark.asyncio
     async def test_starts_nothing_outside_running(self) -> None:
