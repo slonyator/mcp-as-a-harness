@@ -1,9 +1,11 @@
 import asyncio
 import logging
 import re
+import threading
 from datetime import datetime, timedelta
 from typing import final, override
 
+import logfire as server_logfire
 import pytest
 from fastmcp import Client
 from fastmcp.client.transports import FastMCPTransport
@@ -214,6 +216,42 @@ class TestCreateServer:
         assert [exception_types(span) for span in error_records(capfire)] == [[]]
         assert error_logs(caplog) == []
         assert repeated.is_error is True
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("failing", "message"),
+        [(False, "task completed {task_id}"), (True, "task errored {task_id}")],
+        ids=["complete", "fail"],
+    )
+    async def test_hand_back_resolves_the_waiter_on_the_servers_loop_thread(
+        self, monkeypatch: pytest.MonkeyPatch, *, failing: bool, message: str
+    ) -> None:
+        """A future is resolved only on the thread that runs its loop."""
+        resolving_threads: list[int] = []
+
+        def record_thread(text: str, *, task_id: str) -> None:
+            if text == message and task_id:
+                resolving_threads.append(threading.get_ident())
+
+        monkeypatch.setattr(server_logfire, "info", record_thread)
+        monkeypatch.setattr(server_logfire, "warning", record_thread)
+        async with connect(
+            create_server(result_timeout_seconds=EVENT_TIMEOUT)
+        ) as client:
+            received = await listen(client, TASK_CREATED)
+            task = await start_task(client)
+            [occurrence] = await asyncio.wait_for(received, EVENT_TIMEOUT)
+            accepted = (
+                await hand_back_failure(client, task.task_id, "model refused")
+                if failing
+                else await hand_back(client, task.task_id)
+            )
+            final = await ended(task)
+
+        assert occurrence.event_id == task.task_id
+        assert accepted.is_error is False
+        assert final.status == "completed"
+        assert resolving_threads == [threading.get_ident()]
 
     @pytest.mark.asyncio
     async def test_a_task_without_a_hand_back_ends_at_the_bound(
