@@ -197,8 +197,10 @@ async def test_mcp_server_flushes_after_closing_an_open_event_stream() -> None:
         await feed.wait_active()
         task = await start_task(client)
         received = await asyncio.wait_for(receiver, READY_SECONDS)
+        receiver = asyncio.create_task(anext(events))
         status = await task.status()
         process.send_signal(signal.SIGTERM)
+        assert not receiver.done()
         lines = await stopped(process)
     assert "-32602" in repr(unknown.value)
     assert received.event_id == task.task_id
@@ -281,6 +283,7 @@ async def test_event_agent_cancels_a_held_model_and_flushes_clean_spans() -> Non
         status = await task.status()
         agent.send_signal(signal.SIGTERM)
         lines = await stopped(agent)
+        final_status = await task.status()
         server.send_signal(signal.SIGTERM)
         server_lines = await stopped(server)
     assert agent.returncode == 0
@@ -298,5 +301,6 @@ async def test_event_agent_cancels_a_held_model_and_flushes_clean_spans() -> Non
     )
     assert exported_before_flush(lines)
     assert status.status == "working"
+    assert final_status.status == "working"
     server_records = exported_before_flush(server_lines)
     assert any("EXPORTED events/stream | SERVER" in line for line in server_records)
