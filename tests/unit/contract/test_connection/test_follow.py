@@ -170,7 +170,7 @@ class TestFollow:
                     async with asyncio.timeout(EVENT_TIMEOUT):
                         await drain(aiter(feed))
         assert replacement is not held.clients[0]
-        assert subscribed == [held.clients[0]]
+        assert subscribed == []
 
     @pytest.mark.asyncio
     async def test_continues_from_a_given_cursor(self) -> None:
