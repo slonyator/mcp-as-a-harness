@@ -16,7 +16,7 @@ import pytest
 from fastapi import FastAPI
 from logfire.testing import CaptureLogfire
 from opentelemetry.sdk.trace import ReadableSpan
-from opentelemetry.trace import SpanKind
+from opentelemetry.trace import SpanKind, StatusCode
 from pydantic import TypeAdapter
 
 from mcp_harness import telemetry
@@ -29,7 +29,7 @@ from mcp_harness.contract import PROTOCOL_ERROR, Session
 from mcp_harness.mcp_server import __main__ as server_entry
 from mcp_harness.mcp_server import create_server
 from tests.conftest import EVENT_TIMEOUT
-from tests.spans import error_records, is_error, logs
+from tests.spans import error_records, exception_types, is_error, logs
 from tests.support.asgi import Served, serving
 from tests.support.client import (
     LOST,
@@ -291,9 +291,15 @@ async def test_a_task_forgotten_between_polls_fails_without_error(
             await r.mcp.start()
         event = await stream.next_event()
         r.gate.set()
+    [wait] = logs(capfire, "task wait {task_id}")
+    [failed] = logs(capfire, FAILED_LOG)
     assert frame_of(event) == Snapshot(
         task_id=task_id, status="failed", error=LOST_TASK
     )
+    assert (failed.attributes or {}).get("task_id") == task_id
+    assert (failed.attributes or {}).get("logfire.level_num") == WARN
+    assert wait.status.status_code is StatusCode.UNSET
+    assert exception_types(wait) == []
     assert logs(capfire, LOST_LOG) == []
     assert connection_logs(capfire) == []
     assert len(not_found_spans(capfire)) == 3

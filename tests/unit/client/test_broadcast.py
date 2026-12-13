@@ -5,13 +5,12 @@ from typing import Final
 
 import pytest
 from fastmcp import FastMCP
-from fastmcp.client.transports import StreamableHttpTransport
 from logfire.testing import CaptureLogfire
 from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.trace import StatusCode
 from opentelemetry.util.types import AttributeValue
 
-from mcp_harness.client.broadcast import LOST_TASK, StoppedError, Waits
+from mcp_harness.client.broadcast import StoppedError, Waits
 from mcp_harness.client.gateway import Snapshot, TaskServer
 from mcp_harness.contract import Session
 from mcp_harness.mcp_server import create_server
@@ -24,8 +23,6 @@ from tests.support.client import (
     logged_task_ids,
     request_link,
 )
-from tests.support.http_server import RestartableMcpServer, serve_holding
-from tests.support.sessions import STALL_TIMEOUT, session_on
 from tests.support.tasks import (
     RESULT,
     TEXT,
@@ -42,7 +39,6 @@ WAIT_SPAN: Final = "task wait {task_id}"
 FAILED_LOG: Final = "task result failed {task_id}"
 SETTLE_STEPS: Final = 20
 SETTLE: Final = 0.3
-LOST_LOG: Final = "task connection lost {task_id}"
 
 
 async def settle() -> None:
@@ -62,19 +58,6 @@ async def following(
         waits.running(TaskServer(session)),
     ):
         yield waits, client
-
-
-@asynccontextmanager
-async def following_http(
-    mcp: RestartableMcpServer, polls: FastPolls, *, attempts: int
-) -> AsyncGenerator[tuple[Waits, Session[StreamableHttpTransport]]]:
-    """Waits running on a session to the restartable `mcp`."""
-    waits = Waits(sleep=polls)
-    async with (
-        session_on(mcp, attempts=attempts, timeout=STALL_TIMEOUT) as session,
-        waits.running(TaskServer(session)),
-    ):
-        yield waits, session
 
 
 async def next_snapshot(stream: AsyncGenerator[Snapshot]) -> Snapshot | None:
@@ -211,32 +194,6 @@ class TestStart:
             await settle()
 
         assert wait_spans(capfire) == []
-
-    @pytest.mark.asyncio
-    async def test_reports_a_task_the_server_forgot(
-        self, capfire: CaptureLogfire
-    ) -> None:
-        polls = FastPolls()
-        async with RestartableMcpServer() as mcp:
-            _ = await serve_holding(mcp)
-            async with (
-                following_http(mcp, polls, attempts=3) as (waits, _session),
-                Session.http(mcp.url) as client,
-            ):
-                stream = waits.open()
-                task_id = await waits.start(client, TEXT, request_link())
-                async with polls.between():
-                    await mcp.stop()
-                    await mcp.start()
-                received = await next_snapshot(stream)
-
-        [span] = wait_spans(capfire)
-        assert received == Snapshot(task_id=task_id, status="failed", error=LOST_TASK)
-        assert logged_task_ids(capfire, FAILED_LOG) == [task_id]
-        assert levels(capfire, FAILED_LOG) == [WARN]
-        assert logs(capfire, LOST_LOG) == []
-        assert span.status.status_code is StatusCode.UNSET
-        assert exception_types(span) == []
 
 
 class TestOpen:
