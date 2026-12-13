@@ -11,14 +11,16 @@ from typing import Final
 
 import pytest
 from logfire.testing import CaptureLogfire
+from opentelemetry.trace import StatusCode
 
 from mcp_harness.client.broadcast import UNREACHABLE
 from mcp_harness.client.gateway import Snapshot
 from tests.conftest import EVENT_TIMEOUT
-from tests.spans import error_records, logs
+from tests.spans import error_records, exception_types, logs
 from tests.support.client import (
     LOST,
     REOPENED,
+    WARN,
     connection_logs,
     logged_task_ids,
     wait_for_logs,
@@ -43,6 +45,8 @@ pytestmark = [
 ]
 
 LONG_TASK_POLLS: Final = 20
+WAIT_SPAN: Final = "task wait {task_id}"
+FAILED_LOG: Final = "task result failed {task_id}"
 
 
 def frame_of(event: dict[str, str]) -> Snapshot:
@@ -61,7 +65,14 @@ async def test_a_long_task_is_followed_quietly_until_a_poll_goes_unanswered(
         r.gate.set()
         event = await stream.next_event()
     assert before == ([], [])
+    [lost] = logs(capfire, LOST_LOG)
+    [wait] = logs(capfire, WAIT_SPAN)
+    wait_context = wait.get_span_context()
+    assert wait_context is not None
     assert logged_task_ids(capfire, LOST_LOG) == [task_id]
+    assert (lost.attributes or {}).get("logfire.level_num") == WARN
+    assert lost.parent is not None
+    assert lost.parent.span_id == wait_context.span_id
     assert [name for name, _level, _attempt in connection_logs(capfire)] == [
         LOST,
         REOPENED,
@@ -81,12 +92,16 @@ async def test_a_server_that_answers_no_poll_ends_the_task_unreachable_once(
         seen_at_the_frame = r.held.seen[GET]
         await quiet()
         r.gate.set()
+    [wait] = logs(capfire, WAIT_SPAN)
     assert frame_of(event) == Snapshot(
         task_id=task_id, status="failed", error=UNREACHABLE
     )
     assert event["event"] == "task.failed"
     assert seen_at_the_frame == r.held.seen[GET] == 3
     assert logged_task_ids(capfire, LOST_LOG) == [task_id] * 3
+    assert logged_task_ids(capfire, FAILED_LOG) == [task_id]
+    assert wait.status.status_code is StatusCode.UNSET
+    assert exception_types(wait) == []
     assert error_records(capfire) == []
 
 
@@ -163,5 +178,9 @@ async def test_a_stream_opened_before_the_wait_saw_the_end_gets_the_frame(
         with pytest.raises(TimeoutError):
             async with asyncio.timeout(SETTLE):
                 _ = await late.next_event()
+        after = await post(r.served)
+        later = await late.next_event()
     assert event["event"] == "task.completed"
     assert event["id"] == task_id
+    assert later["event"] == "task.completed"
+    assert later["id"] == after
