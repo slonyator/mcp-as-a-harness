@@ -201,6 +201,9 @@ async def test_mcp_server_flushes_after_closing_an_open_event_stream() -> None:
         status = await task.status()
         process.send_signal(signal.SIGTERM)
         assert not receiver.done()
+        _ = receiver.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await receiver
         lines = await stopped(process)
     assert "-32602" in repr(unknown.value)
     assert received.event_id == task.task_id
