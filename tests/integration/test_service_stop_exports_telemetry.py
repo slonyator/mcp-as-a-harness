@@ -277,7 +277,9 @@ if __name__ == "__main__":
 @pytest.mark.filterwarnings(
     "ignore:Unclosed <MemoryObjectReceiveStream:ResourceWarning"
 )
-async def test_event_agent_cancels_a_held_model_and_flushes_clean_spans() -> None:
+async def test_event_agent_cancels_a_held_model_and_flushes_clean_spans(
+    capfire: CaptureLogfire,
+) -> None:
     port = free_port()
     url = f"http://127.0.0.1:{port}/mcp"
     async with (
@@ -288,9 +290,16 @@ async def test_event_agent_cancels_a_held_model_and_flushes_clean_spans() -> Non
         ) as session,
         Session.http(url) as client,
     ):
-        feed = await session.follow(TASK_CREATED, on_loss="resume")
-        received = asyncio.create_task(anext(feed.__aiter__()))
-        await feed.wait_active()
+        with telemetry.ExpectedOutcomes(
+            (
+                telemetry.Outcome(
+                    name=f"MCP send events/stream {TASK_CREATED}", code="-32000"
+                ),
+            )
+        ):
+            feed = await session.follow(TASK_CREATED, on_loss="resume")
+            received = asyncio.create_task(anext(feed.__aiter__()))
+            await feed.wait_active()
         task = await start_task(client, "Hold until SIGTERM.")
         occurrence = await asyncio.wait_for(received, READY_SECONDS)
         assert occurrence.event_id == task.task_id
@@ -301,6 +310,7 @@ async def test_event_agent_cancels_a_held_model_and_flushes_clean_spans() -> Non
         final_status = await task.status()
         server.send_signal(signal.SIGTERM)
         server_lines = await stopped(server)
+    assert error_records(capfire) == []
     assert agent.returncode == 0
     assert any(
         "EXPORTED agent run {task_id} | INTERNAL | False" in line for line in lines
