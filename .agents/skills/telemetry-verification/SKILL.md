@@ -18,7 +18,7 @@ Project: EU `slonyator/mcp-harness`, queried through the Logfire MCP
 
 ```sh
 make test-telemetry
-make test-telemetry TELEMETRY_TESTS=tests/integration/test_end_to_end.py
+make test-telemetry TELEMETRY_TESTS=tests/integration/test_task_flow.py
 ```
 
 The target prints `telemetry run <id> started <UTC>`, then
