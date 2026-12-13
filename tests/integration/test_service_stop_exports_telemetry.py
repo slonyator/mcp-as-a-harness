@@ -291,7 +291,12 @@ async def test_event_agent_cancels_a_held_model_and_flushes_clean_spans() -> Non
         "EXPORTED event agent task {task_id} | INTERNAL | False" in line
         for line in lines
     )
-    assert not any("task failed" in line or "fail_task" in line for line in lines)
+    assert not any(
+        marker in line
+        for line in lines
+        for marker in ("task failed", "fail_task", "complete_task")
+    )
     assert exported_before_flush(lines)
     assert status.status == "working"
-    assert exported_before_flush(server_lines)
+    server_records = exported_before_flush(server_lines)
+    assert any("EXPORTED events/stream | SERVER" in line for line in server_records)
