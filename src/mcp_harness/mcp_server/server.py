@@ -102,13 +102,13 @@ def _add_process_task(mcp: FastMCP[None], waiters: Waiters) -> None:
 
 
 def _add_hand_back_tools(mcp: FastMCP[None], waiters: Waiters) -> None:
-    def complete_task(task_id: str, result: TaskResult) -> ToolResult:
+    async def complete_task(task_id: str, result: TaskResult) -> ToolResult:
         """Hand a result to a waiting task."""
         if waiters.complete(task_id, result):
             return ToolResult(content=f"task {task_id} completed")
         return _not_waiting(task_id)
 
-    def fail_task(task_id: str, message: NonEmptyStr) -> ToolResult:
+    async def fail_task(task_id: str, message: NonEmptyStr) -> ToolResult:
         """Fail a waiting task with a message."""
         if waiters.fail(task_id, message):
             return ToolResult(content=f"task {task_id} failed")
