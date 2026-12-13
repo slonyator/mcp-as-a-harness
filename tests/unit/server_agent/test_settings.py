@@ -3,8 +3,6 @@
 import pytest
 
 from mcp_harness.server_agent.settings import (
-    DEFAULT_ATTEMPTS,
-    DEFAULT_MCP_URL,
     InvalidError,
     Settings,
 )
@@ -14,10 +12,10 @@ class TestLoad:
     def test_defaults(self) -> None:
         settings = Settings.load({"MCP_HARNESS_MODEL": "openai:gpt-test"})
         assert settings == Settings(
-            model="openai:gpt-test", mcp_url=DEFAULT_MCP_URL, connect_attempts=20
+            model="openai:gpt-test",
+            mcp_url="http://127.0.0.1:8000/mcp",
+            connect_attempts=20,
         )
-        assert DEFAULT_MCP_URL == "http://127.0.0.1:8000/mcp"
-        assert DEFAULT_ATTEMPTS == 20
 
     def test_explicit_values(self) -> None:
         settings = Settings.load(

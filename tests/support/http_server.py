@@ -9,8 +9,9 @@ from starlette.applications import Starlette
 
 from mcp_harness.mcp_server import create_server
 from tests.conftest import EVENT_TIMEOUT
-from tests.e2e.stack import free_port
 from tests.support.asgi import ASGIApp
+from tests.support.ports import free_port
+from tests.support.unreachable import Unanswered
 
 STARTUP_POLLS: Final = 500
 STARTUP_POLL_SECONDS: Final = 0.01
@@ -71,3 +72,19 @@ class RestartableMcpServer:
         server.force_exit = True
         async with asyncio.timeout(EVENT_TIMEOUT):
             await serving
+
+
+def holding_app() -> tuple[Unanswered, Starlette]:
+    """A new MCP server's app, and the middleware that can hold its requests."""
+    held = Unanswered()
+    server = create_server(result_timeout_seconds=EVENT_TIMEOUT)
+    server.add_middleware(held)
+    return held, server.http_app(path="/mcp")
+
+
+async def serve_holding(mcp: RestartableMcpServer) -> Unanswered:
+    """Serve a new MCP server whose requests `held` can hold without answering."""
+    held, app = holding_app()
+    await mcp.stop()
+    await mcp.start(app)
+    return held

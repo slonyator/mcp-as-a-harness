@@ -8,6 +8,7 @@ import functools
 
 import pytest
 from logfire.testing import CaptureLogfire
+from opentelemetry.trace import StatusCode
 
 from mcp_harness.client.api import App
 from mcp_harness.client.gateway import Snapshot
@@ -15,7 +16,7 @@ from mcp_harness.contract import Session
 from mcp_harness.mcp_server import create_server
 from tests.spans import exception_types, logs
 from tests.support.asgi import serving
-from tests.support.client import FastPolls, StartTaskModel, logged_task_ids
+from tests.support.client import WARN, FastPolls, StartTaskModel, logged_task_ids
 from tests.support.following import FAILED_LOG, post, quiet, serving_server
 from tests.support.tasks import RejectTaskReads
 
@@ -49,6 +50,7 @@ async def test_a_servers_own_poll_error_ends_the_task_failed_with_one_frame(
         async with serving(client) as served, served.events(graceful=True) as stream:
             task_id = await post(served)
             event = await stream.next_event()
+            polled_at_the_end = len(polls.seconds)
             await quiet()
 
     frame = Snapshot.model_validate_json(event["data"])
@@ -56,5 +58,11 @@ async def test_a_servers_own_poll_error_ends_the_task_failed_with_one_frame(
         task_id=task_id, status="failed", error="bad params for test"
     )
     assert logged_task_ids(capfire, FAILED_LOG) == [task_id]
+    assert [
+        (log.attributes or {}).get("logfire.level_num")
+        for log in logs(capfire, FAILED_LOG)
+    ] == [WARN]
+    assert len(polls.seconds) == polled_at_the_end
     [span] = logs(capfire, WAIT_SPAN)
+    assert span.status.status_code is StatusCode.ERROR
     assert exception_types(span) == ["mcp.shared.exceptions.MCPError"]

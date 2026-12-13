@@ -11,7 +11,7 @@ from contextlib import (
 )
 from functools import partial
 from types import TracebackType
-from typing import Final, Literal, Self, final
+from typing import Final, Self, final
 
 import httpx2
 import logfire
@@ -40,16 +40,6 @@ The MCP SDK's protocol error, as a type the strict modules can name.
 """
 
 type Sleep = Callable[[float], Awaitable[None]]
-type Loss = Literal["end", "resume", "retry"]
-"""What following an event does when its server is lost.
-
-`end` ends the iteration. `resume` continues from the cursor on a new session and
-raises `UnavailableError` when none can be had; it also continues when a stream
-ends or raises a `RuntimeError` on a connected client. `retry` continues from the
-cursor on a new session, one round every `RETRY_INTERVAL_SECONDS`, for as long as
-the server stays away.
-"""
-
 CLOSED_MESSAGE: Final = "Connection closed"
 """What the SDK answers a request that was open when its connection closed."""
 
@@ -140,36 +130,29 @@ class _LostError(UnavailableError):
 
 
 type Opened[TransportT: ClientTransport] = tuple[Client[TransportT], EventSubscription]
-type Positioned[TransportT: ClientTransport] = tuple[Client[TransportT], str | None]
 
 
 @final
 class Feed[TransportT: ClientTransport]:
     """The occurrences of one event type, continuing from a cursor after a loss.
 
-    Iterating again after `UnavailableError` continues from `cursor`. A feed that
-    ends on loss stays bound to the client that gave its position and ends
-    when that client is gone before its first subscription. Only for `resume`,
-    a stream that ends or raises a `RuntimeError` while its client is connected
+    Iterating again after `UnavailableError` continues from the last occurrence.
+    A stream that ends or raises a `RuntimeError` while its client is connected
     is a loss too, continued after one `RETRY_INTERVAL_SECONDS` pause.
-    Otherwise the iteration ends when such a stream ends and raises what it
-    raised.
     """
 
     def __init__(
         self,
-        open_from: Callable[[str | None], Awaitable[Opened[TransportT] | None]],
+        open_from: Callable[[str | None], Awaitable[Opened[TransportT]]],
         lost: Callable[[Client[TransportT], Exception | None], Awaitable[bool]],
         sleep: Sleep,
         cursor: str | None,
-        on_loss: Loss,
     ) -> None:
         """Follow from `cursor`, subscribing with `open_from`."""
         self._open_from = open_from
         self._lost = lost
         self._sleep = sleep
         self._cursor = cursor
-        self._on_loss: Loss = on_loss
         self._subscription: EventSubscription | None = None
 
     async def wait_active(self) -> None:
@@ -182,51 +165,19 @@ class Feed[TransportT: ClientTransport]:
                 return
             await asyncio.sleep(ACTIVATION_POLL_SECONDS)
 
-    @property
-    def cursor(self) -> str | None:
-        """Where a new stream continues: at or before the last occurrence."""
-        return self._cursor
-
     async def __aiter__(self) -> AsyncGenerator[EventOccurrence]:
         """Yield the occurrences as they arrive.
 
         Raises:
-            UnavailableError: The server was lost and `on_loss` is `resume`.
+            UnavailableError: The server was lost.
         """
         while True:
-            opened = await self._opened()
-            if opened is None:
-                return
-            client, subscription = opened
+            client, subscription = await self._open_from(self._cursor)
             async with aclosing(self._drained(client, subscription)) as drained:
                 async for occurrence in drained:
                     yield occurrence
-            if not await self._continues(client, subscription):
-                return
-
-    async def _continues(
-        self, client: Client[TransportT], subscription: EventSubscription
-    ) -> bool:
-        """Whether to subscribe again after the stream ended on `client`."""
-        if await self._lost(client, None):
-            return self._on_loss != "end"
-        if self._on_loss != "resume":
-            return False
-        await self._resubscribe(subscription)
-        return True
-
-    async def _opened(self) -> Opened[TransportT] | None:
-        """The next subscription; None when there is none to be had.
-
-        A pause and another round follow each failure when `on_loss` is `retry`.
-        """
-        while True:
-            try:
-                return await self._open_from(self._cursor)
-            except UnavailableError:
-                if self._on_loss != "retry":
-                    raise
-            await self._sleep(RETRY_INTERVAL_SECONDS)
+            if not await self._lost(client, None):
+                await self._resubscribe(subscription)
 
     async def _drained(
         self, client: Client[TransportT], subscription: EventSubscription
@@ -251,7 +202,7 @@ class Feed[TransportT: ClientTransport]:
         except Exception as error:
             if await self._lost(client, error):
                 return
-            if self._on_loss != "resume" or not isinstance(error, RuntimeError):
+            if not isinstance(error, RuntimeError):
                 raise
             logfire.exception(
                 "event stream failed {event_type}", event_type=subscription.name
@@ -418,14 +369,8 @@ class Session[TransportT: ClientTransport]:
                 raise
             raise UnavailableError from error
 
-    async def follow(
-        self,
-        event_type: str,
-        *,
-        on_loss: Loss = "resume",
-        cursor: str | None = None,
-    ) -> Feed[TransportT]:
-        """Follow `event_type` from `cursor`, by default from the server's position now.
+    async def follow(self, event_type: str) -> Feed[TransportT]:
+        """Follow `event_type` from the server's position now.
 
         The position is taken before this returns, so no event after the call is
         missed even if the iteration starts later.
@@ -433,31 +378,15 @@ class Session[TransportT: ClientTransport]:
         Raises:
             UnavailableError: No client could connect, or the new one was lost too.
         """
-        source = self._client
-        if cursor is None:
-            source, cursor = await self._current(event_type)
+        cursor = await self.call(partial(self._position, event_type))
         return Feed(
-            partial(self._open, event_type, source if on_loss == "end" else None),
+            partial(self._open, event_type),
             self._lost,
             self._sleep,
             cursor,
-            on_loss,
         )
 
-    async def _current(self, event_type: str) -> Positioned[TransportT]:
-        """The position in `event_type` now, with the client that gave it."""
-        return await self.call(partial(self._position, event_type))
-
-    async def _open(
-        self,
-        event_type: str,
-        bound: Client[TransportT] | None,
-        cursor: str | None,
-    ) -> Opened[TransportT] | None:
-        if bound is not None and (
-            bound is not self._client or not bound.is_connected()
-        ):
-            return None
+    async def _open(self, event_type: str, cursor: str | None) -> Opened[TransportT]:
         return await self.call(partial(self._subscribed, event_type, cursor))
 
     @staticmethod
@@ -468,10 +397,8 @@ class Session[TransportT: ClientTransport]:
         return (client, subscribe(client, event_type, cursor=cursor))
 
     @staticmethod
-    async def _position(
-        event_type: str, client: Client[TransportT]
-    ) -> Positioned[TransportT]:
-        """`client` and its server's position in `event_type` now.
+    async def _position(event_type: str, client: Client[TransportT]) -> str | None:
+        """The server's position in `event_type` now, as `client` sees it.
 
         Polling without a cursor returns no events, only the position.
         `poll_events_mcp` takes an unparameterized `Client`, which strict type
@@ -481,7 +408,7 @@ class Session[TransportT: ClientTransport]:
             params=models.PollEventsParams(name=event_type)
         )
         position = await client.session.send_request(request, models.PollEventsResult)
-        return (client, position.cursor)
+        return position.cursor
 
     async def _run[ResultT](
         self,

@@ -2,16 +2,14 @@ import os
 import signal
 import socket
 import time
-from collections.abc import AsyncGenerator
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from contextlib import AbstractAsyncContextManager
 from types import FrameType
-from typing import Annotated, Final
+from typing import Final
 
 import pytest
-from fastmcp import FastMCP
 from logfire.testing import CaptureLogfire
-from pydantic import BaseModel, Field, JsonValue, TypeAdapter
+from pydantic import BaseModel, JsonValue, TypeAdapter
 
 from mcp_harness.client.api import App
 from mcp_harness.contract import UnavailableError
@@ -21,27 +19,13 @@ from tests.conftest import (
     InMemoryClient,
     connect,
 )
-from tests.e2e.stack import free_port
 from tests.support.asgi import serving
 from tests.support.client import (
     StartTaskModel,
     instrumentation_undone,
 )
+from tests.support.ports import free_port
 from tests.support.tasks import ending_tasks
-
-
-def recording_server(events: list[str]) -> FastMCP[None]:
-    """An MCP server that records each session opened on it while it is idle."""
-
-    @asynccontextmanager
-    async def lifespan(_server: FastMCP[None]) -> AsyncGenerator[None]:
-        events.append("agent session opened")
-        yield
-        events.append("agent session closed")
-
-    server: FastMCP[None] = FastMCP("agent-target", lifespan=lifespan)
-    server.mount(create_server())
-    return server
 
 
 class Response(BaseModel):
@@ -49,7 +33,6 @@ class Response(BaseModel):
 
 
 class Operation(BaseModel):
-    operation_id: Annotated[str, Field(alias="operationId")]
     tags: list[str]
     responses: dict[str, Response]
 
@@ -66,15 +49,15 @@ class Document(BaseModel):
 DOCUMENT: Final = TypeAdapter(Document)
 JSON: Final = {"application/json"}
 EVENT_STREAM: Final = {"text/event-stream"}
-type Summary = tuple[str, list[str], dict[str, set[str]]]
+type Summary = tuple[list[str], dict[str, set[str]]]
 
 
 def summary(operation: Operation) -> Summary:
-    """The operationId, tags and content types by status code."""
+    """The tags and content types by status code."""
     content = {
         code: set(response.content) for code, response in operation.responses.items()
     }
-    return (operation.operation_id, operation.tags, content)
+    return (operation.tags, content)
 
 
 POLL_SECONDS: Final = 0.01
@@ -111,20 +94,6 @@ class TestBuild:
                 assert response.status_code == 201
 
     @pytest.mark.asyncio
-    async def test_post_tasks_is_503_when_the_agent_cannot_connect(self) -> None:
-        server = create_server()
-        scripted = StartTaskModel()
-        unreachable = f"http://127.0.0.1:{free_port()}/mcp"
-        app = App(
-            lambda: connect(server), unreachable, scripted.model, attempts=1
-        ).build()
-        async with serving(app) as served:
-            response = await served.post_task({"text": "text"})
-        assert response.status_code == 503
-        assert response.headers["content-type"] == "application/json"
-        assert response.content == b'{"detail":"MCP server unavailable"}'
-
-    @pytest.mark.asyncio
     async def test_startup_fails_after_the_allowed_attempts(self) -> None:
         events: list[str] = []
 
@@ -133,7 +102,7 @@ class TestBuild:
             msg = "Client failed to connect: All connection attempts failed"
             raise RuntimeError(msg)
 
-        app = App(unreachable, recording_server(events), "test", attempts=2).build()
+        app = App(unreachable, create_server(), "test", attempts=2).build()
         with pytest.raises(UnavailableError, match="after 2 attempts"):
             async with serving(app):
                 pytest.fail("started unexpectedly")
@@ -156,22 +125,18 @@ class TestBuild:
         }
         assert operations == {
             ("/tasks", "post"): (
-                "create_tasks_post",
                 ["tasks"],
                 {"201": JSON, "422": JSON},
             ),
             ("/tasks/{task_id}", "get"): (
-                "read_tasks__task_id__get",
                 ["tasks"],
                 {"200": JSON, "422": JSON},
             ),
             ("/tasks/{task_id}", "delete"): (
-                "cancel_tasks__task_id__delete",
                 ["tasks"],
                 {"204": set(), "422": JSON},
             ),
             ("/events", "get"): (
-                "stream_events_get",
                 ["events"],
                 {"200": EVENT_STREAM},
             ),

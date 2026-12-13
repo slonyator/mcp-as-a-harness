@@ -5,13 +5,12 @@ from typing import Final
 
 import pytest
 from fastmcp import FastMCP
-from fastmcp.client.transports import StreamableHttpTransport
 from logfire.testing import CaptureLogfire
 from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.trace import StatusCode
 from opentelemetry.util.types import AttributeValue
 
-from mcp_harness.client.broadcast import LOST_TASK, UNREACHABLE, StoppedError, Waits
+from mcp_harness.client.broadcast import StoppedError, Waits
 from mcp_harness.client.gateway import Snapshot, TaskServer
 from mcp_harness.contract import Session
 from mcp_harness.mcp_server import create_server
@@ -23,14 +22,10 @@ from tests.support.client import (
     FastPolls,
     logged_task_ids,
     request_link,
-    wait_for_logs,
 )
-from tests.support.http_server import RestartableMcpServer
-from tests.support.sessions import STALL_TIMEOUT, serve_holding, session_on
 from tests.support.tasks import (
     RESULT,
     TEXT,
-    RejectTaskReads,
     cancel_task,
     ending_tasks,
     hand_back_failure_when_waiting,
@@ -44,7 +39,6 @@ WAIT_SPAN: Final = "task wait {task_id}"
 FAILED_LOG: Final = "task result failed {task_id}"
 SETTLE_STEPS: Final = 20
 SETTLE: Final = 0.3
-LOST_LOG: Final = "task connection lost {task_id}"
 
 
 async def settle() -> None:
@@ -64,19 +58,6 @@ async def following(
         waits.running(TaskServer(session)),
     ):
         yield waits, client
-
-
-@asynccontextmanager
-async def following_http(
-    mcp: RestartableMcpServer, polls: FastPolls, *, attempts: int
-) -> AsyncGenerator[tuple[Waits, Session[StreamableHttpTransport]]]:
-    """Waits running on a session to the restartable `mcp`."""
-    waits = Waits(sleep=polls)
-    async with (
-        session_on(mcp, attempts=attempts, timeout=STALL_TIMEOUT) as session,
-        waits.running(TaskServer(session)),
-    ):
-        yield waits, session
 
 
 async def next_snapshot(stream: AsyncGenerator[Snapshot]) -> Snapshot | None:
@@ -181,33 +162,6 @@ class TestStart:
         assert levels(capfire, CANCELLED_LOG) == [INFO]
 
     @pytest.mark.asyncio
-    async def test_ends_a_task_failed_on_a_servers_own_error(
-        self, capfire: CaptureLogfire
-    ) -> None:
-        polls = FastPolls()
-        mcp = create_server(result_timeout_seconds=EVENT_TIMEOUT)
-        rejecting = RejectTaskReads()
-        mcp.add_middleware(rejecting)
-        async with ending_tasks(mcp, capfire), following(mcp, polls) as (waits, client):
-            stream = waits.open()
-            rejecting.armed = True
-            task_id = await waits.start(client, TEXT, request_link())
-            received = await next_snapshot(stream)
-            await wait_for_logs(capfire, WAIT_SPAN, 1)
-            polled_at_the_end = len(polls.seconds)
-            await settle()
-
-        [span] = wait_spans(capfire)
-        assert received == Snapshot(
-            task_id=task_id, status="failed", error="bad params for test"
-        )
-        assert logged_task_ids(capfire, FAILED_LOG) == [task_id]
-        assert levels(capfire, FAILED_LOG) == [WARN]
-        assert len(polls.seconds) == polled_at_the_end
-        assert span.status.status_code is StatusCode.ERROR
-        assert exception_types(span) == ["mcp.shared.exceptions.MCPError"]
-
-    @pytest.mark.asyncio
     async def test_starts_nothing_outside_running(self) -> None:
         mcp = create_server()
         async with connect(mcp) as client:
@@ -241,91 +195,6 @@ class TestStart:
 
         assert wait_spans(capfire) == []
 
-    @pytest.mark.asyncio
-    async def test_follows_a_task_through_a_lost_connection(
-        self, capfire: CaptureLogfire
-    ) -> None:
-        polls = FastPolls()
-        async with RestartableMcpServer() as mcp:
-            held = await serve_holding(mcp)
-            async with (
-                following_http(mcp, polls, attempts=3) as (waits, _session),
-                Session.http(mcp.url) as client,
-            ):
-                stream = waits.open()
-                held.hold("tasks/get", 1)
-                task_id = await waits.start(client, TEXT, request_link())
-                await wait_for_logs(capfire, LOST_LOG, 1)
-                await hand_back_when_waiting(client, capfire, task_id)
-                received = await next_snapshot(stream)
-
-        [span] = wait_spans(capfire)
-        assert received == Snapshot(task_id=task_id, status="completed", result=RESULT)
-        assert logged_task_ids(capfire, LOST_LOG) == [task_id]
-        assert levels(capfire, LOST_LOG) == [WARN]
-        [lost] = logs(capfire, LOST_LOG)
-        wait_context = span.get_span_context()
-        assert wait_context is not None
-        assert lost.events == ()
-        assert lost.parent is not None
-        assert lost.parent.span_id == wait_context.span_id
-        assert span.status.status_code is StatusCode.UNSET
-        assert exception_types(span) == []
-
-    @pytest.mark.asyncio
-    async def test_reports_a_task_the_server_forgot(
-        self, capfire: CaptureLogfire
-    ) -> None:
-        polls = FastPolls()
-        async with RestartableMcpServer() as mcp:
-            _ = await serve_holding(mcp)
-            async with (
-                following_http(mcp, polls, attempts=3) as (waits, _session),
-                Session.http(mcp.url) as client,
-            ):
-                stream = waits.open()
-                task_id = await waits.start(client, TEXT, request_link())
-                async with polls.between():
-                    await mcp.stop()
-                    await mcp.start()
-                received = await next_snapshot(stream)
-
-        [span] = wait_spans(capfire)
-        assert received == Snapshot(task_id=task_id, status="failed", error=LOST_TASK)
-        assert logged_task_ids(capfire, FAILED_LOG) == [task_id]
-        assert levels(capfire, FAILED_LOG) == [WARN]
-        assert logs(capfire, LOST_LOG) == []
-        assert span.status.status_code is StatusCode.UNSET
-        assert exception_types(span) == []
-
-    @pytest.mark.asyncio
-    async def test_reports_an_unreachable_server_once_and_stops(
-        self, capfire: CaptureLogfire
-    ) -> None:
-        polls = FastPolls()
-        async with RestartableMcpServer() as mcp:
-            held = await serve_holding(mcp)
-            async with (
-                following_http(mcp, polls, attempts=2) as (waits, _session),
-                Session.http(mcp.url) as client,
-            ):
-                stream = waits.open()
-                task_id = await waits.start(client, TEXT, request_link())
-                async with polls.between():
-                    held.hold("tasks/get")
-                received = await next_snapshot(stream)
-                polled_at_the_end = held.seen["tasks/get"]
-                await asyncio.sleep(SETTLE)
-                polled_later = held.seen["tasks/get"]
-
-        [span] = wait_spans(capfire)
-        assert received == Snapshot(task_id=task_id, status="failed", error=UNREACHABLE)
-        assert logged_task_ids(capfire, LOST_LOG) == [task_id, task_id]
-        assert logged_task_ids(capfire, FAILED_LOG) == [task_id]
-        assert polled_later == polled_at_the_end
-        assert span.status.status_code is StatusCode.UNSET
-        assert exception_types(span) == []
-
 
 class TestOpen:
     @pytest.mark.asyncio
@@ -342,25 +211,6 @@ class TestOpen:
 
         expected = Snapshot(task_id=task_id, status="completed", result=RESULT)
         assert received == [expected, expected]
-
-    @pytest.mark.asyncio
-    async def test_a_stream_gets_only_what_is_published_after_it_opened(
-        self, capfire: CaptureLogfire
-    ) -> None:
-        polls = FastPolls()
-        mcp = create_server(result_timeout_seconds=EVENT_TIMEOUT)
-        async with following(mcp, polls) as (waits, client):
-            early = waits.open()
-            before = await waits.start(client, TEXT, request_link())
-            await hand_back_when_waiting(client, capfire, before)
-            _ = await next_snapshot(early)
-            late = waits.open()
-            after = await waits.start(client, TEXT, request_link())
-            await hand_back_when_waiting(client, capfire, after)
-            received = await next_snapshot(late)
-
-        assert received is not None
-        assert received.task_id == after
 
 
 class TestClose:

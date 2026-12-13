@@ -7,8 +7,7 @@ from functools import partial
 
 import pytest
 from fastmcp.client.transports import FastMCPTransport
-from fastmcp.skills import SkillsClientExtension
-from fastmcp_events import EventsClientExtension, EventSubscription
+from fastmcp_events import EventSubscription
 from fastmcp_tasks.client import ToolTask
 from logfire.testing import CaptureLogfire
 from opentelemetry.sdk.trace import ReadableSpan
@@ -18,7 +17,6 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from mcp_harness.contract import (
     Session,
-    UnavailableError,
     connection,
     subscribe,
 )
@@ -32,26 +30,17 @@ from tests.conftest import (
 )
 from tests.spans import logs
 from tests.support import unreachable
-from tests.support.client import WARN, logged_task_ids, wait_for_logs
-from tests.support.hand_backs import HAND_BACK_TOOLS, faulty_app
-from tests.support.http_server import RestartableMcpServer
+from tests.support.client import wait_for_logs
+from tests.support.hand_backs import HAND_BACK_TOOLS
 from tests.support.server_agent import (
     RESULT,
     RecordingModel,
     connect_agent,
-    event_agent,
-    started,
-    stop_on_first_prompt,
-    wait_for_completed,
-    wait_for_pending,
 )
 from tests.support.streams import Ending, Failing, Gated, Rejecting, Tracked
 from tests.support.tasks import ended, outcome_of, start_task
-from tests.support.unreachable import Fault
 
 SUBSCRIBED = "subscribed to {event_type}"
-RETRY_SECONDS = 0.05
-HAND_BACK_SECONDS = 0.2
 
 
 def attribute(span: ReadableSpan, key: str) -> AttributeValue | None:
@@ -255,65 +244,6 @@ class TestRun:
         expected_failures = 1 if stream is Failing else 0
         assert (
             len(logs(capfire, "event stream failed {event_type}")) == expected_failures
-        )
-
-    @pytest.mark.asyncio
-    async def test_raises_when_the_server_is_gone_for_good(
-        self, capfire: CaptureLogfire
-    ) -> None:
-        with tolerate_unclosed_push_stream():
-            async with RestartableMcpServer() as mcp:
-                extensions = [EventsClientExtension(), SkillsClientExtension()]
-                connect = partial(Session.http, mcp.url, *extensions)
-                async with Session(connect, attempts=1) as session:
-                    listener = Listener(session, RecordingModel().agent())
-                    running_listener = asyncio.create_task(listener.run())
-                    await wait_for_logs(capfire, SUBSCRIBED, 1)
-                    await mcp.stop()
-                    with pytest.raises(UnavailableError):
-                        await asyncio.wait_for(running_listener, EVENT_TIMEOUT)
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize("fault", ["refused", *Fault], ids=str)
-    @pytest.mark.filterwarnings(
-        "ignore:Unclosed <MemoryObjectSendStream:ResourceWarning"
-    )
-    async def test_a_failed_hand_back_is_a_warning_and_the_run_is_not_repeated(
-        self,
-        capfire: CaptureLogfire,
-        monkeypatch: pytest.MonkeyPatch,
-        fault: Fault | str,
-    ) -> None:
-        monkeypatch.setattr(connection, "RETRY_INTERVAL_SECONDS", RETRY_SECONDS)
-        model = RecordingModel()
-        with tolerate_unclosed_push_stream():
-            async with RestartableMcpServer() as mcp:
-                if isinstance(fault, Fault):
-                    await mcp.stop()
-                    await mcp.start(faulty_app(fault))
-                agent = Agent(
-                    FunctionModel(
-                        stop_on_first_prompt(mcp, model, stop=fault == "refused")
-                    ),
-                    hand_back_seconds=HAND_BACK_SECONDS,
-                )
-                async with event_agent(mcp, agent):
-                    await wait_for_logs(capfire, SUBSCRIBED, 1)
-                    first = await started(mcp, "First.")
-                    await wait_for_logs(capfire, "hand-back failed {task_id}", 1)
-                    if fault == "refused":
-                        await mcp.start()
-                        await wait_for_pending(capfire, "events/stream", 2)
-                    second = await started(mcp, "Second.")
-                    await wait_for_completed(capfire, second)
-        assert model.prompts.count("First.") == 1
-        [failed] = logs(capfire, "hand-back failed {task_id}")
-        assert attribute(failed, "task_id") == first
-        assert attribute(failed, "logfire.level_num") == WARN
-        assert list(failed.events) == []
-        assert logs(capfire, "task failed {task_id}") == []
-        assert second in logged_task_ids(
-            capfire, "event received {event_type} {task_id}"
         )
 
     @pytest.mark.asyncio

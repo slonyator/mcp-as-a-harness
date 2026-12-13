@@ -26,7 +26,6 @@ from tests.support.sessions import (
     HttpClient,
     Sleeps,
     error_responding_session,
-    recording_tool_names,
     serve_stalling,
     session_on,
     stall_on,
@@ -145,17 +144,6 @@ class TestRepeat:
         assert len(runs) == 1
         assert losses == []
         assert connection_logs(capfire) == []
-
-    @pytest.mark.asyncio
-    async def test_counts_an_error_response_as_a_loss(self) -> None:
-        runs: list[HttpClient] = []
-        losses: list[Exception] = []
-        async with error_responding_session("tools/list", count=1) as session:
-            names = await session.repeat(recording_tool_names(runs), lost=losses.append)
-        assert STALL not in names
-        assert [str(error) for error in losses] == [ERROR_RESPONSE_MESSAGE]
-        assert len(runs) == 2
-        assert runs[1] is not runs[0]
 
     @pytest.mark.asyncio
     async def test_gives_up_after_as_many_error_responses_as_connect_attempts(

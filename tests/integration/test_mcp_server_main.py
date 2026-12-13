@@ -157,7 +157,6 @@ def test_main_exits_on_an_invalid_result_timeout_before_serving(
     assert calls == [("configure", "mcp-server", True, None, None)]
 
 
-@pytest.mark.asyncio
 async def drive_shutdown_acknowledgment(
     monkeypatch: pytest.MonkeyPatch, ack: str
 ) -> None:

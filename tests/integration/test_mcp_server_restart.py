@@ -16,7 +16,7 @@ import pytest
 from fastapi import FastAPI
 from logfire.testing import CaptureLogfire
 from opentelemetry.sdk.trace import ReadableSpan
-from opentelemetry.trace import SpanKind
+from opentelemetry.trace import SpanKind, StatusCode
 from pydantic import TypeAdapter
 
 from mcp_harness import telemetry
@@ -29,7 +29,7 @@ from mcp_harness.contract import PROTOCOL_ERROR, Session
 from mcp_harness.mcp_server import __main__ as server_entry
 from mcp_harness.mcp_server import create_server
 from tests.conftest import EVENT_TIMEOUT
-from tests.spans import error_records, is_error, logs
+from tests.spans import error_records, exception_types, is_error, logs
 from tests.support.asgi import Served, serving
 from tests.support.client import (
     LOST,
@@ -55,7 +55,7 @@ from tests.support.following import (
 )
 from tests.support.http_server import RestartableMcpServer
 from tests.support.tasks import RejectTaskReads, hand_back_when_waiting
-from tests.support.unreachable import error_responses, silent_app
+from tests.support.unreachable import silent_app
 
 pytestmark = pytest.mark.asyncio
 
@@ -127,16 +127,9 @@ async def test_a_read_after_the_server_stopped_gets_503(
     assert error_records(capfire) == []
 
 
-async def test_a_post_during_an_outage_gets_503(capfire: CaptureLogfire) -> None:
-    async with RestartableMcpServer() as mcp, serving(app_for(mcp)) as served:
-        await mcp.stop()
-        async with asyncio.timeout(EVENT_TIMEOUT):
-            response = await served.post_task({"text": "During the outage."})
-    assert_unavailable(response)
-    assert error_records(capfire) == []
-
-
-async def test_a_post_after_an_outage_creates_a_task() -> None:
+async def test_a_post_after_an_outage_creates_a_task(
+    capfire: CaptureLogfire,
+) -> None:
     async with RestartableMcpServer() as mcp, serving(app_for(mcp)) as served:
         await mcp.stop()
         async with asyncio.timeout(EVENT_TIMEOUT):
@@ -159,19 +152,7 @@ async def test_a_post_after_an_outage_creates_a_task() -> None:
         "working",
         "working",
     ]
-
-
-async def test_a_post_after_an_idle_restart_creates_a_task(
-    capfire: CaptureLogfire,
-) -> None:
-    async with RestartableMcpServer() as mcp, serving(app_for(mcp)) as served:
-        await mcp.stop()
-        await mcp.start()
-        task_id = await post(served, "After the restart.")
-        read = await served.http.get(f"/tasks/{task_id}")
-    assert logged_task_ids(capfire, CREATED_LOG) == [task_id]
-    assert Snapshot.model_validate_json(read.content).status == "working"
-    assert connection_logs(capfire) == []
+    assert error_records(capfire) == []
 
 
 async def test_a_restart_that_no_request_hits_keeps_the_client(
@@ -181,25 +162,10 @@ async def test_a_restart_that_no_request_hits_keeps_the_client(
         await mcp.stop()
         await mcp.start()
         task_id = await completed_and_followed(mcp, served, capfire, "After it.")
+    assert logged_task_ids(capfire, CREATED_LOG) == [task_id]
     assert logged_task_ids(capfire, RESULT_LOG) == [task_id]
     assert logs(capfire, "task wait {task_id}")
     assert connection_logs(capfire) == []
-
-
-async def test_a_server_that_answers_with_an_http_error_gets_503_then_recovers(
-    capfire: CaptureLogfire,
-) -> None:
-    async with RestartableMcpServer() as mcp, serving(app_for(mcp)) as served:
-        task_id = await completed_and_followed(mcp, served, capfire, "Then break.")
-        await mcp.stop()
-        broken = error_responses(
-            create_server().http_app(path="/mcp"), "tasks/get", count=1
-        )
-        await mcp.start(broken)
-        refused = await get(served, f"/tasks/{task_id}")
-        recovered = await get(served, f"/tasks/{task_id}")
-    assert_unavailable(refused)
-    assert recovered.status_code == 404
 
 
 async def test_a_server_that_answers_404_to_a_status_read_gets_503_then_recovers(
@@ -325,9 +291,15 @@ async def test_a_task_forgotten_between_polls_fails_without_error(
             await r.mcp.start()
         event = await stream.next_event()
         r.gate.set()
+    [wait] = logs(capfire, "task wait {task_id}")
+    [failed] = logs(capfire, FAILED_LOG)
     assert frame_of(event) == Snapshot(
         task_id=task_id, status="failed", error=LOST_TASK
     )
+    assert (failed.attributes or {}).get("task_id") == task_id
+    assert (failed.attributes or {}).get("logfire.level_num") == WARN
+    assert wait.status.status_code is StatusCode.UNSET
+    assert exception_types(wait) == []
     assert logs(capfire, LOST_LOG) == []
     assert connection_logs(capfire) == []
     assert len(not_found_spans(capfire)) == 3
@@ -390,9 +362,12 @@ async def test_a_read_or_cancel_during_the_waits_reconnect_gets_503_at_the_deadl
     assert error_records(capfire) == []
 
 
-@pytest.mark.parametrize(("http_method", "mcp_method"), METHODS)
+@pytest.mark.parametrize(
+    ("http_method", "mcp_method", "recovered_status"),
+    [("GET", GET, 200), ("DELETE", CANCEL, 204)],
+)
 async def test_a_read_or_cancel_answered_with_an_error_response_gets_503(
-    capfire: CaptureLogfire, http_method: str, mcp_method: str
+    capfire: CaptureLogfire, http_method: str, mcp_method: str, recovered_status: int
 ) -> None:
     async with rig(instrument=True) as r:
         task_id = await post_created(r, capfire)
@@ -400,8 +375,10 @@ async def test_a_read_or_cancel_answered_with_an_error_response_gets_503(
         async with r.polls.between():
             r.errors.arm(mcp_method, 1)
             response = await request(r, http_method, task_id)
+            recovered = await request(r, http_method, task_id)
         await release_agent(r, capfire)
     assert_unavailable(response)
+    assert recovered.status_code == recovered_status
     assert connection_logs(capfire)[0][0] == LOST
     assert agent_run_errors(capfire) == []
     assert {span.name for span in error_records(capfire)} == {

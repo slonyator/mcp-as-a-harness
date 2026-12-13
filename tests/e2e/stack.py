@@ -5,12 +5,11 @@ import logging
 import os
 import re
 import shutil
-import socket
 import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Final, cast
+from typing import Final
 
 import pytest
 
@@ -61,14 +60,6 @@ STACK_MARKS: Final = (
     ),
     pytest.mark.skipif(docker_path() is None, reason="docker is not installed"),
 )
-
-
-def free_port() -> int:
-    """Ask the OS for an unused loopback TCP port."""
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        _, port = cast("tuple[str, int]", sock.getsockname())
-    return port
 
 
 def _docker() -> str:
