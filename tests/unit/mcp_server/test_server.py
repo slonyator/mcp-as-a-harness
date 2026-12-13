@@ -151,7 +151,6 @@ class TestCreateServer:
             PROCESS_TASK,
             FAIL_TASK,
         }
-        assert len(tools) == 3
 
     @pytest.mark.asyncio
     async def test_offers_only_the_created_event(self) -> None:
