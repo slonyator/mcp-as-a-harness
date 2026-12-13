@@ -69,6 +69,17 @@ def dangling_guide_mentions(root: Path) -> list[str]:
     ]
 
 
+def guides_without_intro(root: Path) -> list[str]:
+    """Name each AGENTS.md whose title is not followed by an intro paragraph."""
+    problems: list[str] = []
+    for guide in guide_files(root):
+        lines = guide.read_text(encoding="utf-8").splitlines()
+        after_title = [line for line in lines[1:] if line.strip()]
+        if not after_title or after_title[0].startswith(("#", "|", "-")):
+            problems.append(f"{guide.relative_to(root)}: no intro paragraph")
+    return problems
+
+
 def populate(repo: FakeRepo, files: dict[str, str]) -> None:
     """Write `files` into the fake repo."""
     for name, content in files.items():
@@ -85,6 +96,26 @@ def test_every_guide_has_a_claude_file() -> None:
 
 def test_every_mentioned_guide_exists() -> None:
     assert dangling_guide_mentions(REPO_ROOT) == []
+
+
+def test_every_guide_has_an_intro() -> None:
+    assert guides_without_intro(REPO_ROOT) == []
+
+
+class TestGuidesWithoutIntro:
+    def test_accepts_title_followed_by_text(self, repo: FakeRepo) -> None:
+        populate(repo, {"AGENTS.md": "# T\n\nWhat it holds.\n\n## Rules\n"})
+
+        found = guides_without_intro(repo.root)
+
+        assert found == []
+
+    def test_flags_title_followed_by_heading(self, repo: FakeRepo) -> None:
+        populate(repo, {"AGENTS.md": "# T\n\n## Rules\n"})
+
+        found = guides_without_intro(repo.root)
+
+        assert found == ["AGENTS.md: no intro paragraph"]
 
 
 class TestMissingGuides:
