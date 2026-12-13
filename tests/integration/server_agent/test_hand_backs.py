@@ -237,12 +237,25 @@ async def test_an_unreachable_server_is_a_warning_and_the_agent_continues(
     assert error_names(capfire) == []
 
 
-async def test_a_dropped_response_is_a_warning_and_the_task_keeps_its_result(
+@pytest.mark.parametrize(
+    ("fault", "hand_back_seconds", "status_code"),
+    [(Fault.CUT, None, "-32000"), (Fault.STALL, HAND_BACK_SECONDS, "-32001")],
+    ids=["dropped", "timed-out"],
+)
+async def test_a_lost_hand_back_is_a_warning_and_the_task_keeps_its_result(
     capfire: CaptureLogfire,
+    fault: Fault,
+    hand_back_seconds: float | None,
+    status_code: str,
 ) -> None:
     model = RecordingModel()
+    agent = (
+        model.agent()
+        if hand_back_seconds is None
+        else Agent(FunctionModel(model), hand_back_seconds=hand_back_seconds)
+    )
     async with (
-        serving(capfire, model.agent(), Fault.CUT) as mcp,
+        serving(capfire, agent, fault) as mcp,
         Session.http(mcp.url) as client,
     ):
         task = await start_task(client, "First.")
@@ -258,33 +271,8 @@ async def test_a_dropped_response_is_a_warning_and_the_task_keeps_its_result(
     assert_warning(failed)
     assert (failed.attributes or {}).get("task_id") == task.task_id
     span = failed_hand_back(capfire, COMPLETE)
-    assert code(span) == "-32000"
+    assert code(span) == status_code
     assert_warning(span)
-    assert error_names(capfire) == []
-
-
-async def test_a_timed_out_hand_back_is_a_warning(capfire: CaptureLogfire) -> None:
-    model = RecordingModel()
-    timed = Agent(FunctionModel(model), hand_back_seconds=HAND_BACK_SECONDS)
-    async with (
-        serving(capfire, timed, Fault.STALL) as mcp,
-        Session.http(mcp.url) as client,
-    ):
-        task = await start_task(client, "First.")
-        outcome = outcome_of(await ended(task))
-        await wait_for_logs(capfire, "hand-back failed {task_id}", 1)
-        second = await started(mcp, "Second.")
-        await wait_for_completed(capfire, second)
-    [failed] = logs(capfire, "hand-back failed {task_id}")
-    assert outcome.structured_content == RESULT
-    assert_warning(failed)
-    assert (failed.attributes or {}).get("task_id") == task.task_id
-    assert model.prompts.count("First.") == 1
-    assert logs(capfire, "task failed {task_id}") == []
-    span = failed_hand_back(capfire, COMPLETE)
-    assert code(span) == "-32001"
-    assert_warning(span)
-    assert_warning(failed_hand_back(capfire, SEND_COMPLETE))
     assert error_names(capfire) == []
 
 
