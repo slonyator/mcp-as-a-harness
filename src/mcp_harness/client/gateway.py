@@ -104,25 +104,8 @@ class _Status(BaseModel):
         )
 
 
-def _status_of(answer: ClientGetTaskResult) -> _Status:
-    return _Status.model_validate_json(answer.model_dump_json())
-
-
-def _forgot(error: Exception, task_id: str) -> bool:
-    """Whether `error` is the server's answer for a Task it does not know."""
-    return (
-        isinstance(error, _MCP_ERROR)
-        and error.code == INVALID_PARAMS
-        and str(error) == f"Task {task_id} not found"
-    )
-
-
 class NotFoundError(Exception):
     """The service has no such task: never started here, or forgotten by the server."""
-
-
-def _not_found(task_id: str) -> str:
-    return f"task {task_id} not found"
 
 
 @final
@@ -176,14 +159,14 @@ class TaskServer:
             UnavailableError: The server could not be reached within the bound.
         """
         if task_id not in self._started:
-            raise NotFoundError(_not_found(task_id))
+            raise NotFoundError(self._not_found(task_id))
         try:
             answer = await self._once(self._started[task_id])
         except PROTOCOL_ERROR as error:
-            if _forgot(error, task_id):
-                raise NotFoundError(_not_found(task_id)) from error
+            if self._forgot(error, task_id):
+                raise NotFoundError(self._not_found(task_id)) from error
             raise
-        return _status_of(answer).snapshot()
+        return self._status_of(answer).snapshot()
 
     async def cancel(self, task_id: str) -> None:
         """Cancel a Task this service started, once, within `TIMEOUT_SECONDS`.
@@ -195,12 +178,12 @@ class TaskServer:
             UnavailableError: The server could not be reached within the bound.
         """
         if task_id not in self._started:
-            raise NotFoundError(_not_found(task_id))
+            raise NotFoundError(self._not_found(task_id))
         try:
             await self._cancel(self._started[task_id])
         except PROTOCOL_ERROR as error:
-            if _forgot(error, task_id):
-                raise NotFoundError(_not_found(task_id)) from error
+            if self._forgot(error, task_id):
+                raise NotFoundError(self._not_found(task_id)) from error
             raise
 
     async def poll(
@@ -218,11 +201,28 @@ class TaskServer:
         try:
             answer = await self._poll(self._started[task_id], lost)
         except PROTOCOL_ERROR as error:
-            if _forgot(error, task_id):
-                raise NotFoundError(_not_found(task_id)) from error
+            if self._forgot(error, task_id):
+                raise NotFoundError(self._not_found(task_id)) from error
             raise
-        status = _status_of(answer)
+        status = self._status_of(answer)
         return status.snapshot(), status.poll_seconds
+
+    @staticmethod
+    def _status_of(answer: ClientGetTaskResult) -> _Status:
+        return _Status.model_validate_json(answer.model_dump_json())
+
+    @staticmethod
+    def _forgot(error: Exception, task_id: str) -> bool:
+        """Whether `error` is the server's answer for a Task it does not know."""
+        return (
+            isinstance(error, _MCP_ERROR)
+            and error.code == INVALID_PARAMS
+            and str(error) == f"Task {task_id} not found"
+        )
+
+    @staticmethod
+    def _not_found(task_id: str) -> str:
+        return f"task {task_id} not found"
 
     @classmethod
     async def _once_on[TransportT: ClientTransport](

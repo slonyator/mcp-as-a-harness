@@ -47,19 +47,13 @@ _ALLOWLIST: dict[str, tuple[Allowed, ...]] = {
         Allowed("def _cancel_listener", _PENDING),
         Allowed("def _listen_session", _PENDING),
     ),
-    "src/mcp_harness/client/tasks.py": (Allowed("def _connected", _PENDING),),
-    "src/mcp_harness/client/gateway.py": (
-        Allowed("def _status_of", _PENDING),
-        Allowed("def _forgot", _PENDING),
-        Allowed("def _not_found", _PENDING),
-    ),
     "src/mcp_harness/mcp_server/server.py": (
         Allowed("def _not_waiting", _PENDING),
         Allowed("def _add_process_task", _PENDING),
         Allowed("def _add_hand_back_tools", _PENDING),
         Allowed("def create_server", _PENDING),
     ),
-    "src/mcp_harness/client/__main__.py": (Allowed("def main", _PENDING),),
+    "src/mcp_harness/client/__main__.py": (Allowed("def main", "entry point"),),
     "src/mcp_harness/mcp_server/__main__.py": (
         Allowed("def read_result_timeout", _PENDING),
         Allowed("def _drain_on_lifespan", _PENDING),
