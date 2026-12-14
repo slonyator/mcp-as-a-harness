@@ -21,12 +21,10 @@ from mcp_harness.contract import (
     COMPLETE_TASK,
     FAIL_TASK,
     PROCESS_TASK,
+    Payload,
     TaskResult,
-    complete_task_arguments,
-    fail_task_arguments,
-    process_task_arguments,
 )
-from mcp_harness.contract.upstream.tasks import call_tool_task
+from mcp_harness.contract.upstream.tasks import ToolCall
 from tests.conftest import EVENT_TIMEOUT, connect
 from tests.support.client import LOG_POLL_SECONDS, logged_task_ids
 
@@ -71,9 +69,7 @@ async def start_task[TransportT: ClientTransport](
     client: Client[TransportT], description: str = TEXT
 ) -> ToolTask:
     """Start process_task as an MCP Task and return its handle."""
-    return await call_tool_task(
-        client, PROCESS_TASK, process_task_arguments(description)
-    )
+    return await ToolCall.start(client, PROCESS_TASK, Payload.process(description))
 
 
 async def hand_back[TransportT: ClientTransport](
@@ -81,7 +77,7 @@ async def hand_back[TransportT: ClientTransport](
 ) -> CallToolResult:
     """Call complete_task, returning a tool error result instead of raising."""
     return await client.call_tool(
-        COMPLETE_TASK, complete_task_arguments(task_id, result), raise_on_error=False
+        COMPLETE_TASK, Payload.complete(task_id, result), raise_on_error=False
     )
 
 
@@ -121,7 +117,7 @@ async def hand_back_failure[TransportT: ClientTransport](
 ) -> CallToolResult:
     """Call fail_task, returning a tool error result instead of raising."""
     return await client.call_tool(
-        FAIL_TASK, fail_task_arguments(task_id, message), raise_on_error=False
+        FAIL_TASK, Payload.fail(task_id, message), raise_on_error=False
     )
 
 

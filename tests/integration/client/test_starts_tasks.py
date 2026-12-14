@@ -27,7 +27,7 @@ from mcp_harness.client import gateway
 from mcp_harness.client.api import App
 from mcp_harness.client.gateway import Snapshot
 from mcp_harness.client.tasks import Receipt
-from mcp_harness.contract import PROCESS_TASK, Session, process_task_arguments
+from mcp_harness.contract import PROCESS_TASK, Payload, Session
 from mcp_harness.mcp_server import create_server
 from tests.conftest import EVENT_TIMEOUT
 from tests.integration.client.responses import WAIT_SPAN, assert_unavailable
@@ -291,7 +291,7 @@ def fails_before_any_call(
 def sends_an_empty_description(
     _messages: list[ModelMessage], _info: AgentInfo
 ) -> ModelResponse:
-    return tool_calls(PROCESS_TASK, [process_task_arguments("")])
+    return tool_calls(PROCESS_TASK, [Payload.process("")])
 
 
 @pytest.mark.usefixtures("pydantic_ai_instrumented", "short_deadline")

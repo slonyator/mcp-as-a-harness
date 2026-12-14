@@ -9,15 +9,15 @@ from mcp.types import (
     REQUEST_TIMEOUT,
 )
 
-from mcp_harness.contract import is_loss
 from mcp_harness.contract.connection import (
     CLOSED_MESSAGE,
     ERROR_RESPONSE_MESSAGE,
     PROTOCOL_ERROR,
+    Session,
 )
 
 
-class TestIsLoss:
+class TestLost:
     @pytest.mark.parametrize(
         "error",
         [
@@ -33,7 +33,7 @@ class TestIsLoss:
         ],
     )
     def test_holds_for_a_lost_connection(self, error: Exception) -> None:
-        assert is_loss(error)
+        assert Session.lost(error)
 
     @pytest.mark.parametrize(
         "error",
@@ -48,4 +48,4 @@ class TestIsLoss:
         ],
     )
     def test_does_not_hold_for_an_answer_of_the_server(self, error: Exception) -> None:
-        assert not is_loss(error)
+        assert not Session.lost(error)

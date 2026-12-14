@@ -7,7 +7,7 @@ import pytest
 from fastmcp_events import EventsClientExtension
 from logfire.testing import CaptureLogfire
 
-from mcp_harness.contract import TASK_CREATED, Session, TaskCreated, task_created_from
+from mcp_harness.contract import TASK_CREATED, Session, TaskCreated
 from tests.conftest import EVENT_TIMEOUT, listen
 from tests.spans import error_records, exception_types
 from tests.support.http_server import RestartableMcpServer
@@ -60,7 +60,7 @@ async def test_a_second_hand_back_is_a_tool_error_result(
         final = await ended(task)
 
     rejected = error_records(capfire)
-    assert task_created_from(occurrence) == TaskCreated(
+    assert TaskCreated.parse(occurrence) == TaskCreated(
         task_id=task.task_id, description=TEXT
     )
     assert first.is_error is False

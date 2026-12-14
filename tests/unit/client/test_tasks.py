@@ -16,7 +16,7 @@ from mcp_harness.client.tasks import Agent, NoTaskCreatedError
 from mcp_harness.contract import (
     PROCESS_TASK,
     PROTOCOL_ERROR,
-    process_task_arguments,
+    Payload,
 )
 from mcp_harness.contract.connection import MCP_ERROR
 from mcp_harness.mcp_server import create_server
@@ -149,8 +149,8 @@ class TestCreate:
     ) -> None:
         server = held_server()
         scripted = Scripted(
-            tool_calls(PROCESS_TASK, [process_task_arguments("")]),
-            tool_calls(PROCESS_TASK, [process_task_arguments(TEXT)]),
+            tool_calls(PROCESS_TASK, [Payload.process("")]),
+            tool_calls(PROCESS_TASK, [Payload.process(TEXT)]),
             reply(),
         )
         agent = Agent(server, scripted.model)
@@ -180,8 +180,8 @@ class TestCreate:
     async def test_a_run_whose_starts_are_all_rejected_is_no_task(self) -> None:
         server = held_server()
         scripted = Scripted(
-            tool_calls(PROCESS_TASK, [process_task_arguments("")]),
-            tool_calls(PROCESS_TASK, [process_task_arguments("")]),
+            tool_calls(PROCESS_TASK, [Payload.process("")]),
+            tool_calls(PROCESS_TASK, [Payload.process("")]),
             reply(),
         )
         agent = Agent(server, scripted.model)

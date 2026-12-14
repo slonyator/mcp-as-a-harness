@@ -20,12 +20,13 @@ from fastmcp_events import (
 from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.util.types import AttributeValue
 
-from mcp_harness.contract import TASK_CREATED, subscribe, task_created_from
+from mcp_harness.contract import TASK_CREATED, TaskCreated
 from mcp_harness.contract.connection import LOST_ERRORS, Session
 from mcp_harness.mcp_server import create_server
 from tests.conftest import EVENT_TIMEOUT, tolerate_unclosed_push_stream
 from tests.support.client import INFO, LOST, REOPENED, WARN
 from tests.support.http_server import RestartableMcpServer
+from tests.support.streams import subscription
 from tests.support.unreachable import (
     STALL,
     error_responses,
@@ -159,7 +160,7 @@ async def stop_under_open_feed(
 ) -> None:
     """Stop the server while a stream is open, which is how a client notices it."""
     client = await session.call(identity)
-    stream = subscribe(client, TASK_CREATED)
+    stream = subscription(client, TASK_CREATED)
     draining = asyncio.create_task(drain(aiter(stream)))
     await asyncio.sleep(POLL_SECONDS)
     await mcp.stop()
@@ -206,4 +207,4 @@ class Sleeps:
 
 async def next_id(occurrences: AsyncGenerator[EventOccurrence]) -> str:
     async with asyncio.timeout(EVENT_TIMEOUT):
-        return task_created_from(await anext(occurrences)).task_id
+        return TaskCreated.parse(await anext(occurrences)).task_id

@@ -28,7 +28,7 @@ from mcp.types import (
     REQUEST_TIMEOUT,
 )
 
-from mcp_harness.contract.tasks import Unconfirmed, subscribe
+from mcp_harness.contract.tasks import Unconfirmed
 
 RETRY_INTERVAL_SECONDS: Final = 1.0
 ACTIVATION_POLL_SECONDS: Final = 0.01
@@ -67,53 +67,6 @@ LOST_ERRORS: Final = (
     PROTOCOL_ERROR,
 )
 """What a client raises when it connects to, or leaves, a server that is gone."""
-
-
-def _closed(error: BaseException | None) -> bool:
-    return isinstance(error, PROTOCOL_ERROR) and str(error) == CLOSED_MESSAGE
-
-
-def _timed_out(error: BaseException | None) -> bool:
-    return isinstance(error, MCP_ERROR) and error.code == REQUEST_TIMEOUT
-
-
-def _error_response(error: BaseException) -> bool:
-    return (
-        isinstance(error, MCP_ERROR)
-        and error.code == INTERNAL_ERROR
-        and str(error) == ERROR_RESPONSE_MESSAGE
-    )
-
-
-def _not_found_response(error: BaseException) -> bool:
-    return (
-        isinstance(error, MCP_ERROR)
-        and (
-            error.code,
-            str(error),
-        )
-        in NOT_FOUND_RESPONSES
-    )
-
-
-def is_loss(error: BaseException) -> bool:
-    """Whether `error` means a lost MCP server connection, not the server's answer.
-
-    A caller holding a client treats `not client.is_connected() or is_loss(error)`
-    as a loss, as `Session` does: some failures, such as FastMCP's
-    `RuntimeError` for a session closed unexpectedly, only leave the client
-    disconnected.
-    """
-    if isinstance(error, PROTOCOL_ERROR):
-        return (
-            _closed(error)
-            or _timed_out(error)
-            or _error_response(error)
-            or _not_found_response(error)
-        )
-    if isinstance(error, RuntimeError):
-        return str(error).startswith(CONNECT_FAILURES)
-    return isinstance(error, httpx2.TransportError | httpx2.HTTPStatusError)
 
 
 class UnavailableError(Exception):
@@ -260,6 +213,49 @@ class Session[TransportT: ClientTransport]:
         return Session._entered(client)
 
     @staticmethod
+    def lost(error: BaseException) -> bool:
+        """Whether `error` means a lost MCP server connection, not the server's answer.
+
+        A caller holding a client treats `not client.is_connected() or
+        Session.lost(error)` as a loss, as `Session` does: some failures, such
+        as FastMCP's `RuntimeError` for a session closed unexpectedly, only
+        leave the client disconnected.
+        """
+        if isinstance(error, PROTOCOL_ERROR):
+            return (
+                Session._closed(error)
+                or Session._timed_out(error)
+                or Session._error_response(error)
+                or Session._not_found_response(error)
+            )
+        if isinstance(error, RuntimeError):
+            return str(error).startswith(CONNECT_FAILURES)
+        return isinstance(error, httpx2.TransportError | httpx2.HTTPStatusError)
+
+    @staticmethod
+    def _closed(error: BaseException | None) -> bool:
+        return isinstance(error, PROTOCOL_ERROR) and str(error) == CLOSED_MESSAGE
+
+    @staticmethod
+    def _timed_out(error: BaseException | None) -> bool:
+        return isinstance(error, MCP_ERROR) and error.code == REQUEST_TIMEOUT
+
+    @staticmethod
+    def _error_response(error: BaseException) -> bool:
+        return (
+            isinstance(error, MCP_ERROR)
+            and error.code == INTERNAL_ERROR
+            and str(error) == ERROR_RESPONSE_MESSAGE
+        )
+
+    @staticmethod
+    def _not_found_response(error: BaseException) -> bool:
+        return (
+            isinstance(error, MCP_ERROR)
+            and (error.code, str(error)) in NOT_FOUND_RESPONSES
+        )
+
+    @staticmethod
     @asynccontextmanager
     async def _entered(
         client: Client[StreamableHttpTransport],
@@ -394,7 +390,23 @@ class Session[TransportT: ClientTransport]:
         event_type: str, cursor: str | None, client: Client[TransportT]
     ) -> Opened[TransportT]:
         """Subscribe on `client`; nothing is sent until the stream is iterated."""
-        return (client, subscribe(client, event_type, cursor=cursor))
+        return (client, Session._subscribe(client, event_type, cursor=cursor))
+
+    @staticmethod
+    def _subscribe[SubscribedT: ClientTransport](
+        client: Client[SubscribedT], event_type: str, *, cursor: str | None
+    ) -> EventSubscription:
+        """Subscribe to an event type with push delivery, resuming after `cursor`."""
+        return EventSubscription(
+            client,
+            event_type,
+            None,
+            cursor=None if cursor is None else Unconfirmed(cursor),
+            max_age_ms=None,
+            max_events=None,
+            min_poll_interval=1.0,
+            delivery="push",
+        )
 
     @staticmethod
     async def _position(event_type: str, client: Client[TransportT]) -> str | None:
@@ -445,7 +457,7 @@ class Session[TransportT: ClientTransport]:
         when the client has not noticed it yet; the client is then closed.
         """
         return await self._marked(
-            client, lost=not client.is_connected() or is_loss(error)
+            client, lost=not client.is_connected() or Session.lost(error)
         )
 
     async def _lost(self, client: Client[TransportT], error: Exception | None) -> bool:
@@ -457,7 +469,9 @@ class Session[TransportT: ClientTransport]:
         """
         return await self._marked(
             client,
-            lost=not client.is_connected() or _closed(error) or _timed_out(error),
+            lost=not client.is_connected()
+            or Session._closed(error)
+            or Session._timed_out(error),
         )
 
     async def _marked(self, client: Client[TransportT], *, lost: bool) -> bool:

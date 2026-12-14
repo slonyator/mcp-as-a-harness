@@ -15,7 +15,7 @@ from mcp_harness.contract import (
     COMPLETE_TASK,
     FAIL_TASK,
     PROCESS_TASK,
-    complete_task_arguments,
+    Payload,
     connection,
 )
 from mcp_harness.contract.connection import (
@@ -100,9 +100,7 @@ class TestCall:
         self, capfire: CaptureLogfire
     ) -> None:
         async def unknown(client: HttpClient) -> str:
-            _ = await client.call_tool(
-                COMPLETE_TASK, complete_task_arguments("nope", RESULT)
-            )
+            _ = await client.call_tool(COMPLETE_TASK, Payload.complete("nope", RESULT))
             return "found"
 
         async with RestartableMcpServer() as mcp, session_on(mcp) as session:

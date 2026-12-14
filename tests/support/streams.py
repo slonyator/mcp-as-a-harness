@@ -7,11 +7,27 @@ from typing import final, override
 
 from fastmcp import Client
 from fastmcp.client.transports import ClientTransport
-from fastmcp_events import EventOccurrence
+from fastmcp_events import EventOccurrence, EventSubscription
 from mcp import MCPError
 from mcp.types import INTERNAL_ERROR, INVALID_REQUEST
 
-from mcp_harness.contract import Unconfirmed, subscribe
+from mcp_harness.contract import Unconfirmed
+
+
+def subscription[TransportT: ClientTransport](
+    client: Client[TransportT], event_type: str, *, cursor: str | None = None
+) -> EventSubscription:
+    """A push subscription on a bare client, resuming after `cursor`."""
+    return EventSubscription(
+        client,
+        event_type,
+        None,
+        delivery="push",
+        min_poll_interval=1.0,
+        max_events=None,
+        max_age_ms=None,
+        cursor=None if cursor is None else Unconfirmed(cursor),
+    )
 
 
 class Ending[TransportT: ClientTransport]:
@@ -21,8 +37,10 @@ class Ending[TransportT: ClientTransport]:
         self,
         _client: Client[TransportT],
         event_type: str,
+        _filter: None,
         *,
         cursor: str | None,
+        **_options: float | str | None,
     ) -> None:
         self.name: str = event_type
         self.cursor: str | None = cursor
@@ -74,10 +92,12 @@ class Gated[TransportT: ClientTransport](Ending[TransportT]):
         self,
         client: Client[TransportT],
         event_type: str,
+        _filter: None,
         *,
         cursor: str | None,
+        **_options: float | str | None,
     ) -> None:
-        super().__init__(client, event_type, cursor=cursor)
+        super().__init__(client, event_type, None, cursor=cursor)
         self.cursor = Unconfirmed(cursor or "")
         self.gate = asyncio.Event()
         self.started = asyncio.Event()
@@ -101,10 +121,12 @@ class Tracked[TransportT: ClientTransport]:
         self,
         client: Client[TransportT],
         event_type: str,
+        _filter: None,
         *,
         cursor: str | None,
+        **_options: float | str | None,
     ) -> None:
-        self._subscription = subscribe(client, event_type, cursor=cursor)
+        self._subscription = subscription(client, event_type, cursor=cursor)
         self.name: str = event_type
         self.released = False
 

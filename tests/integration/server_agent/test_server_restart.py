@@ -16,7 +16,6 @@ from mcp_harness import telemetry
 from mcp_harness.contract import (
     PROTOCOL_ERROR,
     Session,
-    subscribe,
 )
 from mcp_harness.server_agent import __main__ as entry
 from tests.conftest import collect, tolerate_unclosed_push_stream
@@ -30,6 +29,7 @@ from tests.support.server_agent import (
     wait_for_completed,
     wait_for_pending,
 )
+from tests.support.streams import subscription
 
 pytestmark = [
     pytest.mark.asyncio,
@@ -107,7 +107,7 @@ async def test_an_unknown_event_on_the_stream_stays_an_error(
             Session.http(mcp.url, EventsClientExtension()) as client,
         ):
             with pytest.raises(PROTOCOL_ERROR):
-                _ = await collect(subscribe(client, "no.such.event"), 1)
+                _ = await collect(subscription(client, "no.such.event"), 1)
     [span] = stream_spans(capfire, "MCP send events/stream no.such.event")
     assert is_error(span)
     assert span.status.status_code is StatusCode.ERROR

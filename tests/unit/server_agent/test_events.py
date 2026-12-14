@@ -18,7 +18,6 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 from mcp_harness.contract import (
     Session,
     connection,
-    subscribe,
 )
 from mcp_harness.mcp_server import create_server
 from mcp_harness.server_agent.events import Listener
@@ -37,7 +36,14 @@ from tests.support.server_agent import (
     RecordingModel,
     connect_agent,
 )
-from tests.support.streams import Ending, Failing, Gated, Rejecting, Tracked
+from tests.support.streams import (
+    Ending,
+    Failing,
+    Gated,
+    Rejecting,
+    Tracked,
+    subscription,
+)
 from tests.support.tasks import ended, outcome_of, start_task
 
 SUBSCRIBED = "subscribed to {event_type}"
@@ -135,13 +141,18 @@ class TestRun:
         created = asyncio.Event()
 
         def hold(
-            client: InMemoryClient, event_type: str, *, cursor: str | None
+            client: InMemoryClient,
+            event_type: str,
+            _filter: None,
+            *,
+            cursor: str | None,
+            **_options: float | str | None,
         ) -> Gated[FastMCPTransport]:
-            gated.append(Gated(client, event_type, cursor=cursor))
+            gated.append(Gated(client, event_type, None, cursor=cursor))
             created.set()
             return gated[0]
 
-        monkeypatch.setattr(connection, "subscribe", hold)
+        monkeypatch.setattr(connection, "EventSubscription", hold)
         server = create_server()
         with tolerate_unclosed_push_stream():
             async with Session(partial(connect_agent, server), attempts=1) as session:
@@ -164,7 +175,7 @@ class TestRun:
     async def test_a_rejected_stream_is_never_announced_and_ends_the_listener(
         self, capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.setattr(connection, "subscribe", Rejecting)
+        monkeypatch.setattr(connection, "EventSubscription", Rejecting)
         server = create_server()
         async with Session(partial(connect_agent, server), attempts=1) as session:
             listener = Listener(session, RecordingModel().agent())
@@ -183,9 +194,14 @@ class TestRun:
         processing = asyncio.Event()
 
         def track(
-            client: InMemoryClient, event_type: str, *, cursor: str | None
+            client: InMemoryClient,
+            event_type: str,
+            _filter: None,
+            *,
+            cursor: str | None,
+            **_options: float | str | None,
         ) -> Tracked[FastMCPTransport]:
-            tracked.append(Tracked(client, event_type, cursor=cursor))
+            tracked.append(Tracked(client, event_type, None, cursor=cursor))
             return tracked[-1]
 
         async def hang(
@@ -195,7 +211,7 @@ class TestRun:
             _ = await asyncio.Event().wait()
             raise AssertionError
 
-        monkeypatch.setattr(connection, "subscribe", track)
+        monkeypatch.setattr(connection, "EventSubscription", track)
         server = create_server()
         with tolerate_unclosed_push_stream():
             async with (
@@ -226,15 +242,20 @@ class TestRun:
         dropped: list[Ending[FastMCPTransport]] = []
 
         def drop_first(
-            client: InMemoryClient, event_type: str, *, cursor: str | None
+            client: InMemoryClient,
+            event_type: str,
+            _filter: None,
+            *,
+            cursor: str | None,
+            **_options: float | str | None,
         ) -> EventSubscription | Ending[FastMCPTransport]:
             if dropped:
-                return subscribe(client, event_type, cursor=cursor)
-            dropped.append(stream(client, event_type, cursor=cursor))
+                return subscription(client, event_type, cursor=cursor)
+            dropped.append(stream(client, event_type, None, cursor=cursor))
             return dropped[0]
 
         model = RecordingModel()
-        monkeypatch.setattr(connection, "subscribe", drop_first)
+        monkeypatch.setattr(connection, "EventSubscription", drop_first)
         monkeypatch.setattr(connection, "RETRY_INTERVAL_SECONDS", 0)
         async with running(capfire, model) as client:
             _ = await completed_after(client, "After.")

@@ -15,13 +15,12 @@ from pydantic import BaseModel, Field
 from mcp_harness.contract import (
     PROCESS_TASK,
     PROTOCOL_ERROR,
+    Payload,
     Session,
     TaskResult,
     UnavailableError,
-    is_loss,
-    process_task_arguments,
 )
-from mcp_harness.contract.upstream.tasks import call_tool_task
+from mcp_harness.contract.upstream.tasks import ToolCall
 
 TIMEOUT_SECONDS: Final = 10.0
 """The bound of every MCP request the client agent makes."""
@@ -159,11 +158,11 @@ class TaskServer:
                 whether the Task exists is unknown and no handle is stored.
         """
         try:
-            task = await call_tool_task(
-                client, PROCESS_TASK, process_task_arguments(description)
+            task = await ToolCall.start(
+                client, PROCESS_TASK, Payload.process(description)
             )
         except Exception as error:
-            if not client.is_connected() or is_loss(error):
+            if not client.is_connected() or Session.lost(error):
                 raise UnavailableError from error
             raise
         self._started[task.task_id] = task.create_result

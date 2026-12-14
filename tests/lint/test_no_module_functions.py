@@ -41,35 +41,17 @@ class Allowed(NamedTuple):
 
 
 _ALLOWLIST: dict[str, tuple[Allowed, ...]] = {
-    "src/mcp_harness/contract/tasks.py": (
-        Allowed("def subscribe", _PENDING),
-        Allowed("def process_task_arguments", _PENDING),
-        Allowed("def fail_task_arguments", _PENDING),
-        Allowed("def complete_task_arguments", _PENDING),
-        Allowed("def task_created_from", _PENDING),
-        Allowed("def skill_instructions", _PENDING),
-    ),
     "src/mcp_harness/server_agent/__main__.py": (
         Allowed("def main", _PENDING),
         Allowed("def _listen", _PENDING),
         Allowed("def _cancel_listener", _PENDING),
         Allowed("def _listen_session", _PENDING),
     ),
-    "src/mcp_harness/contract/upstream/tasks.py": (
-        Allowed("def call_tool_task", _PENDING),
-    ),
     "src/mcp_harness/client/tasks.py": (Allowed("def _connected", _PENDING),),
     "src/mcp_harness/client/gateway.py": (
         Allowed("def _status_of", _PENDING),
         Allowed("def _forgot", _PENDING),
         Allowed("def _not_found", _PENDING),
-    ),
-    "src/mcp_harness/contract/connection.py": (
-        Allowed("def _closed", _PENDING),
-        Allowed("def _timed_out", _PENDING),
-        Allowed("def _error_response", _PENDING),
-        Allowed("def _not_found_response", _PENDING),
-        Allowed("def is_loss", _PENDING),
     ),
     "src/mcp_harness/mcp_server/server.py": (
         Allowed("def _not_waiting", _PENDING),
