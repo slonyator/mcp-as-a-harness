@@ -15,11 +15,11 @@ from pydantic import BaseModel, Field
 from mcp_harness.contract import (
     PROCESS_TASK,
     PROTOCOL_ERROR,
+    Payload,
     Session,
     TaskResult,
     UnavailableError,
     is_loss,
-    process_task_arguments,
 )
 from mcp_harness.contract.upstream.tasks import call_tool_task
 
@@ -160,7 +160,7 @@ class TaskServer:
         """
         try:
             task = await call_tool_task(
-                client, PROCESS_TASK, process_task_arguments(description)
+                client, PROCESS_TASK, Payload.process(description)
             )
         except Exception as error:
             if not client.is_connected() or is_loss(error):

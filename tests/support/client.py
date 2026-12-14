@@ -40,8 +40,8 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 from mcp_harness.contract import (
     PROCESS_TASK,
     TASK_CREATED,
+    Payload,
     TaskResult,
-    process_task_arguments,
 )
 from mcp_harness.contract.upstream.tasks import call_tool_task
 from tests.conftest import EVENT_TIMEOUT, listen
@@ -68,9 +68,7 @@ async def created_task_id[TransportT: ClientTransport](
     The Task stays waiting, so a server that is stopped between tests ends it.
     """
     received = await listen(client, TASK_CREATED)
-    task = await call_tool_task(
-        client, PROCESS_TASK, process_task_arguments(description)
-    )
+    task = await call_tool_task(client, PROCESS_TASK, Payload.process(description))
     [occurrence] = await asyncio.wait_for(received, EVENT_TIMEOUT)
     assert occurrence.event_id == task.task_id
     return task.task_id
@@ -222,7 +220,7 @@ class StartTaskModel:
             if self._reply_error is not None:
                 raise self._reply_error
             return ModelResponse(parts=[TextPart(REPLY)])
-        arguments = process_task_arguments(prompt)
+        arguments = Payload.process(prompt)
         return tool_calls(PROCESS_TASK, [arguments] * self._calls_per_response[made])
 
 

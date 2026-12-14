@@ -25,11 +25,9 @@ from mcp_harness.contract import (
     SKILL_NAME,
     SKILL_URI,
     TASK_CREATED,
+    Payload,
     TaskCreated,
     TaskResult,
-    complete_task_arguments,
-    fail_task_arguments,
-    process_task_arguments,
     task_created_from,
 )
 from mcp_harness.mcp_server import create_server
@@ -389,13 +387,11 @@ class TestCreateServer:
 
         async with legacy:
             with pytest.raises(PROTOCOL_ERROR) as refused:
-                _ = await legacy.call_tool(
-                    PROCESS_TASK, process_task_arguments("Some text.")
-                )
+                _ = await legacy.call_tool(PROCESS_TASK, Payload.process("Some text."))
         tool = await server.get_tool(PROCESS_TASK)
         assert tool is not None
         with pytest.raises(ToolError) as direct:
-            _ = await tool.run(process_task_arguments("Some text."))
+            _ = await tool.run(Payload.process("Some text."))
 
         assert "-32021" in repr(refused.value)
         assert str(direct.value) == "process_task runs only as an MCP Task"
@@ -404,8 +400,8 @@ class TestCreateServer:
     @pytest.mark.parametrize(
         ("tool", "arguments"),
         [
-            (COMPLETE_TASK, complete_task_arguments("nope", RESULT_ONE)),
-            (FAIL_TASK, fail_task_arguments("nope", "message")),
+            (COMPLETE_TASK, Payload.complete("nope", RESULT_ONE)),
+            (FAIL_TASK, Payload.fail("nope", "message")),
         ],
         ids=["complete_task", "fail_task"],
     )
@@ -472,7 +468,7 @@ class TestCreateServer:
         async with connect(create_server()) as client:
             with pytest.raises(ToolError, match="waiters down"):
                 _ = await client.call_tool(
-                    COMPLETE_TASK, complete_task_arguments("any", RESULT_ONE)
+                    COMPLETE_TASK, Payload.complete("any", RESULT_ONE)
                 )
 
         span = server_span(capfire, f"tools/call {COMPLETE_TASK}")

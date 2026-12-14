@@ -71,23 +71,28 @@ def subscribe[TransportT: ClientTransport](
     )
 
 
-def process_task_arguments(description: str) -> dict[str, JsonValue]:
-    """Build process_task arguments."""
-    return {"description": description}
+@final
+class Payload:
+    """The arguments of the task tools, as JSON objects."""
 
+    @staticmethod
+    def process(description: str) -> dict[str, JsonValue]:
+        """Build process_task arguments."""
+        return {"description": description}
 
-def fail_task_arguments(task_id: str, message: str) -> dict[str, JsonValue]:
-    """Build fail_task arguments."""
-    return {"task_id": task_id, "message": message}
+    @staticmethod
+    def fail(task_id: str, message: str) -> dict[str, JsonValue]:
+        """Build fail_task arguments."""
+        return {"task_id": task_id, "message": message}
 
-
-def complete_task_arguments(task_id: str, result: TaskResult) -> dict[str, JsonValue]:
-    """Build complete_task arguments with the result as a JSON object."""
-    keywords: list[JsonValue] = [*result.keywords]
-    return {
-        "task_id": task_id,
-        "result": {"summary": result.summary, "keywords": keywords},
-    }
+    @staticmethod
+    def complete(task_id: str, result: TaskResult) -> dict[str, JsonValue]:
+        """Build complete_task arguments with the result as a JSON object."""
+        keywords: list[JsonValue] = [*result.keywords]
+        return {
+            "task_id": task_id,
+            "result": {"summary": result.summary, "keywords": keywords},
+        }
 
 
 def task_created_from(occurrence: EventOccurrence) -> TaskCreated:

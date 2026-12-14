@@ -17,9 +17,8 @@ from mcp_harness.contract import (
     FAIL_TASK,
     SKILL_URI,
     TASK_CREATED,
+    Payload,
     TaskResult,
-    complete_task_arguments,
-    fail_task_arguments,
     is_loss,
     skill_instructions,
     task_created_from,
@@ -120,5 +119,5 @@ class Agent:
         except TASK_ERRORS as error:
             logfire.exception("task failed {task_id}", task_id=task_id)
             message = str(error) or type(error).__name__
-            return FAIL_TASK, fail_task_arguments(task_id, message)
-        return COMPLETE_TASK, complete_task_arguments(task_id, run.output)
+            return FAIL_TASK, Payload.fail(task_id, message)
+        return COMPLETE_TASK, Payload.complete(task_id, run.output)

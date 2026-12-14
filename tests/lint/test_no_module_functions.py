@@ -49,9 +49,6 @@ _ALLOWLIST: dict[str, tuple[Allowed, ...]] = {
     ),
     "src/mcp_harness/contract/tasks.py": (
         Allowed("def subscribe", _PENDING),
-        Allowed("def process_task_arguments", _PENDING),
-        Allowed("def fail_task_arguments", _PENDING),
-        Allowed("def complete_task_arguments", _PENDING),
         Allowed("def task_created_from", _PENDING),
         Allowed("def skill_instructions", _PENDING),
     ),

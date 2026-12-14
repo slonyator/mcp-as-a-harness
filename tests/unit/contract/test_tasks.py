@@ -13,11 +13,9 @@ from mcp_harness.contract import (
     PROCESS_TASK,
     SKILL_NAME,
     TASK_CREATED,
+    Payload,
     TaskCreated,
     TaskResult,
-    complete_task_arguments,
-    fail_task_arguments,
-    process_task_arguments,
     skill_instructions,
     subscribe,
     task_created_from,
@@ -60,9 +58,7 @@ async def emit_and_receive(payload: BaseModel, event_type: str) -> EventOccurren
 
 async def started_tasks(client: InMemoryClient, count: int) -> list[ToolTask]:
     return [
-        await call_tool_task(
-            client, PROCESS_TASK, process_task_arguments(f"text {index}")
-        )
+        await call_tool_task(client, PROCESS_TASK, Payload.process(f"text {index}"))
         for index in range(count)
     ]
 
@@ -92,7 +88,7 @@ class TestSubscribe:
         assert [occurrence.event_id for occurrence in occurrences] == [second.task_id]
 
 
-class TestProcessTaskArguments:
+class TestProcess:
     @pytest.mark.asyncio
     async def test_are_accepted_by_the_process_task_tool(self) -> None:
         async with connect(
@@ -100,7 +96,7 @@ class TestProcessTaskArguments:
         ) as client:
             received = await listen(client, TASK_CREATED)
             task = await call_tool_task(
-                client, PROCESS_TASK, process_task_arguments("Some text.")
+                client, PROCESS_TASK, Payload.process("Some text.")
             )
             [occurrence] = await asyncio.wait_for(received, EVENT_TIMEOUT)
             _ = await hand_back(client, task.task_id)
@@ -111,7 +107,7 @@ class TestProcessTaskArguments:
         )
 
 
-class TestFailTaskArguments:
+class TestFail:
     @pytest.mark.asyncio
     async def test_are_accepted_by_the_fail_task_tool(self) -> None:
         async with connect(
@@ -119,11 +115,11 @@ class TestFailTaskArguments:
         ) as client:
             received = await listen(client, TASK_CREATED)
             task = await call_tool_task(
-                client, PROCESS_TASK, process_task_arguments("Some text.")
+                client, PROCESS_TASK, Payload.process("Some text.")
             )
             [occurrence] = await asyncio.wait_for(received, EVENT_TIMEOUT)
             accepted = await client.call_tool(
-                FAIL_TASK, fail_task_arguments(task.task_id, "no way")
+                FAIL_TASK, Payload.fail(task.task_id, "no way")
             )
             final = await ended(task)
 
@@ -133,7 +129,7 @@ class TestFailTaskArguments:
         assert outcome_of(final).text == "no way"
 
 
-class TestCompleteTaskArguments:
+class TestComplete:
     @pytest.mark.asyncio
     async def test_complete_the_task_with_the_result(self) -> None:
         async with connect(
@@ -143,7 +139,7 @@ class TestCompleteTaskArguments:
             [task] = await started_tasks(client, 1)
             [occurrence] = await asyncio.wait_for(received, EVENT_TIMEOUT)
             accepted = await client.call_tool(
-                COMPLETE_TASK, complete_task_arguments(task.task_id, RESULT)
+                COMPLETE_TASK, Payload.complete(task.task_id, RESULT)
             )
             final = await ended(task)
 
