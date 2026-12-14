@@ -56,22 +56,19 @@ type _Patch = _SetStatus | _AddEvent | _End | _RecordException
 
 
 @final
+@dataclass(frozen=True, slots=True)
 class Service:
     """One service's Logfire setup and drain."""
 
-    def __init__(
-        self, service_name: str, *, distributed_tracing: bool | None = None
-    ) -> None:
-        """Name the service and whether it joins distributed traces."""
-        self._service_name = service_name
-        self._distributed_tracing = distributed_tracing
+    name: str
+    distributed_tracing: bool | None = None
 
     def configure(self) -> None:
         """Configure Logfire for the service, sending only when a token is present."""
         _ = logfire.configure(
-            service_name=self._service_name,
+            service_name=self.name,
             send_to_logfire="if-token-present",
-            distributed_tracing=self._distributed_tracing,
+            distributed_tracing=self.distributed_tracing,
         )
 
     def flush(self) -> None:

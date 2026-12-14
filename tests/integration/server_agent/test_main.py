@@ -22,7 +22,7 @@ from mcp_harness.contract import (
 from mcp_harness.mcp_server import create_server
 from mcp_harness.server_agent import __main__ as entry
 from mcp_harness.server_agent.events import Listener
-from mcp_harness.telemetry import Outcome
+from mcp_harness.telemetry import Outcome, Service
 from tests.conftest import (
     InMemoryClient,
 )
@@ -39,8 +39,8 @@ class Entry:
         self.steps: list[Step] = []
         self.server = server
 
-    def configure(self) -> None:
-        self.steps.append(("configure", "server-agent"))
+    def configure(self, service: Service) -> None:
+        self.steps.append(("configure", service.name))
 
     def flush(self) -> None:
         self.steps.append(("flush",))
@@ -90,7 +90,11 @@ def record(
     monkeypatch: pytest.MonkeyPatch, server: FastMCP[None] | None = None
 ) -> list[Step]:
     fakes = Entry(server or create_server())
-    monkeypatch.setattr("mcp_harness.telemetry.Service.configure", fakes.configure)
+
+    def configure(service: Service) -> None:
+        fakes.configure(service)
+
+    monkeypatch.setattr("mcp_harness.telemetry.Service.configure", configure)
     monkeypatch.setattr(
         "mcp_harness.telemetry.Service.flush",
         fakes.flush,

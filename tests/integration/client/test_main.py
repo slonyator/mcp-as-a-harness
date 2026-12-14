@@ -88,8 +88,8 @@ def record(monkeypatch: pytest.MonkeyPatch) -> list[Call]:
     calls: list[Call] = []
     record_app(monkeypatch, calls)
 
-    def configure(_self: Service) -> None:
-        calls.append(("configure", "client-agent"))
+    def configure(service: Service) -> None:
+        calls.append(("configure", service.name))
 
     def instrument_pydantic_ai() -> None:
         calls.append(("instrument pydantic-ai",))
