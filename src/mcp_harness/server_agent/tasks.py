@@ -19,9 +19,9 @@ from mcp_harness.contract import (
     TASK_CREATED,
     Instructions,
     Payload,
+    Session,
     TaskCreated,
     TaskResult,
-    is_loss,
 )
 from mcp_harness.contract.connection import LOST_ERRORS
 
@@ -78,7 +78,7 @@ class Agent:
                 raise_on_error=False,
             )
         except LOST_ERRORS as error:
-            if client.is_connected() and not is_loss(error):
+            if client.is_connected() and not Session.lost(error):
                 raise
             logfire.warning(
                 "hand-back failed {task_id}", task_id=task_id, reason=str(error)

@@ -20,7 +20,7 @@ from pydantic_ai.mcp import CallToolFunc, MCPToolset
 from pydantic_ai.models import Model
 
 from mcp_harness.client import gateway
-from mcp_harness.contract import PROCESS_TASK, PROTOCOL_ERROR, UnavailableError, is_loss
+from mcp_harness.contract import PROCESS_TASK, PROTOCOL_ERROR, Session, UnavailableError
 from mcp_harness.contract.connection import LOST_ERRORS
 
 INSTRUCTIONS = (
@@ -202,7 +202,7 @@ class Agent:
             _ = await toolset.list_tools()
         except LOST_ERRORS as error:
             answered = isinstance(error, PROTOCOL_ERROR) and not (
-                is_loss(error) or not client.is_connected()
+                Session.lost(error) or not client.is_connected()
             )
             if answered:
                 msg = "The server answered the tool listing with an error"

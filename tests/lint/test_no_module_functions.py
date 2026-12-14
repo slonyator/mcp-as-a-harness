@@ -60,13 +60,6 @@ _ALLOWLIST: dict[str, tuple[Allowed, ...]] = {
         Allowed("def _forgot", _PENDING),
         Allowed("def _not_found", _PENDING),
     ),
-    "src/mcp_harness/contract/connection.py": (
-        Allowed("def _closed", _PENDING),
-        Allowed("def _timed_out", _PENDING),
-        Allowed("def _error_response", _PENDING),
-        Allowed("def _not_found_response", _PENDING),
-        Allowed("def is_loss", _PENDING),
-    ),
     "src/mcp_harness/mcp_server/server.py": (
         Allowed("def _not_waiting", _PENDING),
         Allowed("def _add_process_task", _PENDING),

@@ -19,7 +19,6 @@ from mcp_harness.contract import (
     Session,
     TaskResult,
     UnavailableError,
-    is_loss,
 )
 from mcp_harness.contract.upstream.tasks import ToolCall
 
@@ -163,7 +162,7 @@ class TaskServer:
                 client, PROCESS_TASK, Payload.process(description)
             )
         except Exception as error:
-            if not client.is_connected() or is_loss(error):
+            if not client.is_connected() or Session.lost(error):
                 raise UnavailableError from error
             raise
         self._started[task.task_id] = task.create_result
