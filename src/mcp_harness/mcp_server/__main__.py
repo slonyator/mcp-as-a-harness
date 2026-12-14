@@ -47,7 +47,7 @@ def read_result_timeout(environ: Mapping[str, str]) -> float:
     return value
 
 
-def _drain_on_lifespan(app: ASGIApp) -> ASGIApp:
+def _drain_on_lifespan(app: ASGIApp, service: telemetry.Service) -> ASGIApp:
     """Drain after transport shutdown, before Uvicorn replays its signal."""
 
     async def wrapped(scope: Scope, receive: Receive, send: Send) -> None:
@@ -60,7 +60,7 @@ def _drain_on_lifespan(app: ASGIApp) -> ASGIApp:
                 "lifespan.shutdown.complete",
                 "lifespan.shutdown.failed",
             ):
-                await asyncio.to_thread(telemetry.flush)
+                await asyncio.to_thread(service.flush)
             await send(message)
 
         await app(scope, receive, send_after_drain)
@@ -70,10 +70,11 @@ def _drain_on_lifespan(app: ASGIApp) -> ASGIApp:
 
 def main() -> None:
     """Configure telemetry, then serve Streamable HTTP until stopped."""
-    telemetry.configure("mcp-server", distributed_tracing=True)
+    service = telemetry.Service("mcp-server", distributed_tracing=True)
+    service.configure()
     host = os.environ.get("MCP_HARNESS_HOST", DEFAULT_HOST)
     server = create_server(result_timeout_seconds=read_result_timeout(os.environ))
-    middleware = [Middleware(_drain_on_lifespan)]
+    middleware = [Middleware(_drain_on_lifespan, service=service)]
     with telemetry.ExpectedOutcomes(EXPECTED_OUTCOMES):
         server.run(
             transport="http",

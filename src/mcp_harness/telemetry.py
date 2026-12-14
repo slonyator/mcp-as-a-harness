@@ -55,23 +55,35 @@ class _RecordException(Protocol):
 type _Patch = _SetStatus | _AddEvent | _End | _RecordException
 
 
-def configure(service_name: str, *, distributed_tracing: bool | None = None) -> None:
-    """Configure Logfire for a service, sending only when a token is present."""
-    _ = logfire.configure(
-        service_name=service_name,
-        send_to_logfire="if-token-present",
-        distributed_tracing=distributed_tracing,
-    )
+@final
+class Service:
+    """One service's Logfire setup and drain."""
 
+    def __init__(
+        self, service_name: str, *, distributed_tracing: bool | None = None
+    ) -> None:
+        """Name the service and whether it joins distributed traces."""
+        self._service_name = service_name
+        self._distributed_tracing = distributed_tracing
 
-def flush() -> None:
-    """Drain finished telemetry and report the SDK's result on stderr."""
-    completed = logfire.force_flush()
-    output = cast("TextIO", sys.stderr)
-    _ = output.write(
-        "Telemetry flush completed\n" if completed else "Telemetry flush timed out\n"
-    )
-    output.flush()
+    def configure(self) -> None:
+        """Configure Logfire for the service, sending only when a token is present."""
+        _ = logfire.configure(
+            service_name=self._service_name,
+            send_to_logfire="if-token-present",
+            distributed_tracing=self._distributed_tracing,
+        )
+
+    def flush(self) -> None:
+        """Drain finished telemetry and report the SDK's result on stderr."""
+        completed = logfire.force_flush()
+        output = cast("TextIO", sys.stderr)
+        _ = output.write(
+            "Telemetry flush completed\n"
+            if completed
+            else "Telemetry flush timed out\n"
+        )
+        output.flush()
 
 
 @dataclass(frozen=True, slots=True)
@@ -169,10 +181,32 @@ class _Held:
         self.raised.append(exception)
         self.record_exception(exception, attributes, timestamp, escaped=escaped)
 
+    def _ends(self, outcome: Outcome) -> bool:
+        """Whether the fields decided at end hold for what the span recorded."""
+        attributes = self.span.attributes or {}
+        code = attributes.get(_RESPONSE_CODE)
+        return all(
+            (
+                outcome.code is None or code == outcome.code,
+                outcome.http_status is None
+                or attributes.get(_HTTP_STATUS) == outcome.http_status,
+                outcome.message is None
+                or (
+                    self.description is not None
+                    and re.fullmatch(outcome.message, self.description) is not None
+                ),
+                not outcome.raised
+                or (
+                    bool(self.raised)
+                    and all(isinstance(error, outcome.raised) for error in self.raised)
+                ),
+            )
+        )
+
     def decide(self, end_time: int | None = None) -> None:
         self.forget()
         if self.status is not None or self.events:
-            if any(_ends(outcome, self) for outcome in self.outcomes):
+            if any(self._ends(outcome) for outcome in self.outcomes):
                 self.span.set_attribute(_LEVEL_NUM, _WARNING)
             else:
                 for event in self.events:
@@ -226,7 +260,7 @@ class ExpectedOutcomes(SpanProcessor):
         inside = frozenset[str]() if parent is None else self._ancestry(parent.span_id)
         if any(o.within == span.name for o in self._outcomes):
             inside |= {span.name}
-        outcomes = tuple(o for o in self._outcomes if _starts(o, span, inside))
+        outcomes = tuple(o for o in self._outcomes if self._starts(o, span, inside))
         if not outcomes:
             return
         span_id = span.get_span_context().span_id
@@ -248,37 +282,14 @@ class ExpectedOutcomes(SpanProcessor):
     def _forget(self, span_id: int) -> None:
         _ = self._inside.pop(span_id, frozenset[str]())
 
-
-def _starts(outcome: Outcome, span: Span, inside: frozenset[str]) -> bool:
-    """Whether the fields known at start hold for `span`."""
-    method = (span.attributes or {}).get(_METHOD)
-    return all(
-        (
-            outcome.method is None or method == outcome.method,
-            outcome.name is None or span.name == outcome.name,
-            outcome.within is None or outcome.within in inside,
+    @staticmethod
+    def _starts(outcome: Outcome, span: Span, inside: frozenset[str]) -> bool:
+        """Whether the fields known at start hold for `span`."""
+        method = (span.attributes or {}).get(_METHOD)
+        return all(
+            (
+                outcome.method is None or method == outcome.method,
+                outcome.name is None or span.name == outcome.name,
+                outcome.within is None or outcome.within in inside,
+            )
         )
-    )
-
-
-def _ends(outcome: Outcome, held: _Held) -> bool:
-    """Whether the fields decided at end hold for what the span recorded."""
-    attributes = held.span.attributes or {}
-    code = attributes.get(_RESPONSE_CODE)
-    return all(
-        (
-            outcome.code is None or code == outcome.code,
-            outcome.http_status is None
-            or attributes.get(_HTTP_STATUS) == outcome.http_status,
-            outcome.message is None
-            or (
-                held.description is not None
-                and re.fullmatch(outcome.message, held.description) is not None
-            ),
-            not outcome.raised
-            or (
-                bool(held.raised)
-                and all(isinstance(error, outcome.raised) for error in held.raised)
-            ),
-        )
-    )

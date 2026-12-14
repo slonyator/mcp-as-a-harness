@@ -2,16 +2,18 @@ import asyncio
 import importlib.util
 import threading
 from collections.abc import Callable, Iterable
+from functools import partial
 from types import TracebackType
 from typing import Self, cast, final
 
+import logfire
 import pytest
 from fastmcp import FastMCP
 from starlette.middleware import Middleware
 
 from mcp_harness.mcp_server import __main__ as entry
 from mcp_harness.mcp_server import create_server as real_create_server
-from mcp_harness.telemetry import Outcome
+from mcp_harness.telemetry import Outcome, Service
 from tests.conftest import EVENT_TIMEOUT
 from tests.support.asgi import ASGIApp, Message, Receive, Scope, Send
 
@@ -42,15 +44,37 @@ class Expect:
         _ = (exc_type, exc, traceback)
 
 
+@final
+class RecordingService:
+    def __init__(
+        self,
+        calls: list[Call],
+        service_name: str,
+        *,
+        distributed_tracing: bool | None = None,
+    ) -> None:
+        self.calls = calls
+        self.service_name = service_name
+        self.distributed_tracing = distributed_tracing
+
+    def configure(self) -> None:
+        self.calls.append(
+            ("configure", self.service_name, self.distributed_tracing, None, None)
+        )
+
+    def flush(self) -> None:
+        _ = logfire.force_flush()
+
+
+def wrap_in(layer: Middleware, app: ASGIApp) -> ASGIApp:
+    factory = cast("Callable[[ASGIApp, Service], ASGIApp]", layer.cls)
+    return factory(app, cast("Service", layer.kwargs["service"]))
+
+
 def record(
     monkeypatch: pytest.MonkeyPatch, layers: list[Middleware] | None = None
 ) -> list[Call]:
     recorded: list[Call] = []
-
-    def configure(
-        service_name: str, *, distributed_tracing: bool | None = None
-    ) -> None:
-        recorded.append(("configure", service_name, distributed_tracing, None, None))
 
     def run(
         _self: FastMCP[None],
@@ -69,7 +93,9 @@ def record(
         return Expect(recorded, outcomes)
 
     monkeypatch.delenv(entry.RESULT_TIMEOUT_ENV, raising=False)
-    monkeypatch.setattr("mcp_harness.telemetry.configure", configure)
+    monkeypatch.setattr(
+        "mcp_harness.telemetry.Service", partial(RecordingService, recorded)
+    )
     monkeypatch.setattr("mcp_harness.telemetry.ExpectedOutcomes", expected_outcomes)
     monkeypatch.setattr("fastmcp.FastMCP.run", run)
     return recorded
@@ -184,8 +210,7 @@ async def drive_shutdown_acknowledgment(
     monkeypatch.setattr("logfire.force_flush", force_flush)
     entry.main()
     [layer] = layers
-    wrap = cast("Callable[[ASGIApp], ASGIApp]", layer.cls)
-    app = wrap(downstream)
+    app = wrap_in(layer, downstream)
     running = asyncio.ensure_future(app({"type": "lifespan"}, receive, send))
     try:
         async with asyncio.timeout(EVENT_TIMEOUT):
@@ -209,7 +234,6 @@ async def test_http_traffic_passes_through_shutdown_middleware(
     _ = record(monkeypatch, layers)
     entry.main()
     [layer] = layers
-    wrap = cast("Callable[[ASGIApp], ASGIApp]", layer.cls)
     called = asyncio.Event()
 
     async def downstream(scope: Scope, receive: Receive, send: Send) -> None:
@@ -222,7 +246,7 @@ async def test_http_traffic_passes_through_shutdown_middleware(
     async def unused_send(_message: Message) -> None:
         return None
 
-    await wrap(downstream)({"type": "http"}, unused_receive, unused_send)
+    await wrap_in(layer, downstream)({"type": "http"}, unused_receive, unused_send)
 
     assert called.is_set()
 

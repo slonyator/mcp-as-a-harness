@@ -6,10 +6,11 @@ import sys
 from collections.abc import AsyncGenerator, Sequence
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Final, TextIO, cast, override
+from typing import Final, Protocol, TextIO, cast, override
 
 import logfire
 import pytest
+from logfire import Logfire
 from opentelemetry.sdk.trace import ReadableSpan, SpanProcessor
 from opentelemetry.sdk.trace.export import (
     BatchSpanProcessor,
@@ -21,7 +22,6 @@ from pydantic_ai.messages import ModelMessage, ModelResponse
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 import mcp_harness
-from mcp_harness import telemetry
 from mcp_harness.client import __main__ as client_entry
 from mcp_harness.mcp_server import __main__ as mcp_entry
 from mcp_harness.server_agent import __main__ as agent_entry
@@ -65,10 +65,29 @@ class Markers(SpanProcessor):
             emit(f"FINISHED {span.kind.name} {span.name}")
 
 
+class Configure(Protocol):
+    def __call__(
+        self,
+        *,
+        service_name: str,
+        send_to_logfire: bool,
+        console: bool,
+        distributed_tracing: bool | None,
+        additional_span_processors: Sequence[SpanProcessor],
+    ) -> Logfire: ...
+
+
+CONFIGURE: Final = cast("Configure", logfire.configure)
+
+
 def configure_offline(
-    service_name: str, *, distributed_tracing: bool | None = None
+    *,
+    service_name: str,
+    send_to_logfire: str,
+    distributed_tracing: bool | None = None,
 ) -> None:
-    _ = logfire.configure(
+    _ = send_to_logfire
+    _ = CONFIGURE(
         service_name=service_name,
         send_to_logfire=False,
         console=False,
@@ -83,7 +102,7 @@ def configure_offline(
 def run_child(service: str, port: int) -> None:
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(models, "ALLOW_MODEL_REQUESTS", False)
-        patch.setattr(telemetry, "configure", configure_offline)
+        patch.setattr(logfire, "configure", configure_offline)
         if service == "mcp":
             patch.setattr(mcp_entry, "PORT", port)
             mcp_entry.main()

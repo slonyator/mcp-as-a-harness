@@ -23,7 +23,8 @@ MODEL_UNSET_MESSAGE: Final = (
 
 def main() -> None:
     """Configure telemetry, serve the instrumented app until stopped, then flush."""
-    telemetry.configure("client-agent")
+    service = telemetry.Service("client-agent")
+    service.configure()
     logfire.instrument_pydantic_ai()
     model = os.environ.get("MCP_HARNESS_MODEL", "")
     if not model:
@@ -38,7 +39,7 @@ def main() -> None:
     try:
         App(connect, url, model, attempts=attempts).serve(host, port)
     finally:
-        telemetry.flush()
+        service.flush()
 
 
 if __name__ == "__main__":
