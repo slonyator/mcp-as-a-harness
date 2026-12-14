@@ -40,8 +40,8 @@ run `make check` before you push.
 
 - **Agents talk to the server over MCP only.** There are no direct
   agent-to-agent calls and no tool that invokes an agent.
-- **Services share only `contract` and `telemetry`.** The `[tool.tach]`
-  section of `pyproject.toml` enforces it (`src/mcp_harness/AGENTS.md`).
+- **Services share only `contract` and `telemetry`.** `pyproject.toml` enforces
+  it (`src/mcp_harness/AGENTS.md`).
 - **Every service entry point configures Logfire before it adds framework
   instrumentation.** A deployment supplies the write token through its secret
   store, never a tracked file (`docs/logfire.md`).
