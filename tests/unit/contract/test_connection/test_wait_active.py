@@ -56,13 +56,18 @@ class TestWaitActive:
         streams: asyncio.Queue[Gated[StreamableHttpTransport]] = asyncio.Queue()
 
         def gated(
-            client: HttpClient, event_type: str, *, cursor: str | None
+            client: HttpClient,
+            event_type: str,
+            _filter: None,
+            *,
+            cursor: str | None,
+            **_options: float | str | None,
         ) -> Gated[StreamableHttpTransport]:
-            stream = Gated(client, event_type, cursor=cursor)
+            stream = Gated(client, event_type, None, cursor=cursor)
             streams.put_nowait(stream)
             return stream
 
-        monkeypatch.setattr(connection, "subscribe", gated)
+        monkeypatch.setattr(connection, "EventSubscription", gated)
         pausing = asyncio.Event()
         resume = asyncio.Event()
 

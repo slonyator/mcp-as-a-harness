@@ -47,7 +47,6 @@ _ALLOWLIST: dict[str, tuple[Allowed, ...]] = {
         Allowed("def _starts", _PENDING),
         Allowed("def _ends", _PENDING),
     ),
-    "src/mcp_harness/contract/tasks.py": (Allowed("def subscribe", _PENDING),),
     "src/mcp_harness/server_agent/__main__.py": (
         Allowed("def main", _PENDING),
         Allowed("def _listen", _PENDING),

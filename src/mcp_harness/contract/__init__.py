@@ -22,7 +22,6 @@ from mcp_harness.contract.tasks import (
     TaskCreated,
     TaskResult,
     Unconfirmed,
-    subscribe,
 )
 
 __all__ = [
@@ -45,5 +44,4 @@ __all__ = [
     "TaskResult",
     "UnavailableError",
     "Unconfirmed",
-    "subscribe",
 ]

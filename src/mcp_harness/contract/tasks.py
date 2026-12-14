@@ -2,10 +2,8 @@
 
 from typing import Annotated, Final, Self, final
 
-from fastmcp import Client
-from fastmcp.client.transports import ClientTransport
 from fastmcp.skills import Skill
-from fastmcp_events import EventOccurrence, EventSubscription
+from fastmcp_events import EventOccurrence
 from pydantic import (
     BaseModel,
     Field,
@@ -60,22 +58,6 @@ class Unconfirmed(str):
     """
 
     __slots__ = ()
-
-
-def subscribe[TransportT: ClientTransport](
-    client: Client[TransportT], event_type: str, *, cursor: str | None = None
-) -> EventSubscription:
-    """Subscribe to an event type with push delivery, resuming after `cursor`."""
-    return EventSubscription(
-        client,
-        event_type,
-        None,
-        cursor=None if cursor is None else Unconfirmed(cursor),
-        max_age_ms=None,
-        max_events=None,
-        min_poll_interval=1.0,
-        delivery="push",
-    )
 
 
 @final
