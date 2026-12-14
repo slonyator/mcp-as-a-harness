@@ -9,14 +9,14 @@ A loose idea has arrived, too big for one agent session, and the way from here t
 Naming the destination is the first act of charting, because it shapes every ticket. In this repo it is usually one of:
 
 - **A spec** at `.workspace/tasks/<feature>/spec.md`, ready for `spec-review` and then `orchestrator` or `chief-of-staff`.
-- **A rule** to add, drop or reverse in an `AGENTS.md` guide or a boundary in `tach.toml`, put to the user before anyone plans around it.
+- **A rule** to add, drop or reverse in an `AGENTS.md` guide or a boundary in the `[tool.tach]` section of `pyproject.toml`, put to the user before anyone plans around it.
 - **A change made in place**, such as a contract migration, when the map's Notes carry execution into the map.
 
 ## Plan, don't do
 
 Wayfinder is **planning**. Each ticket resolves a decision, and the map is done when nothing is left to decide before someone does the thing. The pull to write code is the signal you have reached the edge of the map: hand off to the sibling skills (`spec-interview`, `spec-review`, `spec-to-tasks`, then `orchestrator` or `chief-of-staff`). Only an effort whose Notes say so carries execution into the map, and then each executing ticket still goes through `tdd` and `telemetry-verification`.
 
-Never re-decide what the repo already fixes. The root `AGENTS.md`, the guide of every package the effort touches and `tach.toml` hold settled decisions, such as "agents talk to the server over MCP only" and "services share only `contract` and `telemetry`". A ticket reopens one only when the effort can't reach its destination without it, and says so in its Question.
+Never re-decide what the repo already fixes. The root `AGENTS.md`, the guide of every package the effort touches and the `[tool.tach]` section of `pyproject.toml` hold settled decisions, such as "agents talk to the server over MCP only" and "services share only `contract` and `telemetry`". A ticket reopens one only when the effort can't reach its destination without it, and says so in its Question.
 
 ## Refer by name
 

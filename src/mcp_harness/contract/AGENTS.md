@@ -12,4 +12,4 @@ event and skill names, and the helpers that build and validate them.
   what to do on each loss and when the session is gone for good: the client
   agent logs the lost connection and answers 503 or reports the task
   unreachable, the event agent exits.
-- **It imports nothing else from `mcp_harness`.** `tach.toml` enforces it.
+- **It imports nothing else from `mcp_harness`.** `pyproject.toml` enforces it.

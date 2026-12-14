@@ -29,7 +29,7 @@ Principles:
 
 ## Fixed decisions
 
-This repo records its decisions as rules in the `AGENTS.md` guides and as module boundaries in `tach.toml`. Read the root `AGENTS.md`, the guide of every package you touch, `README.md` for the architecture and its domain terms, and `src/mcp_harness/contract.py` for the names the services share.
+This repo records its decisions as rules in the `AGENTS.md` guides and as module boundaries in the `[tool.tach]` section of `pyproject.toml`. Read the root `AGENTS.md`, the guide of every package you touch, `README.md` for the architecture and its domain terms, and `src/mcp_harness/contract.py` for the names the services share.
 
 Use the domain terms of `README.md` and the contract (task, tool, event, skill, client agent, event agent, MCP server) to name modules: "the task store module", not "the TaskStore class" and not "the task service".
 
