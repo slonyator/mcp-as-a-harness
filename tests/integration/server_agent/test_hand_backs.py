@@ -20,7 +20,7 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from mcp_harness import telemetry
 from mcp_harness.contract import Session, TaskResult, connection
-from mcp_harness.mcp_server import create_server
+from mcp_harness.mcp_server import Instance
 from mcp_harness.server_agent import __main__ as entry
 from mcp_harness.server_agent.tasks import Agent
 from tests.conftest import tolerate_unclosed_push_stream
@@ -198,7 +198,7 @@ async def test_a_run_that_fails_with_an_uncaught_type_stays_an_error(
         telemetry.ExpectedOutcomes(entry.EXPECTED_OUTCOMES),
         tolerate_unclosed_push_stream(),
     ):
-        async with connect_agent(create_server()) as client:
+        async with connect_agent(Instance.create()) as client:
             [(occurrence, _)] = await created_occurrences(client, ["Will fail."])
             with pytest.raises(UncaughtError):
                 await model.agent().process(client, occurrence)

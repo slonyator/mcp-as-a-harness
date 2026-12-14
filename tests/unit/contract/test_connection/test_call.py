@@ -21,7 +21,7 @@ from mcp_harness.contract import (
 from mcp_harness.contract.connection import (
     UnavailableError,
 )
-from mcp_harness.mcp_server import create_server
+from mcp_harness.mcp_server import Instance
 from tests.conftest import EVENT_TIMEOUT, tolerate_unclosed_push_stream
 from tests.spans import logs
 from tests.support.asgi import ASGIApp
@@ -291,7 +291,7 @@ class TestCall:
     ) -> None:
         runs: list[HttpClient] = []
         operation = recording_tool_names(runs)
-        server = create_server()
+        server = Instance.create()
         server.add_middleware(InternalError())
         async with RestartableMcpServer() as mcp:
             await mcp.stop()

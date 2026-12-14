@@ -21,7 +21,7 @@ from mcp_harness.client.api import App
 from mcp_harness.client.broadcast import UNREACHABLE
 from mcp_harness.client.gateway import Snapshot
 from mcp_harness.contract import Session
-from mcp_harness.mcp_server import create_server
+from mcp_harness.mcp_server import Instance
 from tests.conftest import EVENT_TIMEOUT
 from tests.integration.client.responses import WAIT_SPAN, frame_of
 from tests.spans import error_records, exception_types, logs
@@ -198,7 +198,7 @@ async def test_a_stream_opened_before_the_wait_saw_the_end_gets_the_frame(
 async def test_a_servers_own_poll_error_ends_the_task_failed_with_one_frame(
     capfire: CaptureLogfire,
 ) -> None:
-    server = create_server(result_timeout_seconds=SHORT_RESULT_TIMEOUT)
+    server = Instance.create(result_timeout_seconds=SHORT_RESULT_TIMEOUT)
     rejecting = RejectTaskReads()
     rejecting.armed = True
     server.add_middleware(rejecting)

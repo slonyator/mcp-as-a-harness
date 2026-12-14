@@ -22,7 +22,7 @@ from mcp_harness.contract import (
     UnavailableError,
 )
 from mcp_harness.contract.connection import ERROR_RESPONSE_MESSAGE, MCP_ERROR
-from mcp_harness.mcp_server import create_server
+from mcp_harness.mcp_server import Instance
 from tests.conftest import (
     EVENT_TIMEOUT,
     connect,
@@ -82,7 +82,7 @@ class TestStart:
     async def test_starts_process_task_and_returns_its_id(
         self, capfire: CaptureLogfire
     ) -> None:
-        mcp = create_server(result_timeout_seconds=EVENT_TIMEOUT)
+        mcp = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
         async with (
             Session(lambda: connect(mcp), attempts=1) as session,
             connect(mcp) as client,
@@ -114,7 +114,9 @@ class TestStart:
 
     @pytest.mark.asyncio
     async def test_an_error_response_to_the_submission_is_unavailable(self) -> None:
-        app = create_server(result_timeout_seconds=STALL_TIMEOUT).http_app(path="/mcp")
+        app = Instance.create(result_timeout_seconds=STALL_TIMEOUT).http_app(
+            path="/mcp"
+        )
         async with RestartableMcpServer() as mcp:
             await mcp.stop()
             await mcp.start(error_responses(app, CALL, count=1))
@@ -129,7 +131,7 @@ class TestStart:
     async def test_a_protocol_error_answer_to_the_submission_passes_unchanged(
         self,
     ) -> None:
-        server = create_server(result_timeout_seconds=STALL_TIMEOUT)
+        server = Instance.create(result_timeout_seconds=STALL_TIMEOUT)
         server.add_middleware(Rejecting(CALL))
         async with RestartableMcpServer() as mcp:
             await mcp.stop()
@@ -142,7 +144,7 @@ class TestStart:
 
     @pytest.mark.asyncio
     async def test_a_rejected_submission_is_still_a_tool_error(self) -> None:
-        mcp = create_server(result_timeout_seconds=EVENT_TIMEOUT)
+        mcp = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
         async with (
             Session(lambda: connect(mcp), attempts=1) as session,
             connect(mcp) as client,
@@ -156,7 +158,7 @@ class TestRead:
     async def test_reads_a_task_still_waiting_as_working(
         self, capfire: CaptureLogfire
     ) -> None:
-        mcp = create_server(result_timeout_seconds=EVENT_TIMEOUT)
+        mcp = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
         async with (
             Session(lambda: connect(mcp), attempts=1) as session,
             connect(mcp) as client,
@@ -172,7 +174,7 @@ class TestRead:
     async def test_reads_a_handed_back_result_as_completed(
         self, capfire: CaptureLogfire
     ) -> None:
-        mcp = create_server(result_timeout_seconds=EVENT_TIMEOUT)
+        mcp = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
         async with (
             Session(lambda: connect(mcp), attempts=1) as session,
             connect(mcp) as client,
@@ -188,7 +190,7 @@ class TestRead:
     async def test_reads_a_handed_back_failure_as_failed_with_its_message(
         self, capfire: CaptureLogfire
     ) -> None:
-        mcp = create_server(result_timeout_seconds=EVENT_TIMEOUT)
+        mcp = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
         async with (
             Session(lambda: connect(mcp), attempts=1) as session,
             connect(mcp) as client,
@@ -217,7 +219,7 @@ class TestRead:
 
     @pytest.mark.asyncio
     async def test_reads_a_cancelled_task_as_cancelled(self) -> None:
-        mcp = create_server(result_timeout_seconds=EVENT_TIMEOUT)
+        mcp = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
         async with (
             Session(lambda: connect(mcp), attempts=1) as session,
             connect(mcp) as client,
@@ -233,7 +235,7 @@ class TestRead:
     async def test_a_task_never_started_here_is_not_found_without_asking(
         self, capfire: CaptureLogfire
     ) -> None:
-        mcp = create_server()
+        mcp = Instance.create()
         async with Session(lambda: connect(mcp), attempts=1) as session:
             with pytest.raises(NotFoundError, match="task nope not found"):
                 _ = await TaskServer(session).read("nope")
@@ -244,7 +246,7 @@ class TestRead:
     async def test_another_invalid_params_error_is_raised_as_itself(
         self, capfire: CaptureLogfire
     ) -> None:
-        mcp = create_server(result_timeout_seconds=EVENT_TIMEOUT)
+        mcp = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
         rejecting = RejectTaskReads()
         mcp.add_middleware(rejecting)
         async with (
@@ -268,7 +270,7 @@ class TestPoll:
     async def test_returns_the_status_and_the_servers_poll_interval(
         self, capfire: CaptureLogfire
     ) -> None:
-        mcp = create_server(result_timeout_seconds=EVENT_TIMEOUT)
+        mcp = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
         async with (
             Session(lambda: connect(mcp), attempts=1) as session,
             connect(mcp) as client,
@@ -286,7 +288,7 @@ class TestPoll:
         self, capfire: CaptureLogfire
     ) -> None:
         losses: list[Exception] = []
-        mcp = create_server(result_timeout_seconds=EVENT_TIMEOUT)
+        mcp = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
         rejecting = RejectTaskReads()
         mcp.add_middleware(rejecting)
         async with (
@@ -306,7 +308,7 @@ class TestPoll:
 class TestCancel:
     @pytest.mark.asyncio
     async def test_cancels_a_running_task(self) -> None:
-        mcp = create_server(result_timeout_seconds=EVENT_TIMEOUT)
+        mcp = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
         async with (
             Session(lambda: connect(mcp), attempts=1) as session,
             connect(mcp) as client,
@@ -322,7 +324,7 @@ class TestCancel:
     async def test_a_task_never_started_here_is_not_found_without_asking(
         self, capfire: CaptureLogfire
     ) -> None:
-        mcp = create_server()
+        mcp = Instance.create()
         async with Session(lambda: connect(mcp), attempts=1) as session:
             with pytest.raises(NotFoundError, match="task nope not found"):
                 await TaskServer(session).cancel("nope")
@@ -337,7 +339,7 @@ class TestCancel:
     async def test_another_invalid_params_error_is_raised_as_itself(
         self, capfire: CaptureLogfire
     ) -> None:
-        mcp = create_server(result_timeout_seconds=EVENT_TIMEOUT)
+        mcp = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
         mcp.add_middleware(rejecting := RejectTaskReads("tasks/cancel"))
         async with (
             Session(lambda: connect(mcp), attempts=1) as session,

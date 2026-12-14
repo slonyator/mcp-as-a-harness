@@ -19,7 +19,7 @@ from mcp_harness.contract import (
     Session,
     connection,
 )
-from mcp_harness.mcp_server import create_server
+from mcp_harness.mcp_server import Instance
 from mcp_harness.server_agent.events import Listener
 from mcp_harness.server_agent.tasks import Agent
 from tests.conftest import (
@@ -67,7 +67,7 @@ async def running(
     capfire: CaptureLogfire, model: RecordingModel
 ) -> AsyncGenerator[InMemoryClient]:
     """Run a listener once it is subscribed; stop it afterwards."""
-    server = create_server()
+    server = Instance.create()
     session = Session(partial(connect_agent, server), attempts=1)
     with tolerate_unclosed_push_stream():
         async with session, connect_agent(server) as client:
@@ -153,7 +153,7 @@ class TestRun:
             return gated[0]
 
         monkeypatch.setattr(connection, "EventSubscription", hold)
-        server = create_server()
+        server = Instance.create()
         with tolerate_unclosed_push_stream():
             async with Session(partial(connect_agent, server), attempts=1) as session:
                 listener = Listener(session, RecordingModel().agent())
@@ -176,7 +176,7 @@ class TestRun:
         self, capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setattr(connection, "EventSubscription", Rejecting)
-        server = create_server()
+        server = Instance.create()
         async with Session(partial(connect_agent, server), attempts=1) as session:
             listener = Listener(session, RecordingModel().agent())
             with pytest.raises(
@@ -212,7 +212,7 @@ class TestRun:
             raise AssertionError
 
         monkeypatch.setattr(connection, "EventSubscription", track)
-        server = create_server()
+        server = Instance.create()
         with tolerate_unclosed_push_stream():
             async with (
                 Session(partial(connect_agent, server), attempts=1) as session,
@@ -271,7 +271,7 @@ class TestRun:
     async def test_a_protocol_error_answering_a_hand_back_stops_the_listener(
         self, capfire: CaptureLogfire
     ) -> None:
-        server = create_server(result_timeout_seconds=EVENT_TIMEOUT)
+        server = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
         server.add_middleware(unreachable.Rejecting("tools/call", HAND_BACK_TOOLS))
         model = RecordingModel()
         session = Session(partial(connect_agent, server), attempts=1)

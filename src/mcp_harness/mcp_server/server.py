@@ -30,10 +30,6 @@ REDELIVERY_TIMEOUT: Final = timedelta(minutes=20)
 TASK_SLOTS: Final = 10
 
 
-def _not_waiting(task_id: str) -> ToolResult:
-    return ToolResult(content=f"task {task_id} is not waiting", is_error=True)
-
-
 @final
 class Waiters:
     """The process_task bodies waiting for a hand-back, one per server instance."""
@@ -93,56 +89,65 @@ class Waiters:
         return True
 
 
-def _add_process_task(mcp: FastMCP[None], waiters: Waiters) -> None:
-    async def process_task(description: NonEmptyStr) -> TaskResult:
-        """Process a task as an MCP Task and return the handed-back result."""
-        return await waiters.wait(description)
+@final
+class Instance:
+    """The MCP server of the harness."""
 
-    _ = mcp.tool(process_task, task=TaskConfig(mode="required"))
+    @staticmethod
+    def create(
+        *, result_timeout_seconds: float = DEFAULT_RESULT_TIMEOUT_SECONDS
+    ) -> FastMCP[None]:
+        """Build an isolated MCP server."""
+        events = EventsExtension()
+        waiters = Waiters(events, result_timeout_seconds)
 
-
-def _add_hand_back_tools(mcp: FastMCP[None], waiters: Waiters) -> None:
-    def complete_task(task_id: str, result: TaskResult) -> ToolResult:
-        """Hand a result to a waiting task."""
-        if waiters.complete(task_id, result):
-            return ToolResult(content=f"task {task_id} completed")
-        return _not_waiting(task_id)
-
-    def fail_task(task_id: str, message: NonEmptyStr) -> ToolResult:
-        """Fail a waiting task with a message."""
-        if waiters.fail(task_id, message):
-            return ToolResult(content=f"task {task_id} failed")
-        return _not_waiting(task_id)
-
-    _ = mcp.tool(complete_task, run_in_thread=False)
-    _ = mcp.tool(fail_task, run_in_thread=False)
-
-
-def create_server(
-    *, result_timeout_seconds: float = DEFAULT_RESULT_TIMEOUT_SECONDS
-) -> FastMCP[None]:
-    """Build an isolated MCP server."""
-    events = EventsExtension()
-    waiters = Waiters(events, result_timeout_seconds)
-
-    mcp: FastMCP[None] = FastMCP(
-        "mcp-harness",
-        providers=[SkillsDirectoryProvider(SKILLS_DIR)],
-    )
-    mcp.add_extension(events)
-    suffix = secrets.token_hex(16)
-    mcp.add_extension(
-        TasksExtension(
-            url=f"memory://{suffix}",
-            name=suffix,
-            concurrency=TASK_SLOTS,
-            execution_ttl=EXECUTION_TTL,
-            redelivery_timeout=REDELIVERY_TIMEOUT,
-            parent_task_spans=True,
+        mcp: FastMCP[None] = FastMCP(
+            "mcp-harness",
+            providers=[SkillsDirectoryProvider(SKILLS_DIR)],
         )
-    )
-    _ = events.event(TASK_CREATED)(TaskCreated)
-    _add_process_task(mcp, waiters)
-    _add_hand_back_tools(mcp, waiters)
+        mcp.add_extension(events)
+        suffix = secrets.token_hex(16)
+        mcp.add_extension(
+            TasksExtension(
+                url=f"memory://{suffix}",
+                name=suffix,
+                concurrency=TASK_SLOTS,
+                execution_ttl=EXECUTION_TTL,
+                redelivery_timeout=REDELIVERY_TIMEOUT,
+                parent_task_spans=True,
+            )
+        )
+        _ = events.event(TASK_CREATED)(TaskCreated)
+        Instance._add_process_task(mcp, waiters)
+        Instance._add_hand_back_tools(mcp, waiters)
 
-    return mcp
+        return mcp
+
+    @staticmethod
+    def _not_waiting(task_id: str) -> ToolResult:
+        return ToolResult(content=f"task {task_id} is not waiting", is_error=True)
+
+    @staticmethod
+    def _add_process_task(mcp: FastMCP[None], waiters: Waiters) -> None:
+        async def process_task(description: NonEmptyStr) -> TaskResult:
+            """Process a task as an MCP Task and return the handed-back result."""
+            return await waiters.wait(description)
+
+        _ = mcp.tool(process_task, task=TaskConfig(mode="required"))
+
+    @staticmethod
+    def _add_hand_back_tools(mcp: FastMCP[None], waiters: Waiters) -> None:
+        def complete_task(task_id: str, result: TaskResult) -> ToolResult:
+            """Hand a result to a waiting task."""
+            if waiters.complete(task_id, result):
+                return ToolResult(content=f"task {task_id} completed")
+            return Instance._not_waiting(task_id)
+
+        def fail_task(task_id: str, message: NonEmptyStr) -> ToolResult:
+            """Fail a waiting task with a message."""
+            if waiters.fail(task_id, message):
+                return ToolResult(content=f"task {task_id} failed")
+            return Instance._not_waiting(task_id)
+
+        _ = mcp.tool(complete_task, run_in_thread=False)
+        _ = mcp.tool(fail_task, run_in_thread=False)
