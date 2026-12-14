@@ -21,7 +21,7 @@ from mcp_harness.contract import (
     UnavailableError,
     is_loss,
 )
-from mcp_harness.contract.upstream.tasks import call_tool_task
+from mcp_harness.contract.upstream.tasks import ToolCall
 
 TIMEOUT_SECONDS: Final = 10.0
 """The bound of every MCP request the client agent makes."""
@@ -159,7 +159,7 @@ class TaskServer:
                 whether the Task exists is unknown and no handle is stored.
         """
         try:
-            task = await call_tool_task(
+            task = await ToolCall.start(
                 client, PROCESS_TASK, Payload.process(description)
             )
         except Exception as error:

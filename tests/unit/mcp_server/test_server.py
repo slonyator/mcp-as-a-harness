@@ -28,7 +28,6 @@ from mcp_harness.contract import (
     Payload,
     TaskCreated,
     TaskResult,
-    task_created_from,
 )
 from mcp_harness.mcp_server import create_server
 from mcp_harness.mcp_server.server import (
@@ -150,7 +149,7 @@ class TestCreateServer:
             repeated = await hand_back(client, task.task_id)
 
         assert occurrence.event_id == task.task_id
-        assert task_created_from(occurrence) == TaskCreated(
+        assert TaskCreated.parse(occurrence) == TaskCreated(
             task_id=task.task_id, description=TEXT
         )
         assert accepted.is_error is False

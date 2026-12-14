@@ -1,6 +1,6 @@
 """Shared MCP contract: task schemas, event payloads and protocol names."""
 
-from typing import Annotated, Final, final
+from typing import Annotated, Final, Self, final
 
 from fastmcp import Client
 from fastmcp.client.transports import ClientTransport
@@ -38,6 +38,13 @@ class TaskCreated(BaseModel):
 
     task_id: str
     description: NonEmptyStr
+
+    @classmethod
+    def parse(cls, occurrence: EventOccurrence) -> Self:
+        """Validate a task.created occurrence's data as a TaskCreated payload."""
+        raw = occurrence.model_dump_json(include={"data"})
+        data = _TaskCreatedOccurrence.model_validate_json(raw).data
+        return cls.model_validate(data, from_attributes=True)
 
 
 class _TaskCreatedOccurrence(BaseModel):
@@ -95,13 +102,12 @@ class Payload:
         }
 
 
-def task_created_from(occurrence: EventOccurrence) -> TaskCreated:
-    """Validate a task.created occurrence's data as a TaskCreated payload."""
-    raw = occurrence.model_dump_json(include={"data"})
-    return _TaskCreatedOccurrence.model_validate_json(raw).data
+@final
+class Instructions:
+    """The instructions of a skill."""
 
-
-def skill_instructions(skill: Skill) -> str:
-    """Decode a skill's SKILL.md and return the body after its frontmatter."""
-    _, _, body = skill.files[SKILL_FILE].decode().partition("\n---\n")
-    return body.strip()
+    @staticmethod
+    def read(skill: Skill) -> str:
+        """Decode a skill's SKILL.md and return the body after its frontmatter."""
+        _, _, body = skill.files[SKILL_FILE].decode().partition("\n---\n")
+        return body.strip()

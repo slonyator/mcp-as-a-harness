@@ -47,19 +47,12 @@ _ALLOWLIST: dict[str, tuple[Allowed, ...]] = {
         Allowed("def _starts", _PENDING),
         Allowed("def _ends", _PENDING),
     ),
-    "src/mcp_harness/contract/tasks.py": (
-        Allowed("def subscribe", _PENDING),
-        Allowed("def task_created_from", _PENDING),
-        Allowed("def skill_instructions", _PENDING),
-    ),
+    "src/mcp_harness/contract/tasks.py": (Allowed("def subscribe", _PENDING),),
     "src/mcp_harness/server_agent/__main__.py": (
         Allowed("def main", _PENDING),
         Allowed("def _listen", _PENDING),
         Allowed("def _cancel_listener", _PENDING),
         Allowed("def _listen_session", _PENDING),
-    ),
-    "src/mcp_harness/contract/upstream/tasks.py": (
-        Allowed("def call_tool_task", _PENDING),
     ),
     "src/mcp_harness/client/tasks.py": (Allowed("def _connected", _PENDING),),
     "src/mcp_harness/client/gateway.py": (

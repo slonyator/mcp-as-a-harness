@@ -20,7 +20,7 @@ from fastmcp_events import (
 from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.util.types import AttributeValue
 
-from mcp_harness.contract import TASK_CREATED, subscribe, task_created_from
+from mcp_harness.contract import TASK_CREATED, TaskCreated, subscribe
 from mcp_harness.contract.connection import LOST_ERRORS, Session
 from mcp_harness.mcp_server import create_server
 from tests.conftest import EVENT_TIMEOUT, tolerate_unclosed_push_stream
@@ -206,4 +206,4 @@ class Sleeps:
 
 async def next_id(occurrences: AsyncGenerator[EventOccurrence]) -> str:
     async with asyncio.timeout(EVENT_TIMEOUT):
-        return task_created_from(await anext(occurrences)).task_id
+        return TaskCreated.parse(await anext(occurrences)).task_id

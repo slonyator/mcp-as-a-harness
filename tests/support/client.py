@@ -43,7 +43,7 @@ from mcp_harness.contract import (
     Payload,
     TaskResult,
 )
-from mcp_harness.contract.upstream.tasks import call_tool_task
+from mcp_harness.contract.upstream.tasks import ToolCall
 from tests.conftest import EVENT_TIMEOUT, listen
 from tests.spans import logs
 
@@ -68,7 +68,7 @@ async def created_task_id[TransportT: ClientTransport](
     The Task stays waiting, so a server that is stopped between tests ends it.
     """
     received = await listen(client, TASK_CREATED)
-    task = await call_tool_task(client, PROCESS_TASK, Payload.process(description))
+    task = await ToolCall.start(client, PROCESS_TASK, Payload.process(description))
     [occurrence] = await asyncio.wait_for(received, EVENT_TIMEOUT)
     assert occurrence.event_id == task.task_id
     return task.task_id

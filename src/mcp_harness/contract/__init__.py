@@ -17,14 +17,13 @@ from mcp_harness.contract.tasks import (
     SKILL_NAME,
     SKILL_URI,
     TASK_CREATED,
+    Instructions,
     NonEmptyStr,
     Payload,
     TaskCreated,
     TaskResult,
     Unconfirmed,
-    skill_instructions,
     subscribe,
-    task_created_from,
 )
 
 __all__ = [
@@ -38,6 +37,7 @@ __all__ = [
     "SKILL_URI",
     "TASK_CREATED",
     "Feed",
+    "Instructions",
     "NonEmptyStr",
     "Payload",
     "Session",
@@ -47,7 +47,5 @@ __all__ = [
     "UnavailableError",
     "Unconfirmed",
     "is_loss",
-    "skill_instructions",
     "subscribe",
-    "task_created_from",
 ]

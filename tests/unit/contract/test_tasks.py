@@ -13,14 +13,13 @@ from mcp_harness.contract import (
     PROCESS_TASK,
     SKILL_NAME,
     TASK_CREATED,
+    Instructions,
     Payload,
     TaskCreated,
     TaskResult,
-    skill_instructions,
     subscribe,
-    task_created_from,
 )
-from mcp_harness.contract.upstream.tasks import call_tool_task
+from mcp_harness.contract.upstream.tasks import ToolCall
 from mcp_harness.mcp_server import create_server
 from tests.conftest import (
     EVENT_TIMEOUT,
@@ -58,7 +57,7 @@ async def emit_and_receive(payload: BaseModel, event_type: str) -> EventOccurren
 
 async def started_tasks(client: InMemoryClient, count: int) -> list[ToolTask]:
     return [
-        await call_tool_task(client, PROCESS_TASK, Payload.process(f"text {index}"))
+        await ToolCall.start(client, PROCESS_TASK, Payload.process(f"text {index}"))
         for index in range(count)
     ]
 
@@ -95,14 +94,14 @@ class TestProcess:
             create_server(result_timeout_seconds=EVENT_TIMEOUT)
         ) as client:
             received = await listen(client, TASK_CREATED)
-            task = await call_tool_task(
+            task = await ToolCall.start(
                 client, PROCESS_TASK, Payload.process("Some text.")
             )
             [occurrence] = await asyncio.wait_for(received, EVENT_TIMEOUT)
             _ = await hand_back(client, task.task_id)
             _ = await ended(task)
 
-        assert task_created_from(occurrence) == TaskCreated(
+        assert TaskCreated.parse(occurrence) == TaskCreated(
             task_id=task.task_id, description="Some text."
         )
 
@@ -114,7 +113,7 @@ class TestFail:
             create_server(result_timeout_seconds=EVENT_TIMEOUT)
         ) as client:
             received = await listen(client, TASK_CREATED)
-            task = await call_tool_task(
+            task = await ToolCall.start(
                 client, PROCESS_TASK, Payload.process("Some text.")
             )
             [occurrence] = await asyncio.wait_for(received, EVENT_TIMEOUT)
@@ -148,32 +147,32 @@ class TestComplete:
         assert outcome_of(final).structured_content == RESULT
 
 
-class TestTaskCreatedFrom:
+class TestParse:
     @pytest.mark.asyncio
     async def test_reads_the_payload_of_a_task_created_occurrence(self) -> None:
         payload = TaskCreated(task_id="t", description="Some text.")
         occurrence = await emit_and_receive(payload, TASK_CREATED)
 
-        assert task_created_from(occurrence) == payload
+        assert TaskCreated.parse(occurrence) == payload
 
     @pytest.mark.asyncio
     async def test_rejects_an_empty_description(self) -> None:
         occurrence = await emit_and_receive(EmptyDescription(task_id="t"), TASK_CREATED)
 
         with pytest.raises(ValidationError):
-            _ = task_created_from(occurrence)
+            _ = TaskCreated.parse(occurrence)
 
     @pytest.mark.asyncio
     async def test_rejects_data_that_is_not_a_task_created_payload(self) -> None:
         occurrence = await emit_and_receive(Unrelated(other="x"), "other.event")
 
         with pytest.raises(ValidationError):
-            _ = task_created_from(occurrence)
+            _ = TaskCreated.parse(occurrence)
 
 
-class TestSkillInstructions:
+class TestRead:
     def test_strips_the_frontmatter(self) -> None:
         frontmatter = f"---\nname: {SKILL_NAME}\ndescription: Summarize.\n---\n"
         skill = Skill.from_files({"SKILL.md": f"{frontmatter}\nDo it.\n"})
 
-        assert skill_instructions(skill) == "Do it."
+        assert Instructions.read(skill) == "Do it."

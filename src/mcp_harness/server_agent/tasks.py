@@ -17,11 +17,11 @@ from mcp_harness.contract import (
     FAIL_TASK,
     SKILL_URI,
     TASK_CREATED,
+    Instructions,
     Payload,
+    TaskCreated,
     TaskResult,
     is_loss,
-    skill_instructions,
-    task_created_from,
 )
 from mcp_harness.contract.connection import LOST_ERRORS
 
@@ -100,13 +100,13 @@ class Agent:
         self, client: Client[TransportT], occurrence: EventOccurrence, task_id: str
     ) -> _HandBack:
         try:
-            created = task_created_from(occurrence)
+            created = TaskCreated.parse(occurrence)
             logfire.info(
                 "event received {event_type} {task_id}",
                 event_type=TASK_CREATED,
                 task_id=task_id,
             )
-            instructions = skill_instructions(await client.read_skill(SKILL_URI))
+            instructions = Instructions.read(await client.read_skill(SKILL_URI))
             logfire.info(
                 "skill loaded {skill_uri} for {task_id}",
                 skill_uri=SKILL_URI,

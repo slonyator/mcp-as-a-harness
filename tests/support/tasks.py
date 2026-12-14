@@ -24,7 +24,7 @@ from mcp_harness.contract import (
     Payload,
     TaskResult,
 )
-from mcp_harness.contract.upstream.tasks import call_tool_task
+from mcp_harness.contract.upstream.tasks import ToolCall
 from tests.conftest import EVENT_TIMEOUT, connect
 from tests.support.client import LOG_POLL_SECONDS, logged_task_ids
 
@@ -69,7 +69,7 @@ async def start_task[TransportT: ClientTransport](
     client: Client[TransportT], description: str = TEXT
 ) -> ToolTask:
     """Start process_task as an MCP Task and return its handle."""
-    return await call_tool_task(client, PROCESS_TASK, Payload.process(description))
+    return await ToolCall.start(client, PROCESS_TASK, Payload.process(description))
 
 
 async def hand_back[TransportT: ClientTransport](
