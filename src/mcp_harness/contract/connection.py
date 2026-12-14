@@ -28,7 +28,7 @@ from mcp.types import (
     REQUEST_TIMEOUT,
 )
 
-from mcp_harness.contract.tasks import Unconfirmed
+from mcp_harness.contract.tasks import Subscription, Unconfirmed
 
 RETRY_INTERVAL_SECONDS: Final = 1.0
 ACTIVATION_POLL_SECONDS: Final = 0.01
@@ -390,23 +390,7 @@ class Session[TransportT: ClientTransport]:
         event_type: str, cursor: str | None, client: Client[TransportT]
     ) -> Opened[TransportT]:
         """Subscribe on `client`; nothing is sent until the stream is iterated."""
-        return (client, Session._subscribe(client, event_type, cursor=cursor))
-
-    @staticmethod
-    def _subscribe[SubscribedT: ClientTransport](
-        client: Client[SubscribedT], event_type: str, *, cursor: str | None
-    ) -> EventSubscription:
-        """Subscribe to an event type with push delivery, resuming after `cursor`."""
-        return EventSubscription(
-            client,
-            event_type,
-            None,
-            cursor=None if cursor is None else Unconfirmed(cursor),
-            max_age_ms=None,
-            max_events=None,
-            min_poll_interval=1.0,
-            delivery="push",
-        )
+        return (client, Subscription.open(client, event_type, cursor=cursor))
 
     @staticmethod
     async def _position(event_type: str, client: Client[TransportT]) -> str | None:

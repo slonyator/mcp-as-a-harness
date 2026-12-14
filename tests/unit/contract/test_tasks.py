@@ -15,6 +15,7 @@ from mcp_harness.contract import (
     TASK_CREATED,
     Instructions,
     Payload,
+    Subscription,
     TaskCreated,
     TaskResult,
 )
@@ -23,8 +24,10 @@ from mcp_harness.mcp_server import Instance
 from tests.conftest import (
     EVENT_TIMEOUT,
     InMemoryClient,
+    collect,
     connect,
     listen,
+    wait_until_active,
 )
 from tests.support.tasks import ended, hand_back, outcome_of
 
@@ -57,6 +60,33 @@ async def started_tasks(client: InMemoryClient, count: int) -> list[ToolTask]:
         await ToolCall.start(client, PROCESS_TASK, Payload.process(f"text {index}"))
         for index in range(count)
     ]
+
+
+async def handed_back(client: InMemoryClient, tasks: list[ToolTask]) -> None:
+    for task in tasks:
+        _ = await hand_back(client, task.task_id)
+        _ = await ended(task)
+
+
+class TestOpen:
+    @pytest.mark.asyncio
+    async def test_resumes_after_the_given_cursor(self) -> None:
+        async with connect(Instance.create()) as client:
+            first_subscription = Subscription.open(client, TASK_CREATED)
+            first_received = asyncio.create_task(collect(first_subscription, 1))
+            await wait_until_active(first_subscription)
+            [first] = await started_tasks(client, 1)
+            seen = await asyncio.wait_for(first_received, EVENT_TIMEOUT)
+            [second] = await started_tasks(client, 1)
+
+            resumed = Subscription.open(
+                client, TASK_CREATED, cursor=first_subscription.cursor
+            )
+            occurrences = await asyncio.wait_for(collect(resumed, 1), EVENT_TIMEOUT)
+            await handed_back(client, [first, second])
+
+        assert [occurrence.event_id for occurrence in seen] == [first.task_id]
+        assert [occurrence.event_id for occurrence in occurrences] == [second.task_id]
 
 
 class TestProcess:
