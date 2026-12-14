@@ -9,7 +9,7 @@ from fastmcp.client.transports import StreamableHttpTransport
 
 from mcp_harness.contract import (
     TASK_CREATED,
-    connection,
+    Subscription,
 )
 from tests.conftest import EVENT_TIMEOUT, tolerate_unclosed_push_stream
 from tests.support.http_server import RestartableMcpServer
@@ -56,18 +56,13 @@ class TestWaitActive:
         streams: asyncio.Queue[Gated[StreamableHttpTransport]] = asyncio.Queue()
 
         def gated(
-            client: HttpClient,
-            event_type: str,
-            _filter: None,
-            *,
-            cursor: str | None,
-            **_options: float | str | None,
+            client: HttpClient, event_type: str, *, cursor: str | None
         ) -> Gated[StreamableHttpTransport]:
-            stream = Gated(client, event_type, None, cursor=cursor)
+            stream = Gated(client, event_type, cursor=cursor)
             streams.put_nowait(stream)
             return stream
 
-        monkeypatch.setattr(connection, "EventSubscription", gated)
+        monkeypatch.setattr(Subscription, "open", gated)
         pausing = asyncio.Event()
         resume = asyncio.Event()
 

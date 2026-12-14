@@ -17,7 +17,7 @@ from logfire.testing import CaptureLogfire
 from pydantic_ai import models
 
 from tests.capture import SessionCapture, memory_capture
-from tests.support.streams import subscription
+from tests.support.streams import OPEN_SUBSCRIPTION
 from tests.trace_roots import TraceRoots
 
 pytest_plugins = ("tests.watchdog", "pytester")
@@ -163,7 +163,7 @@ async def listen[TransportT: ClientTransport](
     client: Client[TransportT], event_type: str, count: int = 1
 ) -> asyncio.Task[list[EventOccurrence]]:
     """Subscribe with push delivery and return once the stream is active."""
-    opened = subscription(client, event_type)
+    opened = OPEN_SUBSCRIPTION(client, event_type)
     received = asyncio.create_task(collect(opened, count))
     await wait_until_active(opened)
     return received

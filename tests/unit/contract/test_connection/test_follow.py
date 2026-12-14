@@ -9,6 +9,7 @@ from logfire.testing import CaptureLogfire
 
 from mcp_harness.contract import (
     TASK_CREATED,
+    Subscription,
     connection,
 )
 from mcp_harness.contract.connection import (
@@ -42,11 +43,11 @@ from tests.support.sessions import (
     worker,
 )
 from tests.support.streams import (
+    OPEN_SUBSCRIPTION,
     Ending,
     ErrorResponding,
     Failing,
     Rejecting,
-    subscription,
 )
 
 pytestmark = [
@@ -135,19 +136,14 @@ class TestFollow:
         dropped: list[Ending[StreamableHttpTransport]] = []
 
         def drop_first(
-            client: HttpClient,
-            event_type: str,
-            _filter: None,
-            *,
-            cursor: str | None,
-            **_options: float | str | None,
+            client: HttpClient, event_type: str, *, cursor: str | None
         ) -> EventSubscription | Ending[StreamableHttpTransport]:
             if dropped:
-                return subscription(client, event_type, cursor=cursor)
-            dropped.append(stream(client, event_type, None, cursor=cursor))
+                return OPEN_SUBSCRIPTION(client, event_type, cursor=cursor)
+            dropped.append(stream(client, event_type, cursor=cursor))
             return dropped[0]
 
-        monkeypatch.setattr(connection, "EventSubscription", drop_first)
+        monkeypatch.setattr(Subscription, "open", drop_first)
         pauses: list[float] = []
 
         async def pause(seconds: float) -> None:
@@ -179,7 +175,7 @@ class TestFollow:
     async def test_raises_a_protocol_error_of_its_stream_on_a_connected_client(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.setattr(connection, "EventSubscription", Rejecting)
+        monkeypatch.setattr(Subscription, "open", Rejecting)
         async with RestartableMcpServer() as mcp, session_on(mcp) as session:
             feed = await session.follow(TASK_CREATED)
             with pytest.raises(
@@ -195,19 +191,12 @@ class TestFollow:
         subscribed: list[HttpClient] = []
 
         def answered_with_an_error_response(
-            client: HttpClient,
-            event_type: str,
-            _filter: None,
-            *,
-            cursor: str | None,
-            **_options: float | str | None,
+            client: HttpClient, event_type: str, *, cursor: str | None
         ) -> ErrorResponding[StreamableHttpTransport]:
             subscribed.append(client)
-            return ErrorResponding(client, event_type, None, cursor=cursor)
+            return ErrorResponding(client, event_type, cursor=cursor)
 
-        monkeypatch.setattr(
-            connection, "EventSubscription", answered_with_an_error_response
-        )
+        monkeypatch.setattr(Subscription, "open", answered_with_an_error_response)
         async with RestartableMcpServer() as mcp, session_on(mcp) as session:
             first = await session.call(identity)
             feed = await session.follow(TASK_CREATED)
@@ -226,20 +215,15 @@ class TestFollow:
         failed: list[Failing[StreamableHttpTransport]] = []
 
         def failing_once_after_loss(
-            client: HttpClient,
-            event_type: str,
-            _filter: None,
-            *,
-            cursor: str | None,
-            **_options: float | str | None,
+            client: HttpClient, event_type: str, *, cursor: str | None
         ) -> EventSubscription | Failing[StreamableHttpTransport]:
             if failed:
-                return subscription(client, event_type, cursor=cursor)
+                return OPEN_SUBSCRIPTION(client, event_type, cursor=cursor)
             monkeypatch.setattr(client, "is_connected", disconnected)
-            failed.append(Failing(client, event_type, None, cursor=cursor))
+            failed.append(Failing(client, event_type, cursor=cursor))
             return failed[0]
 
-        monkeypatch.setattr(connection, "EventSubscription", failing_once_after_loss)
+        monkeypatch.setattr(Subscription, "open", failing_once_after_loss)
         with tolerate_unclosed_push_stream():
             async with RestartableMcpServer() as mcp, session_on(mcp) as session:
                 occurrences = aiter(await session.follow(TASK_CREATED))

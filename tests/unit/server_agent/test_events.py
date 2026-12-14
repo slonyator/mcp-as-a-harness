@@ -17,6 +17,7 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from mcp_harness.contract import (
     Session,
+    Subscription,
     connection,
 )
 from mcp_harness.mcp_server import create_server
@@ -37,12 +38,12 @@ from tests.support.server_agent import (
     connect_agent,
 )
 from tests.support.streams import (
+    OPEN_SUBSCRIPTION,
     Ending,
     Failing,
     Gated,
     Rejecting,
     Tracked,
-    subscription,
 )
 from tests.support.tasks import ended, outcome_of, start_task
 
@@ -141,18 +142,13 @@ class TestRun:
         created = asyncio.Event()
 
         def hold(
-            client: InMemoryClient,
-            event_type: str,
-            _filter: None,
-            *,
-            cursor: str | None,
-            **_options: float | str | None,
+            client: InMemoryClient, event_type: str, *, cursor: str | None
         ) -> Gated[FastMCPTransport]:
-            gated.append(Gated(client, event_type, None, cursor=cursor))
+            gated.append(Gated(client, event_type, cursor=cursor))
             created.set()
             return gated[0]
 
-        monkeypatch.setattr(connection, "EventSubscription", hold)
+        monkeypatch.setattr(Subscription, "open", hold)
         server = create_server()
         with tolerate_unclosed_push_stream():
             async with Session(partial(connect_agent, server), attempts=1) as session:
@@ -175,7 +171,7 @@ class TestRun:
     async def test_a_rejected_stream_is_never_announced_and_ends_the_listener(
         self, capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.setattr(connection, "EventSubscription", Rejecting)
+        monkeypatch.setattr(Subscription, "open", Rejecting)
         server = create_server()
         async with Session(partial(connect_agent, server), attempts=1) as session:
             listener = Listener(session, RecordingModel().agent())
@@ -194,14 +190,9 @@ class TestRun:
         processing = asyncio.Event()
 
         def track(
-            client: InMemoryClient,
-            event_type: str,
-            _filter: None,
-            *,
-            cursor: str | None,
-            **_options: float | str | None,
+            client: InMemoryClient, event_type: str, *, cursor: str | None
         ) -> Tracked[FastMCPTransport]:
-            tracked.append(Tracked(client, event_type, None, cursor=cursor))
+            tracked.append(Tracked(client, event_type, cursor=cursor))
             return tracked[-1]
 
         async def hang(
@@ -211,7 +202,7 @@ class TestRun:
             _ = await asyncio.Event().wait()
             raise AssertionError
 
-        monkeypatch.setattr(connection, "EventSubscription", track)
+        monkeypatch.setattr(Subscription, "open", track)
         server = create_server()
         with tolerate_unclosed_push_stream():
             async with (
@@ -242,20 +233,15 @@ class TestRun:
         dropped: list[Ending[FastMCPTransport]] = []
 
         def drop_first(
-            client: InMemoryClient,
-            event_type: str,
-            _filter: None,
-            *,
-            cursor: str | None,
-            **_options: float | str | None,
+            client: InMemoryClient, event_type: str, *, cursor: str | None
         ) -> EventSubscription | Ending[FastMCPTransport]:
             if dropped:
-                return subscription(client, event_type, cursor=cursor)
-            dropped.append(stream(client, event_type, None, cursor=cursor))
+                return OPEN_SUBSCRIPTION(client, event_type, cursor=cursor)
+            dropped.append(stream(client, event_type, cursor=cursor))
             return dropped[0]
 
         model = RecordingModel()
-        monkeypatch.setattr(connection, "EventSubscription", drop_first)
+        monkeypatch.setattr(Subscription, "open", drop_first)
         monkeypatch.setattr(connection, "RETRY_INTERVAL_SECONDS", 0)
         async with running(capfire, model) as client:
             _ = await completed_after(client, "After.")
