@@ -14,7 +14,8 @@ and its rules. Read it before you edit the package.
 
 ## Dependency rule
 
-`tach.toml` is the source of truth, and `make check` runs it.
+The `[tool.tach]` section of `pyproject.toml` is the source of truth, and
+`make check` runs it.
 
 - **`contract` and `telemetry` import nothing from this package.**
 - **A service imports only `contract` and `telemetry`.** `client`,

@@ -52,7 +52,7 @@ Each candidate is one `<article>`:
 - **Evidence**: one line each for the commits that changed together, the callers GitNexus found and the trace spans, `font-mono text-xs`.
 - **Wins**: bullets, ≤6 words each. e.g. "Tests hit one interface", "Retry logic stops leaking", "Delete 4 shallow modules".
 - **Behavior check**: one line naming the test or trace that must stay green across the refactor.
-- **Rule callout** (if applicable): one line in an amber-tinted box naming the `AGENTS.md` rule or `tach.toml` boundary the candidate conflicts with, and why it is worth reopening.
+- **Rule callout** (if applicable): one line in an amber-tinted box naming the `AGENTS.md` rule or `[tool.tach]` boundary in `pyproject.toml` the candidate conflicts with, and why it is worth reopening.
 
 No paragraphs of explanation. If the diagram needs a paragraph to be understood, redraw the diagram.
 
