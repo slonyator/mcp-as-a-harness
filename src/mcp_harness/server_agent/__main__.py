@@ -4,7 +4,7 @@ import asyncio
 import os
 import signal
 from functools import partial
-from typing import Final, cast
+from typing import Final, cast, final
 
 import logfire
 from fastmcp.client.transports import ClientTransport
@@ -76,7 +76,7 @@ def main() -> None:
     )
 
     async def listen() -> None:
-        await _listen(session, agent)
+        await _Stoppable(session, agent).run()
 
     try:
         with telemetry.ExpectedOutcomes(EXPECTED_OUTCOMES):
@@ -87,33 +87,39 @@ def main() -> None:
         service.flush()
 
 
-async def _listen[TransportT: ClientTransport](
-    session: Session[TransportT], agent: Agent
-) -> None:
-    loop = asyncio.get_running_loop()
-    stopping = [False]
-    task = cast("asyncio.Task[None]", asyncio.current_task())
-    loop.add_signal_handler(signal.SIGTERM, _cancel_listener, task, stopping)
-    try:
-        await _listen_session(session, agent)
-    except asyncio.CancelledError:
-        if not stopping[0]:
-            raise
-    finally:
-        _ = loop.remove_signal_handler(signal.SIGTERM)
+@final
+class _Stoppable[TransportT: ClientTransport]:
+    """Listen until the process is told to stop with SIGTERM.
 
+    The signal cancels the listener once. A cancel that was not a stop still
+    propagates, and the signal handler is removed on the way out.
+    """
 
-def _cancel_listener(listener: asyncio.Task[None], stopping: list[bool]) -> None:
-    if not stopping[0]:
-        stopping[0] = True
-        _ = listener.cancel()
+    def __init__(self, session: Session[TransportT], agent: Agent) -> None:
+        self._session = session
+        self._agent = agent
+        self._stopping = False
 
+    async def run(self) -> None:
+        loop = asyncio.get_running_loop()
+        task = cast("asyncio.Task[None]", asyncio.current_task())
+        loop.add_signal_handler(signal.SIGTERM, self._cancel, task)
+        try:
+            await self._listen()
+        except asyncio.CancelledError:
+            if not self._stopping:
+                raise
+        finally:
+            _ = loop.remove_signal_handler(signal.SIGTERM)
 
-async def _listen_session[TransportT: ClientTransport](
-    session: Session[TransportT], agent: Agent
-) -> None:
-    async with session:
-        await Listener(session, agent).run()
+    def _cancel(self, listener: asyncio.Task[None]) -> None:
+        if not self._stopping:
+            self._stopping = True
+            _ = listener.cancel()
+
+    async def _listen(self) -> None:
+        async with self._session:
+            await Listener(self._session, self._agent).run()
 
 
 if __name__ == "__main__":

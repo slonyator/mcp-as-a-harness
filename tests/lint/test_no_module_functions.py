@@ -41,12 +41,7 @@ class Allowed(NamedTuple):
 
 
 _ALLOWLIST: dict[str, tuple[Allowed, ...]] = {
-    "src/mcp_harness/server_agent/__main__.py": (
-        Allowed("def main", _PENDING),
-        Allowed("def _listen", _PENDING),
-        Allowed("def _cancel_listener", _PENDING),
-        Allowed("def _listen_session", _PENDING),
-    ),
+    "src/mcp_harness/server_agent/__main__.py": (Allowed("def main", "entry point"),),
     "src/mcp_harness/client/tasks.py": (Allowed("def _connected", _PENDING),),
     "src/mcp_harness/client/gateway.py": (
         Allowed("def _status_of", _PENDING),
