@@ -60,7 +60,8 @@ handed back as a failure and logged once, so the run's spans are no error.
 
 def main() -> None:
     """Configure telemetry, validate the environment and run the listener."""
-    telemetry.configure("server-agent")
+    service = telemetry.Service("server-agent")
+    service.configure()
     logfire.instrument_pydantic_ai()
     try:
         settings = Settings.load(os.environ)
@@ -83,7 +84,7 @@ def main() -> None:
     except UnavailableError as error:
         raise SystemExit(str(error)) from error
     finally:
-        telemetry.flush()
+        service.flush()
 
 
 async def _listen[TransportT: ClientTransport](

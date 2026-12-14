@@ -35,7 +35,7 @@ class TestConfigure:
 
         monkeypatch.setattr("logfire.configure", configure)
 
-        telemetry.configure("svc")
+        telemetry.Service("svc").configure()
 
         assert received == [("svc", "if-token-present", None)]
 
@@ -55,7 +55,7 @@ class TestConfigure:
 
         monkeypatch.setattr("logfire.configure", configure)
 
-        telemetry.configure("svc", distributed_tracing=True)
+        telemetry.Service("svc", distributed_tracing=True).configure()
 
         assert received == [True]
 
@@ -65,7 +65,7 @@ class TestFlush:
         self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
     ) -> None:
         monkeypatch.setattr("logfire.force_flush", lambda: False)
-        telemetry.flush()
+        telemetry.Service("svc").flush()
         captured = capsys.readouterr()
         assert captured.err == "Telemetry flush timed out\n"
 

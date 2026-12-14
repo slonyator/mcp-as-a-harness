@@ -41,12 +41,6 @@ class Allowed(NamedTuple):
 
 
 _ALLOWLIST: dict[str, tuple[Allowed, ...]] = {
-    "src/mcp_harness/telemetry.py": (
-        Allowed("def configure", _PENDING),
-        Allowed("def flush", _PENDING),
-        Allowed("def _starts", _PENDING),
-        Allowed("def _ends", _PENDING),
-    ),
     "src/mcp_harness/contract/tasks.py": (
         Allowed("def subscribe", _PENDING),
         Allowed("def process_task_arguments", _PENDING),

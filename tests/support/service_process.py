@@ -65,14 +65,12 @@ class Markers(SpanProcessor):
             emit(f"FINISHED {span.kind.name} {span.name}")
 
 
-def configure_offline(
-    service_name: str, *, distributed_tracing: bool | None = None
-) -> None:
+def configure_offline(service: telemetry.Service) -> None:
     _ = logfire.configure(
-        service_name=service_name,
+        service_name=service.name,
         send_to_logfire=False,
         console=False,
-        distributed_tracing=distributed_tracing,
+        distributed_tracing=service.distributed_tracing,
         additional_span_processors=[
             BatchSpanProcessor(Exporter(), schedule_delay_millis=600_000),
             Markers(),
@@ -83,7 +81,7 @@ def configure_offline(
 def run_child(service: str, port: int) -> None:
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(models, "ALLOW_MODEL_REQUESTS", False)
-        patch.setattr(telemetry, "configure", configure_offline)
+        patch.setattr(telemetry.Service, "configure", configure_offline)
         if service == "mcp":
             patch.setattr(mcp_entry, "PORT", port)
             mcp_entry.main()
