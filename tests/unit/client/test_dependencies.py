@@ -12,7 +12,7 @@ from mcp_harness.client.dependencies import (
 from mcp_harness.client.gateway import Snapshot, TaskServer
 from mcp_harness.client.tasks import Agent
 from mcp_harness.contract import Session
-from mcp_harness.mcp_server import create_server
+from mcp_harness.mcp_server import Instance
 from tests.conftest import EVENT_TIMEOUT, connect
 from tests.support.client import FastPolls, request_link
 from tests.support.tasks import RESULT, TEXT, hand_back_when_waiting
@@ -20,8 +20,8 @@ from tests.support.tasks import RESULT, TEXT, hand_back_when_waiting
 
 def app_state() -> State:
     return {
-        "agent": Agent(create_server(), "test"),
-        "server": TaskServer(Session(lambda: connect(create_server()), attempts=1)),
+        "agent": Agent(Instance.create(), "test"),
+        "server": TaskServer(Session(lambda: connect(Instance.create()), attempts=1)),
         "waits": Waits(),
     }
 
@@ -57,7 +57,7 @@ class TestStream:
     async def test_returns_the_outcomes_published_from_now(
         self, capfire: CaptureLogfire
     ) -> None:
-        mcp = create_server(result_timeout_seconds=EVENT_TIMEOUT)
+        mcp = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
         waits = Waits(sleep=FastPolls())
         async with (
             Session(lambda: connect(mcp), attempts=1) as session,

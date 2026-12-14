@@ -12,7 +12,7 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from mcp_harness.client.api import App
 from mcp_harness.client.gateway import Snapshot
-from mcp_harness.mcp_server import create_server
+from mcp_harness.mcp_server import Instance
 from tests.conftest import EVENT_TIMEOUT, connect
 from tests.spans import exception_types, server_span
 from tests.support.asgi import Served, serving
@@ -39,7 +39,7 @@ def only_talks(_messages: list[ModelMessage], _info: AgentInfo) -> ModelResponse
 
 
 def held_server() -> FastMCP[None]:
-    return create_server(result_timeout_seconds=EVENT_TIMEOUT)
+    return Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
 
 
 def app_on(server: FastMCP[None], scripted: StartTaskModel | None = None) -> FastAPI:

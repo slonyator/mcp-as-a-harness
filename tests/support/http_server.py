@@ -7,7 +7,7 @@ from typing import Final, Self, final
 import uvicorn
 from starlette.applications import Starlette
 
-from mcp_harness.mcp_server import create_server
+from mcp_harness.mcp_server import Instance
 from tests.conftest import EVENT_TIMEOUT
 from tests.support.asgi import ASGIApp
 from tests.support.ports import free_port
@@ -51,7 +51,7 @@ class RestartableMcpServer:
     async def start(self, app: Starlette | ASGIApp | None = None) -> None:
         """Serve `app`, by default a new MCP server that knows no earlier task."""
         config = uvicorn.Config(
-            app or create_server().http_app(path="/mcp"),
+            app or Instance.create().http_app(path="/mcp"),
             host="127.0.0.1",
             port=self._port,
             log_config=None,
@@ -77,7 +77,7 @@ class RestartableMcpServer:
 def holding_app() -> tuple[Unanswered, Starlette]:
     """A new MCP server's app, and the middleware that can hold its requests."""
     held = Unanswered()
-    server = create_server(result_timeout_seconds=EVENT_TIMEOUT)
+    server = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
     server.add_middleware(held)
     return held, server.http_app(path="/mcp")
 

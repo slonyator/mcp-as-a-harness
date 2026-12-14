@@ -19,7 +19,7 @@ from mcp_harness.contract import (
     Session,
     connection,
 )
-from mcp_harness.mcp_server import create_server
+from mcp_harness.mcp_server import Instance
 from mcp_harness.server_agent import __main__ as entry
 from mcp_harness.server_agent.events import Listener
 from mcp_harness.telemetry import Outcome, Service
@@ -89,7 +89,7 @@ class Expect:
 def record(
     monkeypatch: pytest.MonkeyPatch, server: FastMCP[None] | None = None
 ) -> list[Step]:
-    fakes = Entry(server or create_server())
+    fakes = Entry(server or Instance.create())
 
     def configure(service: Service) -> None:
         fakes.configure(service)

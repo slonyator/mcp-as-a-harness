@@ -9,8 +9,9 @@ import pytest
 from fastmcp import FastMCP
 from starlette.middleware import Middleware
 
+from mcp_harness.mcp_server import Instance
 from mcp_harness.mcp_server import __main__ as entry
-from mcp_harness.mcp_server import create_server as real_create_server
+from mcp_harness.mcp_server.settings import RESULT_TIMEOUT_ENV
 from mcp_harness.telemetry import Outcome, Service
 from tests.conftest import EVENT_TIMEOUT
 from tests.support.asgi import ASGIApp, Message, Receive, Scope, Send
@@ -73,7 +74,7 @@ def record(
     def expected_outcomes(outcomes: Iterable[Outcome]) -> Expect:
         return Expect(recorded, outcomes)
 
-    monkeypatch.delenv(entry.RESULT_TIMEOUT_ENV, raising=False)
+    monkeypatch.delenv(RESULT_TIMEOUT_ENV, raising=False)
     monkeypatch.setattr("mcp_harness.telemetry.Service.configure", configure)
     monkeypatch.setattr("mcp_harness.telemetry.ExpectedOutcomes", expected_outcomes)
     monkeypatch.setattr("fastmcp.FastMCP.run", run)
@@ -116,11 +117,13 @@ def test_module_runs_main_as_script(monkeypatch: pytest.MonkeyPatch) -> None:
 def record_timeout(monkeypatch: pytest.MonkeyPatch) -> list[float]:
     timeouts: list[float] = []
 
-    def create_server(*, result_timeout_seconds: float) -> FastMCP[None]:
-        timeouts.append(result_timeout_seconds)
-        return real_create_server(result_timeout_seconds=result_timeout_seconds)
+    real_create = Instance.create
 
-    monkeypatch.setattr("mcp_harness.mcp_server.__main__.create_server", create_server)
+    def create(*, result_timeout_seconds: float) -> FastMCP[None]:
+        timeouts.append(result_timeout_seconds)
+        return real_create(result_timeout_seconds=result_timeout_seconds)
+
+    monkeypatch.setattr(Instance, "create", staticmethod(create))
     return timeouts
 
 
@@ -135,7 +138,7 @@ def test_main_passes_the_result_timeout(
     calls = record(monkeypatch)
     timeouts = record_timeout(monkeypatch)
     if raw is not None:
-        monkeypatch.setenv(entry.RESULT_TIMEOUT_ENV, raw)
+        monkeypatch.setenv(RESULT_TIMEOUT_ENV, raw)
     entry.main()
     assert timeouts == [expected]
     assert [call[0] for call in calls] == ["configure", "expect", "run"]
@@ -146,7 +149,7 @@ def test_main_exits_on_an_invalid_result_timeout_before_serving(
     monkeypatch: pytest.MonkeyPatch, raw: str
 ) -> None:
     calls = record(monkeypatch)
-    monkeypatch.setenv(entry.RESULT_TIMEOUT_ENV, raw)
+    monkeypatch.setenv(RESULT_TIMEOUT_ENV, raw)
     with pytest.raises(SystemExit) as exited:
         entry.main()
     assert isinstance(exited.value.code, str)

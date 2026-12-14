@@ -26,8 +26,8 @@ from mcp_harness.client.broadcast import LOST_TASK
 from mcp_harness.client.gateway import Snapshot
 from mcp_harness.client.tasks import Receipt
 from mcp_harness.contract import PROTOCOL_ERROR, Session
+from mcp_harness.mcp_server import Instance
 from mcp_harness.mcp_server import __main__ as server_entry
-from mcp_harness.mcp_server import create_server
 from tests.conftest import EVENT_TIMEOUT
 from tests.integration.client.responses import (
     WAIT_SPAN,
@@ -217,7 +217,7 @@ async def test_another_invalid_params_error_on_a_status_read_stays_an_error(
     capfire: CaptureLogfire,
 ) -> None:
     rejecting = RejectTaskReads()
-    server = create_server(result_timeout_seconds=EVENT_TIMEOUT)
+    server = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
     server.add_middleware(rejecting)
     with telemetry.ExpectedOutcomes(server_entry.EXPECTED_OUTCOMES):
         async with RestartableMcpServer() as mcp:

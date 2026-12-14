@@ -19,7 +19,7 @@ from mcp_harness.contract import (
     TaskResult,
 )
 from mcp_harness.contract.upstream.tasks import ToolCall
-from mcp_harness.mcp_server import create_server
+from mcp_harness.mcp_server import Instance
 from tests.conftest import (
     EVENT_TIMEOUT,
     InMemoryClient,
@@ -63,7 +63,7 @@ class TestProcess:
     @pytest.mark.asyncio
     async def test_are_accepted_by_the_process_task_tool(self) -> None:
         async with connect(
-            create_server(result_timeout_seconds=EVENT_TIMEOUT)
+            Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
         ) as client:
             received = await listen(client, TASK_CREATED)
             task = await ToolCall.start(
@@ -82,7 +82,7 @@ class TestFail:
     @pytest.mark.asyncio
     async def test_are_accepted_by_the_fail_task_tool(self) -> None:
         async with connect(
-            create_server(result_timeout_seconds=EVENT_TIMEOUT)
+            Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
         ) as client:
             received = await listen(client, TASK_CREATED)
             task = await ToolCall.start(
@@ -104,7 +104,7 @@ class TestComplete:
     @pytest.mark.asyncio
     async def test_complete_the_task_with_the_result(self) -> None:
         async with connect(
-            create_server(result_timeout_seconds=EVENT_TIMEOUT)
+            Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
         ) as client:
             received = await listen(client, TASK_CREATED)
             [task] = await started_tasks(client, 1)

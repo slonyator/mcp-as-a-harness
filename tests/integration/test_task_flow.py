@@ -20,7 +20,7 @@ from pydantic import TypeAdapter
 from mcp_harness.client.api import App
 from mcp_harness.client.gateway import Snapshot
 from mcp_harness.contract import Session
-from mcp_harness.mcp_server import create_server
+from mcp_harness.mcp_server import Instance
 from mcp_harness.server_agent.events import Listener
 from tests.conftest import EVENT_TIMEOUT, connect, tolerate_unclosed_push_stream
 from tests.spans import descends_from, error_records, finished, logs, span_context
@@ -133,7 +133,7 @@ async def test_posted_text_is_processed_and_streamed(
     gate = asyncio.Event()
     model = RecordingModel()
     scripted = StartTaskModel()
-    server = create_server(result_timeout_seconds=EVENT_TIMEOUT)
+    server = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
     app = client_app(server, scripted)
     with tolerate_unclosed_push_stream(), instrumentation_undone(monkeypatch):
         _ = logfire.instrument_fastapi(app)

@@ -30,8 +30,6 @@ from tests.lint.conftest import (
 SCANNED_TREES = ("src/mcp_harness",)
 """The trees scanned for module-level functions; widen by adding a tree name."""
 
-_PENDING = "pending: moves into a class"
-
 
 class Allowed(NamedTuple):
     """One audited module-level function: the `def` text that marks it, and why."""
@@ -42,18 +40,8 @@ class Allowed(NamedTuple):
 
 _ALLOWLIST: dict[str, tuple[Allowed, ...]] = {
     "src/mcp_harness/server_agent/__main__.py": (Allowed("def main", "entry point"),),
-    "src/mcp_harness/mcp_server/server.py": (
-        Allowed("def _not_waiting", _PENDING),
-        Allowed("def _add_process_task", _PENDING),
-        Allowed("def _add_hand_back_tools", _PENDING),
-        Allowed("def create_server", _PENDING),
-    ),
     "src/mcp_harness/client/__main__.py": (Allowed("def main", "entry point"),),
-    "src/mcp_harness/mcp_server/__main__.py": (
-        Allowed("def read_result_timeout", _PENDING),
-        Allowed("def _drain_on_lifespan", _PENDING),
-        Allowed("def main", _PENDING),
-    ),
+    "src/mcp_harness/mcp_server/__main__.py": (Allowed("def main", "entry point"),),
 }
 
 

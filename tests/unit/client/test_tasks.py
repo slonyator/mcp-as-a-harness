@@ -19,7 +19,7 @@ from mcp_harness.contract import (
     Payload,
 )
 from mcp_harness.contract.connection import MCP_ERROR
-from mcp_harness.mcp_server import create_server
+from mcp_harness.mcp_server import Instance
 from tests.conftest import EVENT_TIMEOUT, connect
 from tests.spans import exception_types, logs
 from tests.support.client import (
@@ -88,7 +88,7 @@ def fails_with(error: Exception) -> FunctionModel:
 
 
 def held_server() -> FastMCP[None]:
-    return create_server(result_timeout_seconds=EVENT_TIMEOUT)
+    return Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
 
 
 @final
@@ -213,7 +213,7 @@ class TestCreate:
     async def test_does_not_map_a_failure_of_the_model_run(
         self, error: Exception
     ) -> None:
-        agent = Agent(create_server(), fails_with(error))
+        agent = Agent(Instance.create(), fails_with(error))
         with pytest.raises(type(error)) as raised:
             _ = await agent.create(TEXT, Starts())
         assert raised.value is error

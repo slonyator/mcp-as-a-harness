@@ -13,7 +13,7 @@ from pydantic import BaseModel, JsonValue, TypeAdapter
 
 from mcp_harness.client.api import App
 from mcp_harness.contract import UnavailableError
-from mcp_harness.mcp_server import create_server
+from mcp_harness.mcp_server import Instance
 from tests.conftest import (
     EVENT_TIMEOUT,
     InMemoryClient,
@@ -80,11 +80,11 @@ class TestBuild:
         self, capfire: CaptureLogfire
     ) -> None:
         events: list[str] = []
-        source = create_server()
+        source = Instance.create()
 
         def events_connect() -> AbstractAsyncContextManager[InMemoryClient]:
             events.append("client connect")
-            return connect(create_server())
+            return connect(Instance.create())
 
         app = App(events_connect, source, "test", attempts=1).build()
         async with serving(app) as served, ending_tasks(source, capfire):
@@ -102,7 +102,7 @@ class TestBuild:
             msg = "Client failed to connect: All connection attempts failed"
             raise RuntimeError(msg)
 
-        app = App(unreachable, create_server(), "test", attempts=2).build()
+        app = App(unreachable, Instance.create(), "test", attempts=2).build()
         with pytest.raises(UnavailableError, match="after 2 attempts"):
             async with serving(app):
                 pytest.fail("started unexpectedly")
@@ -110,7 +110,7 @@ class TestBuild:
 
     @pytest.mark.asyncio
     async def test_openapi_lists_the_task_and_event_operations(self) -> None:
-        server = create_server()
+        server = Instance.create()
         scripted = StartTaskModel()
         app = App(lambda: connect(server), server, scripted.model, attempts=1).build()
         async with serving(app) as served:
@@ -161,7 +161,7 @@ class TestServe:
         def would_kill(received: int, _frame: FrameType | None) -> None:
             killed.append(received)
 
-        server = create_server()
+        server = Instance.create()
         app = App(lambda: connect(server), server, "test", attempts=1)
         port = free_port()
         previous = signal.signal(signal.SIGTERM, would_kill)

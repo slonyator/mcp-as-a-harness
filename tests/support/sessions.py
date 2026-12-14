@@ -22,7 +22,7 @@ from opentelemetry.util.types import AttributeValue
 
 from mcp_harness.contract import TASK_CREATED, TaskCreated
 from mcp_harness.contract.connection import LOST_ERRORS, Session
-from mcp_harness.mcp_server import create_server
+from mcp_harness.mcp_server import Instance
 from tests.conftest import EVENT_TIMEOUT, tolerate_unclosed_push_stream
 from tests.support.client import INFO, LOST, REOPENED, WARN
 from tests.support.http_server import RestartableMcpServer
@@ -69,7 +69,7 @@ async def serve_error_responses(
     mcp: RestartableMcpServer, method: str, *, count: int
 ) -> None:
     await mcp.stop()
-    app = create_server().http_app(path="/mcp")
+    app = Instance.create().http_app(path="/mcp")
     await mcp.start(error_responses(app, method, count=count))
 
 
