@@ -9,6 +9,17 @@ services:
       SERVER_HOST: 0.0.0.0
       RESULT_TIMEOUT_SECONDS: ${RESULT_TIMEOUT_SECONDS:-300}
       LOGFIRE_TOKEN: ${LOGFIRE_TOKEN:-}
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - import urllib.request; urllib.request.urlopen("http://127.0.0.1:8000/health", timeout=2)
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 15s
+      start_interval: 1s
     init: true
     networks: [harness]
 
@@ -24,7 +35,9 @@ services:
     ports:
       # Loopback only: the API has no authentication and calls the model.
       - "127.0.0.1:8001:8001"
-    depends_on: [mcp-server]
+    depends_on:
+      mcp-server:
+        condition: service_healthy
     init: true
     networks: [harness]
 
@@ -35,7 +48,9 @@ services:
     env_file: .env
     environment:
       MCP_URL: http://mcp-server:8000/mcp
-    depends_on: [mcp-server]
+    depends_on:
+      mcp-server:
+        condition: service_healthy
     restart: on-failure
     init: true
     networks: [harness]
