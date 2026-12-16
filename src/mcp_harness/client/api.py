@@ -127,7 +127,8 @@ class App[TransportT: ClientTransport]:
         self.connect = connect
         self.agent: Callable[[], Agent] = lambda: Agent(url, model)
         self.attempts = attempts
-        self.waits = Waits(sleep=sleep)
+        self.sleep = sleep
+        self.waits = Waits()
 
     def build(self) -> FastAPI:
         """Build the app; its lifespan connects the client, then enters the agent."""
@@ -158,7 +159,7 @@ class App[TransportT: ClientTransport]:
         """
         with telemetry.ExpectedOutcomes(EXPECTED_OUTCOMES):
             async with Session(self.connect, attempts=self.attempts) as session:
-                task_server = TaskServer(session)
+                task_server = TaskServer(session, sleep=self.sleep)
                 async with self.waits.running(task_server):
                     yield {
                         "agent": self.agent(),

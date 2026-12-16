@@ -22,8 +22,7 @@ from pydantic import TypeAdapter
 from mcp_harness import telemetry
 from mcp_harness.client import gateway
 from mcp_harness.client.api import App
-from mcp_harness.client.broadcast import LOST_TASK
-from mcp_harness.client.gateway import Snapshot
+from mcp_harness.client.gateway import LOST_TASK, Snapshot
 from mcp_harness.client.tasks import Receipt
 from mcp_harness.contract import PROTOCOL_ERROR, Session
 from mcp_harness.mcp_server import Instance
