@@ -1,0 +1,35 @@
+"""The health path and body of the MCP server, and the probe of them."""
+
+from http import HTTPStatus
+from typing import Final, final
+
+import httpx2
+
+from mcp_harness.contract.connection import UnavailableError
+
+HEALTH_PATH: Final = "/health"
+HEALTH_BODY: Final = b'{"status":"ok"}'
+
+
+@final
+class Probe:
+    """One plain HTTP request for the health of an MCP server."""
+
+    @staticmethod
+    async def check(url: str, timeout_seconds: float) -> None:
+        """Ask the server at the MCP `url` for its health once, without a retry.
+
+        It opens no span, writes no log and does not use an MCP session.
+
+        Raises:
+            UnavailableError: The connection failed or timed out, or the answer
+                is not a 200 with the health body.
+        """
+        health = httpx2.URL(url).copy_with(path=HEALTH_PATH, query=None)
+        try:
+            async with httpx2.AsyncClient(timeout=timeout_seconds) as client:
+                response = await client.get(health)
+        except httpx2.TransportError as error:
+            raise UnavailableError from error
+        if response.status_code != HTTPStatus.OK or response.content != HEALTH_BODY:
+            raise UnavailableError

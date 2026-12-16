@@ -8,6 +8,7 @@ from mcp_harness.contract.connection import (
     Sleep,
     UnavailableError,
 )
+from mcp_harness.contract.health import HEALTH_BODY, HEALTH_PATH, Probe
 from mcp_harness.contract.tasks import (
     COMPLETE_TASK,
     FAIL_TASK,
@@ -28,6 +29,8 @@ from mcp_harness.contract.tasks import (
 __all__ = [
     "COMPLETE_TASK",
     "FAIL_TASK",
+    "HEALTH_BODY",
+    "HEALTH_PATH",
     "PROCESS_TASK",
     "PROTOCOL_ERROR",
     "RETRY_INTERVAL_SECONDS",
@@ -39,6 +42,7 @@ __all__ = [
     "Instructions",
     "NonEmptyStr",
     "Payload",
+    "Probe",
     "Session",
     "Sleep",
     "Subscription",
