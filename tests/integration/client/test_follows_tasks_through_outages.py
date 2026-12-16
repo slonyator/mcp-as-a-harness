@@ -18,8 +18,7 @@ from logfire.testing import CaptureLogfire
 from opentelemetry.trace import StatusCode
 
 from mcp_harness.client.api import App
-from mcp_harness.client.broadcast import UNREACHABLE
-from mcp_harness.client.gateway import Snapshot
+from mcp_harness.client.gateway import UNREACHABLE, Snapshot
 from mcp_harness.contract import Session
 from mcp_harness.mcp_server import Instance
 from tests.conftest import EVENT_TIMEOUT

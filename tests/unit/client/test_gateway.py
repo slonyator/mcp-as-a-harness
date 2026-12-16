@@ -27,7 +27,7 @@ from tests.conftest import (
     EVENT_TIMEOUT,
     connect,
 )
-from tests.support.client import logged_task_ids, wait_for_logs
+from tests.support.client import FastPolls, logged_task_ids, wait_for_logs
 from tests.support.http_server import RestartableMcpServer, serve_holding
 from tests.support.sessions import STALL_TIMEOUT, session_on
 from tests.support.tasks import (
@@ -265,23 +265,29 @@ GET: Final = "tasks/get"
 TIMED_OUT: Final = "Request 'tasks/get' timed out"
 
 
-class TestPoll:
+class TestFollow:
     @pytest.mark.asyncio
-    async def test_returns_the_status_and_the_servers_poll_interval(
+    async def test_follows_a_task_to_its_end_pausing_the_servers_poll_interval(
         self, capfire: CaptureLogfire
     ) -> None:
+        polls = FastPolls()
         mcp = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
         async with (
             Session(lambda: connect(mcp), attempts=1) as session,
             connect(mcp) as client,
-            ending_tasks(mcp, capfire),
         ):
-            server = TaskServer(session)
             losses: list[Exception] = []
+            server = TaskServer(session, sleep=polls)
             task_id = await server.start(client, TEXT)
-            polled = await server.poll(task_id, lost=losses.append)
+            following = asyncio.create_task(server.follow(task_id, lost=losses.append))
+            async with asyncio.timeout(EVENT_TIMEOUT):
+                _ = await polls.polled.wait()
+            await hand_back_when_waiting(client, capfire, task_id)
+            snapshot = await following
 
-        assert polled == (Snapshot(task_id=task_id, status="working"), 5.0)
+        assert snapshot == Snapshot(task_id=task_id, status="completed", result=RESULT)
+        assert polls.seconds
+        assert set(polls.seconds) == {5.0}
 
     @pytest.mark.asyncio
     async def test_raises_a_servers_own_error_as_itself(
@@ -300,7 +306,7 @@ class TestPoll:
             task_id = await server.start(client, TEXT)
             rejecting.armed = True
             with pytest.raises(PROTOCOL_ERROR, match="bad params for test"):
-                _ = await server.poll(task_id, lost=losses.append)
+                _ = await server.follow(task_id, lost=losses.append)
 
         assert losses == []
 

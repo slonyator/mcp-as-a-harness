@@ -58,11 +58,11 @@ class TestStream:
         self, capfire: CaptureLogfire
     ) -> None:
         mcp = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
-        waits = Waits(sleep=FastPolls())
+        waits = Waits()
         async with (
             Session(lambda: connect(mcp), attempts=1) as session,
             connect(mcp) as client,
-            waits.running(TaskServer(session)),
+            waits.running(TaskServer(session, sleep=FastPolls())),
         ):
             stream = Provider.stream(waits)
             task_id = await waits.start(client, TEXT, request_link())

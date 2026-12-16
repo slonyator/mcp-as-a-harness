@@ -8,7 +8,7 @@ through a `TaskServer`.
 import asyncio
 from collections.abc import AsyncGenerator, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, suppress
-from typing import Final, final
+from typing import final
 
 import anyio
 import logfire
@@ -17,11 +17,7 @@ from fastmcp.client.transports import ClientTransport
 from opentelemetry import context
 from opentelemetry.trace import SpanContext
 
-from mcp_harness.client.gateway import NotFoundError, Snapshot, TaskServer
-from mcp_harness.contract import Sleep, UnavailableError
-
-LOST_TASK: Final = "MCP server lost the task"
-UNREACHABLE: Final = "MCP server unreachable"
+from mcp_harness.client.gateway import Snapshot, TaskServer
 
 
 class StoppedError(Exception):
@@ -32,14 +28,13 @@ class StoppedError(Exception):
 class Waits:
     """One wait per started Task, and the open streams its outcomes go to.
 
-    Each wait polls its Task until it ends, then logs and publishes the outcome
+    Each wait follows its Task until it ends, then logs and publishes the outcome
     once, whether or not a stream is open. A stream gets only what is published
     while it is open.
     """
 
-    def __init__(self, *, sleep: Sleep = asyncio.sleep) -> None:
-        """Pause with `sleep` between polls."""
-        self._sleep = sleep
+    def __init__(self) -> None:
+        """Hold no server until `running` opens."""
         self._server: TaskServer | None = None
         self._waits: dict[asyncio.Task[None], anyio.CancelScope] = {}
         self._streams: set[asyncio.Queue[Snapshot | None]] = set()
@@ -122,7 +117,7 @@ class Waits:
             scope,
         ):
             try:
-                snapshot = await self._followed(server, task_id)
+                snapshot = await server.follow(task_id, lost=self._lost(task_id))
             except Exception as error:
                 self._report(
                     Snapshot(
@@ -133,20 +128,6 @@ class Waits:
                 )
                 raise
             self._report(snapshot)
-
-    async def _followed(self, server: TaskServer, task_id: str) -> Snapshot:
-        """Poll the Task to its end, or until the server lost it or stays away."""
-        lost = self._lost(task_id)
-        try:
-            snapshot, seconds = await server.poll(task_id, lost=lost)
-            while snapshot.status == "working":
-                await self._sleep(seconds)
-                snapshot, seconds = await server.poll(task_id, lost=lost)
-        except NotFoundError:
-            return Snapshot(task_id=task_id, status="failed", error=LOST_TASK)
-        except UnavailableError:
-            return Snapshot(task_id=task_id, status="failed", error=UNREACHABLE)
-        return snapshot
 
     @staticmethod
     def _lost(task_id: str) -> Callable[[Exception], None]:

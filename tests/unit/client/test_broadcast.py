@@ -51,11 +51,11 @@ async def following(
     mcp: FastMCP[None], polls: FastPolls
 ) -> AsyncGenerator[tuple[Waits, InMemoryClient]]:
     """Waits running on a session to `mcp`, and a client that starts Tasks."""
-    waits = Waits(sleep=polls)
+    waits = Waits()
     async with (
         Session(lambda: connect(mcp), attempts=1) as session,
         connect(mcp) as client,
-        waits.running(TaskServer(session)),
+        waits.running(TaskServer(session, sleep=polls)),
     ):
         yield waits, client
 
@@ -120,8 +120,6 @@ class TestStart:
         assert received == Snapshot(task_id=task_id, status="completed", result=RESULT)
         assert logged_task_ids(capfire, RESULT_LOG) == [task_id]
         assert levels(capfire, RESULT_LOG) == [INFO]
-        assert polls.seconds
-        assert set(polls.seconds) == {5.0}
         assert span.parent is None
         assert span.attributes is not None
         assert span.attributes["task_id"] == task_id
@@ -175,13 +173,13 @@ class TestStart:
         mcp = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
         held = Unanswered()
         mcp.add_middleware(held)
-        waits = Waits(sleep=FastPolls())
+        waits = Waits()
         async with (
             Session(lambda: connect(mcp), attempts=1) as session,
             connect(mcp) as client,
             ending_tasks(mcp, capfire),
         ):
-            async with waits.running(TaskServer(session)):
+            async with waits.running(TaskServer(session, sleep=FastPolls())):
                 held.hold("tools/call")
                 starting = asyncio.create_task(
                     waits.start(client, TEXT, request_link())

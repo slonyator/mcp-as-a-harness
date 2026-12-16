@@ -1,5 +1,6 @@
 """Everything the client agent asks the MCP server about its Tasks."""
 
+import asyncio
 from collections.abc import Awaitable, Callable
 from functools import partial
 from typing import Final, Literal, final
@@ -17,6 +18,7 @@ from mcp_harness.contract import (
     PROTOCOL_ERROR,
     Payload,
     Session,
+    Sleep,
     TaskResult,
     UnavailableError,
 )
@@ -24,6 +26,12 @@ from mcp_harness.contract.upstream.tasks import ToolCall
 
 TIMEOUT_SECONDS: Final = 10.0
 """The bound of every MCP request the client agent makes."""
+
+LOST_TASK: Final = "MCP server lost the task"
+"""The error of a followed Task the server no longer knows."""
+
+UNREACHABLE: Final = "MCP server unreachable"
+"""The error of a followed Task whose server stayed away for the whole budget."""
 
 
 class Snapshot(BaseModel):
@@ -113,9 +121,13 @@ class TaskServer:
     """Everything the client agent asks the MCP server about its Tasks."""
 
     def __init__[TransportT: ClientTransport](
-        self, session: Session[TransportT]
+        self, session: Session[TransportT], *, sleep: Sleep = asyncio.sleep
     ) -> None:
-        """Ask through `session`, which replaces a lost client."""
+        """Ask through `session`, which replaces a lost client.
+
+        `sleep` is the pause between the polls of a followed Task.
+        """
+        self._sleep = sleep
         self._started: dict[str, ClientCreateTaskResult] = {}
         self._once: Callable[
             [ClientCreateTaskResult], Awaitable[ClientGetTaskResult]
@@ -186,26 +198,36 @@ class TaskServer:
                 raise NotFoundError(self._not_found(task_id)) from error
             raise
 
-    async def poll(
+    async def follow(
         self, task_id: str, *, lost: Callable[[Exception], None]
-    ) -> tuple[Snapshot, float]:
-        """Read a Task this service started; also return the pause before the next.
+    ) -> Snapshot:
+        """Follow a Task this service started until it has ended.
 
-        A lost client is replaced and the read repeated, `lost` hearing of each
-        loss.
-
-        Raises:
-            NotFoundError: The server forgot the Task.
-            UnavailableError: The server stayed away for the whole budget.
+        While the Task is working, pause the server's poll interval and read it
+        again. A lost client is replaced and the read repeated, `lost` hearing
+        of each loss, and every successful read renews the budget. The server
+        forgetting the Task ends as failed with `LOST_TASK`, and a server that
+        stays away for the whole budget ends as failed with `UNREACHABLE`.
         """
+        try:
+            status = await self._polled(task_id, lost)
+            while (snapshot := status.snapshot()).status == "working":
+                await self._sleep(status.poll_seconds)
+                status = await self._polled(task_id, lost)
+        except NotFoundError:
+            return Snapshot(task_id=task_id, status="failed", error=LOST_TASK)
+        except UnavailableError:
+            return Snapshot(task_id=task_id, status="failed", error=UNREACHABLE)
+        return snapshot
+
+    async def _polled(self, task_id: str, lost: Callable[[Exception], None]) -> _Status:
         try:
             answer = await self._poll(self._started[task_id], lost)
         except PROTOCOL_ERROR as error:
             if self._forgot(error, task_id):
                 raise NotFoundError(self._not_found(task_id)) from error
             raise
-        status = self._status_of(answer)
-        return status.snapshot(), status.poll_seconds
+        return self._status_of(answer)
 
     @staticmethod
     def _status_of(answer: ClientGetTaskResult) -> _Status:
