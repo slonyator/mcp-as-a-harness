@@ -10,16 +10,17 @@ from mcp_harness.client.dependencies import (
     StateRequest,
 )
 from mcp_harness.client.gateway import Snapshot, TaskServer
-from mcp_harness.client.tasks import Agent
-from mcp_harness.contract import Session
+from mcp_harness.client.tasks import Agent, Source
+from mcp_harness.contract import Session, UnavailableError
 from mcp_harness.mcp_server import Instance
 from tests.conftest import EVENT_TIMEOUT, connect
 from tests.support.client import FastPolls, request_link
 from tests.support.tasks import RESULT, TEXT, hand_back_when_waiting
 
 
-def app_state() -> State:
+def app_state(url: Source | None = None) -> State:
     return {
+        "url": url or "http://mcp-server:8000/mcp",
         "agent": Agent(Instance.create(), "test"),
         "server": TaskServer(Session(lambda: connect(Instance.create()), attempts=1)),
         "waits": Waits(),
@@ -36,6 +37,19 @@ class TestAgent:
         state = app_state()
 
         assert Provider.agent(request_of(state)) is state["agent"]
+
+
+class TestAddress:
+    def test_returns_the_url_of_the_mcp_server(self) -> None:
+        state = app_state("http://mcp-server:8000/mcp")
+
+        assert Provider.address(request_of(state)) == "http://mcp-server:8000/mcp"
+
+    def test_a_server_without_a_url_is_unavailable(self) -> None:
+        state = app_state(Instance.create())
+
+        with pytest.raises(UnavailableError):
+            _ = Provider.address(request_of(state))
 
 
 class TestTaskServer:

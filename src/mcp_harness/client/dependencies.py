@@ -7,7 +7,8 @@ from fastapi import Depends, Request
 
 from mcp_harness.client.broadcast import Waits
 from mcp_harness.client.gateway import Snapshot, TaskServer
-from mcp_harness.client.tasks import Agent
+from mcp_harness.client.tasks import Agent, Source
+from mcp_harness.contract import UnavailableError
 
 
 class State(TypedDict):
@@ -15,6 +16,7 @@ class State(TypedDict):
 
     agent: Agent
     server: TaskServer
+    url: Source
     waits: Waits
 
 
@@ -35,6 +37,14 @@ class Provider:
         return request.state["agent"]
 
     @staticmethod
+    def address(request: StateRequest) -> str:
+        """Return the URL of the MCP server, which only an HTTP server has."""
+        url = request.state["url"]
+        if not isinstance(url, str):
+            raise UnavailableError
+        return url
+
+    @staticmethod
     def task_server(request: StateRequest) -> TaskServer:
         """Return the task server over the connected client."""
         return request.state["server"]
@@ -53,6 +63,7 @@ class Provider:
 
 
 type AgentDep = Annotated[Agent, Depends(Provider.agent)]
+type AddressDep = Annotated[str, Depends(Provider.address)]
 type TaskServerDep = Annotated[TaskServer, Depends(Provider.task_server)]
 type WaitsDep = Annotated[Waits, Depends(Provider.waits)]
 type StreamDep = Annotated[AsyncGenerator[Snapshot], Depends(Provider.stream)]

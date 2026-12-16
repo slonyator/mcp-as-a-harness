@@ -21,9 +21,15 @@ from mcp_harness import telemetry
 from mcp_harness.client.broadcast import Waits
 from mcp_harness.client.dependencies import State
 from mcp_harness.client.gateway import TaskServer
-from mcp_harness.client.routes import Events, Tasks
+from mcp_harness.client.routes import Events, Health, Tasks
 from mcp_harness.client.tasks import Agent, Source
-from mcp_harness.contract import PROCESS_TASK, Session, Sleep, UnavailableError
+from mcp_harness.contract import (
+    HEALTH_PATH,
+    PROCESS_TASK,
+    Session,
+    Sleep,
+    UnavailableError,
+)
 
 EXPECTED_OUTCOMES: Final = (
     *(
@@ -58,6 +64,8 @@ Each of them is an outage the client agent follows through, not a failure. So
 are a start or a tool listing the server lost or never answered, and every
 request answered `503`.
 """
+HEALTH_URL: Final = rf"^[^/]+://[^/]+{HEALTH_PATH}$"
+"""The request URLs that Logfire leaves untraced: only the health route's."""
 SHUTDOWN_TIMEOUT_SECONDS: Final = 5
 """The server ends the event streams itself; this bounds any other request."""
 
@@ -125,6 +133,7 @@ class App[TransportT: ClientTransport]:
         `sleep` is the pause between polls of a started task.
         """
         self.connect = connect
+        self.url = url
         self.agent: Callable[[], Agent] = lambda: Agent(url, model)
         self.attempts = attempts
         self.sleep = sleep
@@ -136,12 +145,13 @@ class App[TransportT: ClientTransport]:
         app.add_exception_handler(UnavailableError, self._mcp_unavailable)
         app.include_router(Tasks.router)
         app.include_router(Events.router)
+        app.include_router(Health.router)
         return app
 
     def serve(self, host: str, port: int) -> None:
         """Serve the instrumented app until stopped by a signal."""
         app = self.build()
-        _ = logfire.instrument_fastapi(app)
+        _ = logfire.instrument_fastapi(app, excluded_urls=HEALTH_URL)
         config = uvicorn.Config(
             app,
             host=host,
@@ -164,6 +174,7 @@ class App[TransportT: ClientTransport]:
                     yield {
                         "agent": self.agent(),
                         "server": task_server,
+                        "url": self.url,
                         "waits": self.waits,
                     }
 

@@ -15,7 +15,7 @@ from contextlib import (
     asynccontextmanager,
     contextmanager,
 )
-from typing import Final, final
+from typing import Final, Protocol, final
 
 import logfire
 import pytest
@@ -57,6 +57,16 @@ RESULT: Final = TaskResult(summary="Done.", keywords=["one", "two", "three"])
 REQUEST_SPAN: Final = "GET /events"
 INSTRUMENTATION: Final = "opentelemetry.instrumentation.fastapi"
 RESPONSE = TypeAdapter(ModelResponse)
+
+
+class Instrument(Protocol):
+    """`logfire.instrument_fastapi` as far as the tests call it."""
+
+    def __call__(
+        self, app: FastAPI, *, excluded_urls: str | None = None
+    ) -> AbstractContextManager[None]: ...
+
+
 type BeforeToolCall = Callable[[str], Awaitable[None]]
 
 
@@ -116,13 +126,13 @@ def instrumentation_undone(monkeypatch: pytest.MonkeyPatch) -> Generator[None]:
     process, which would silence the spans FastAPI makes itself in every later
     test, so no scope is suppressed inside.
     """
-    instrument: Callable[[FastAPI], AbstractContextManager[None]] = (
-        logfire.instrument_fastapi
-    )
+    instrument: Instrument = logfire.instrument_fastapi
     with ExitStack() as undo:
 
-        def instrument_and_undo(app: FastAPI) -> AbstractContextManager[None]:
-            instrumentation = instrument(app)
+        def instrument_and_undo(
+            app: FastAPI, excluded_urls: str | None = None
+        ) -> AbstractContextManager[None]:
+            instrumentation = instrument(app, excluded_urls=excluded_urls)
             _ = undo.enter_context(instrumentation)
             return instrumentation
 
