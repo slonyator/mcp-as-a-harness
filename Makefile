@@ -38,7 +38,7 @@ e2e:
 	run_id="$$(uv run --locked python -m tests.run_id "$$branch" "$$(git rev-parse --short HEAD)")" || exit $$?; \
 	echo "e2e run $$run_id started $$(date -u +%FT%TZ)"; \
 	status=0; \
-	MCP_HARNESS_E2E=1 TELEMETRY_RUN_ID="$$run_id" OTEL_RESOURCE_ATTRIBUTES="test.run_id=$$run_id" \
+	E2E=1 TELEMETRY_RUN_ID="$$run_id" OTEL_RESOURCE_ATTRIBUTES="test.run_id=$$run_id" \
 	  uv run --locked --all-extras pytest tests/e2e --no-cov -p no:cacheprovider -o log_cli=true -o log_cli_level=INFO || status=$$?; \
 	echo "e2e run $$run_id finished $$(date -u +%FT%TZ)"; \
 	exit $$status
@@ -51,7 +51,7 @@ test-telemetry:
 	run_id="$$(uv run --locked python -m tests.run_id "$$branch" "$$(git rev-parse --short HEAD)")"; \
 	echo "telemetry run $$run_id started $$(date -u +%FT%TZ) on $$branch"; \
 	status=0; \
-	env -u LOGFIRE_TOKEN LOGFIRE_ENVIRONMENT=test MCP_HARNESS_SEND_TELEMETRY=1 TELEMETRY_RUN_ID="$$run_id" \
+	env -u LOGFIRE_TOKEN LOGFIRE_ENVIRONMENT=test SEND_TELEMETRY=1 TELEMETRY_RUN_ID="$$run_id" \
 	  OTEL_RESOURCE_ATTRIBUTES="test.run_id=$$run_id,vcs.ref.head.revision=$$sha,vcs.ref.head.name=$$branch" \
 	  uv run --locked --all-extras pytest $(TELEMETRY_TESTS) --no-cov --logfire \
 	  --logfire-service-name mcp-harness-tests || status=$$?; \

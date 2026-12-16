@@ -6,8 +6,8 @@ services:
       context: .
       dockerfile: docker/mcp-server/Dockerfile
     environment:
-      MCP_HARNESS_HOST: 0.0.0.0
-      MCP_HARNESS_RESULT_TIMEOUT_SECONDS: ${MCP_HARNESS_RESULT_TIMEOUT_SECONDS:-300}
+      SERVER_HOST: 0.0.0.0
+      RESULT_TIMEOUT_SECONDS: ${RESULT_TIMEOUT_SECONDS:-300}
       LOGFIRE_TOKEN: ${LOGFIRE_TOKEN:-}
     init: true
     networks: [harness]
@@ -18,9 +18,9 @@ services:
       dockerfile: docker/client-agent/Dockerfile
     env_file: .env
     environment:
-      MCP_HARNESS_MCP_URL: http://mcp-server:8000/mcp
-      MCP_HARNESS_CLIENT_HOST: 0.0.0.0
-      MCP_HARNESS_CLIENT_PORT: "8001"
+      MCP_URL: http://mcp-server:8000/mcp
+      CLIENT_HOST: 0.0.0.0
+      CLIENT_PORT: "8001"
     ports:
       # Loopback only: the API has no authentication and calls the model.
       - "127.0.0.1:8001:8001"
@@ -34,7 +34,7 @@ services:
       dockerfile: docker/server-agent/Dockerfile
     env_file: .env
     environment:
-      MCP_HARNESS_MCP_URL: http://mcp-server:8000/mcp
+      MCP_URL: http://mcp-server:8000/mcp
     depends_on: [mcp-server]
     restart: on-failure
     init: true

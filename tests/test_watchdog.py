@@ -27,7 +27,7 @@ async def test_slow():
 """
     )
     monkeypatch.setenv("PYTHONPATH", str(Path(__file__).resolve().parents[1]))
-    monkeypatch.setenv("MCP_HARNESS_WATCHDOG_SECONDS", "0.2")
+    monkeypatch.setenv("WATCHDOG_SECONDS", "0.2")
     monkeypatch.setenv("TMPDIR", str(pytester.path))
     monkeypatch.setenv("PYTEST_ADDOPTS", "")
     result = pytester.runpytest_subprocess(

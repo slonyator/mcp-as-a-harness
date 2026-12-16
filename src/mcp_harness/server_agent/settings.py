@@ -4,9 +4,9 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Final, Self
 
-MODEL_VAR: Final = "MCP_HARNESS_MODEL"
-MCP_URL_VAR: Final = "MCP_HARNESS_MCP_URL"
-ATTEMPTS_VAR: Final = "MCP_HARNESS_CONNECT_ATTEMPTS"
+MODEL_VAR: Final = "MODEL"
+MCP_URL_VAR: Final = "MCP_URL"
+ATTEMPTS_VAR: Final = "CONNECT_ATTEMPTS"
 DEFAULT_MCP_URL: Final = "http://127.0.0.1:8000/mcp"
 DEFAULT_ATTEMPTS: Final = 20
 

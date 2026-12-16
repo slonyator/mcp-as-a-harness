@@ -14,7 +14,7 @@ from typing import cast, final
 
 import pytest
 
-THRESHOLD_ENV = "MCP_HARNESS_WATCHDOG_SECONDS"
+THRESHOLD_ENV = "WATCHDOG_SECONDS"
 
 
 @final

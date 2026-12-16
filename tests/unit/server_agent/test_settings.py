@@ -10,7 +10,7 @@ from mcp_harness.server_agent.settings import (
 
 class TestLoad:
     def test_defaults(self) -> None:
-        settings = Settings.load({"MCP_HARNESS_MODEL": "openai:gpt-test"})
+        settings = Settings.load({"MODEL": "openai:gpt-test"})
         assert settings == Settings(
             model="openai:gpt-test",
             mcp_url="http://127.0.0.1:8000/mcp",
@@ -20,9 +20,9 @@ class TestLoad:
     def test_explicit_values(self) -> None:
         settings = Settings.load(
             {
-                "MCP_HARNESS_MODEL": "anthropic:claude-test",
-                "MCP_HARNESS_MCP_URL": "http://mcp-server:8000/mcp",
-                "MCP_HARNESS_CONNECT_ATTEMPTS": "3",
+                "MODEL": "anthropic:claude-test",
+                "MCP_URL": "http://mcp-server:8000/mcp",
+                "CONNECT_ATTEMPTS": "3",
             }
         )
         assert settings == Settings(
@@ -33,12 +33,12 @@ class TestLoad:
 
     @pytest.mark.parametrize("value", [None, "", "   "])
     def test_missing_model_is_an_error(self, value: str | None) -> None:
-        environ = {} if value is None else {"MCP_HARNESS_MODEL": value}
-        with pytest.raises(InvalidError, match="MCP_HARNESS_MODEL is not set"):
+        environ = {} if value is None else {"MODEL": value}
+        with pytest.raises(InvalidError, match="MODEL is not set"):
             _ = Settings.load(environ)
 
     @pytest.mark.parametrize("value", ["0", "-1", "abc", "2.5", ""])
     def test_invalid_attempts_is_an_error(self, value: str) -> None:
-        environ = {"MCP_HARNESS_MODEL": "test", "MCP_HARNESS_CONNECT_ATTEMPTS": value}
-        with pytest.raises(InvalidError, match="MCP_HARNESS_CONNECT_ATTEMPTS"):
+        environ = {"MODEL": "test", "CONNECT_ATTEMPTS": value}
+        with pytest.raises(InvalidError, match="CONNECT_ATTEMPTS"):
             _ = Settings.load(environ)

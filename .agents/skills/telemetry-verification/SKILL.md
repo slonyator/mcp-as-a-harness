@@ -14,6 +14,28 @@ Project: EU `slonyator/mcp-harness`, queried through the Logfire MCP
 `query_run` tool with `project: slonyator/mcp-harness`. Every rule of
 [EVIDENCE.md](EVIDENCE.md) applies to a result you report.
 
+## Setup
+
+The run needs local credentials for the project. From a fresh checkout,
+authenticate the bundled CLI in the EU region and select the project:
+
+```sh
+uv run --locked logfire-cli --region eu --org slonyator auth
+uv run --locked logfire-cli --region eu --org slonyator init use --name mcp-harness
+```
+
+The CLI stores the credentials in the ignored `.logfire/` directory. Keep them
+out of tracked files and command output.
+
+`make logfire-smoke` checks the SDK without an account: it prints a span named
+`mcp-harness.logfire-smoke` with a nested `Logfire smoke test` message. To check
+delivery, send that trace and find it in the project's **Live view** under
+service `mcp-harness`:
+
+```sh
+env -u LOGFIRE_TOKEN make logfire-smoke LOGFIRE_SEND_TO_LOGFIRE=true
+```
+
 ## 1. Launch
 
 ```sh
@@ -30,7 +52,7 @@ per run even for parallel worktrees on one commit; the full sha and the branch
 ride on every record. It runs the integration tier by default; each test is one
 trace rooted at the test span, and every span and log it causes is nested under
 it. A failed flush fails the target. It needs the ignored `.logfire/`
-credentials (`docs/logfire.md`). Only the integration tier is supported; a
+credentials of Setup. Only the integration tier is supported; a
 run of the whole suite did not finish in five minutes and is not investigated.
 
 Done when you hold the run id, N and M, and a UTC window padded a minute

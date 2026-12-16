@@ -84,7 +84,7 @@ def record(
 def test_main_configures_telemetry_before_serving(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.delenv("MCP_HARNESS_HOST", raising=False)
+    monkeypatch.delenv("SERVER_HOST", raising=False)
     calls = record(monkeypatch)
     entry.main()
     assert calls == [
@@ -95,14 +95,14 @@ def test_main_configures_telemetry_before_serving(
 
 
 def test_main_reads_host(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("MCP_HARNESS_HOST", "10.0.0.5")
+    monkeypatch.setenv("SERVER_HOST", "10.0.0.5")
     calls = record(monkeypatch)
     entry.main()
     assert calls[-1] == ("run", "http", "10.0.0.5", 8000, "/mcp")
 
 
 def test_module_runs_main_as_script(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("MCP_HARNESS_HOST", raising=False)
+    monkeypatch.delenv("SERVER_HOST", raising=False)
     calls = record(monkeypatch)
     source = importlib.util.find_spec("mcp_harness.mcp_server.__main__")
     assert source is not None
@@ -144,7 +144,7 @@ def test_main_exits_on_an_invalid_result_timeout_before_serving(
     with pytest.raises(SystemExit) as exited:
         entry.main()
     assert isinstance(exited.value.code, str)
-    assert "MCP_HARNESS_RESULT_TIMEOUT_SECONDS" in exited.value.code
+    assert "RESULT_TIMEOUT_SECONDS" in exited.value.code
     assert calls == [("configure", "mcp-server", True, None, None)]
 
 
