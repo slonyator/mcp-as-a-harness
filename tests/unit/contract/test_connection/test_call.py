@@ -15,13 +15,13 @@ from mcp_harness.contract import (
     COMPLETE_TASK,
     FAIL_TASK,
     PROCESS_TASK,
-    complete_task_arguments,
+    Payload,
     connection,
 )
 from mcp_harness.contract.connection import (
     UnavailableError,
 )
-from mcp_harness.mcp_server import create_server
+from mcp_harness.mcp_server import Instance
 from tests.conftest import EVENT_TIMEOUT, tolerate_unclosed_push_stream
 from tests.spans import logs
 from tests.support.asgi import ASGIApp
@@ -100,9 +100,7 @@ class TestCall:
         self, capfire: CaptureLogfire
     ) -> None:
         async def unknown(client: HttpClient) -> str:
-            _ = await client.call_tool(
-                COMPLETE_TASK, complete_task_arguments("nope", RESULT)
-            )
+            _ = await client.call_tool(COMPLETE_TASK, Payload.complete("nope", RESULT))
             return "found"
 
         async with RestartableMcpServer() as mcp, session_on(mcp) as session:
@@ -293,7 +291,7 @@ class TestCall:
     ) -> None:
         runs: list[HttpClient] = []
         operation = recording_tool_names(runs)
-        server = create_server()
+        server = Instance.create()
         server.add_middleware(InternalError())
         async with RestartableMcpServer() as mcp:
             await mcp.stop()

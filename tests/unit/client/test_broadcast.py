@@ -13,7 +13,7 @@ from opentelemetry.util.types import AttributeValue
 from mcp_harness.client.broadcast import StoppedError, Waits
 from mcp_harness.client.gateway import Snapshot, TaskServer
 from mcp_harness.contract import Session
-from mcp_harness.mcp_server import create_server
+from mcp_harness.mcp_server import Instance
 from tests.conftest import EVENT_TIMEOUT, InMemoryClient, connect
 from tests.spans import error_records, exception_types, logs
 from tests.support.client import (
@@ -87,7 +87,7 @@ class TestRunning:
         self, capfire: CaptureLogfire
     ) -> None:
         polls = FastPolls()
-        mcp = create_server(result_timeout_seconds=EVENT_TIMEOUT)
+        mcp = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
         async with ending_tasks(mcp, capfire), following(mcp, polls) as (waits, client):
             stream = waits.open()
             _ = await waits.start(client, TEXT, request_link())
@@ -107,7 +107,7 @@ class TestStart:
     @pytest.mark.asyncio
     async def test_follows_a_task_to_its_result(self, capfire: CaptureLogfire) -> None:
         polls = FastPolls()
-        mcp = create_server(result_timeout_seconds=EVENT_TIMEOUT)
+        mcp = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
         link = request_link()
         async with following(mcp, polls) as (waits, client):
             stream = waits.open()
@@ -133,7 +133,7 @@ class TestStart:
         self, capfire: CaptureLogfire
     ) -> None:
         polls = FastPolls()
-        mcp = create_server(result_timeout_seconds=EVENT_TIMEOUT)
+        mcp = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
         async with following(mcp, polls) as (waits, client):
             stream = waits.open()
             task_id = await waits.start(client, TEXT, request_link())
@@ -150,7 +150,7 @@ class TestStart:
     @pytest.mark.asyncio
     async def test_ends_with_a_cancelled_task(self, capfire: CaptureLogfire) -> None:
         polls = FastPolls()
-        mcp = create_server(result_timeout_seconds=EVENT_TIMEOUT)
+        mcp = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
         async with following(mcp, polls) as (waits, client):
             stream = waits.open()
             task_id = await waits.start(client, TEXT, request_link())
@@ -163,7 +163,7 @@ class TestStart:
 
     @pytest.mark.asyncio
     async def test_starts_nothing_outside_running(self) -> None:
-        mcp = create_server()
+        mcp = Instance.create()
         async with connect(mcp) as client:
             with pytest.raises(StoppedError):
                 _ = await Waits().start(client, TEXT, request_link())
@@ -172,7 +172,7 @@ class TestStart:
     async def test_starts_no_wait_when_the_waits_stopped_during_the_start(
         self, capfire: CaptureLogfire
     ) -> None:
-        mcp = create_server(result_timeout_seconds=EVENT_TIMEOUT)
+        mcp = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
         held = Unanswered()
         mcp.add_middleware(held)
         waits = Waits(sleep=FastPolls())
@@ -202,7 +202,7 @@ class TestOpen:
         self, capfire: CaptureLogfire
     ) -> None:
         polls = FastPolls()
-        mcp = create_server(result_timeout_seconds=EVENT_TIMEOUT)
+        mcp = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
         async with following(mcp, polls) as (waits, client):
             streams = [waits.open(), waits.open()]
             task_id = await waits.start(client, TEXT, request_link())

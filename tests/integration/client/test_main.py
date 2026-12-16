@@ -12,6 +12,7 @@ from pydantic import BaseModel, InstanceOf, TypeAdapter
 from mcp_harness.client import __main__ as entry
 from mcp_harness.client.api import App
 from mcp_harness.contract import Session
+from mcp_harness.telemetry import Service
 
 type Call = tuple[str | int | None, ...]
 MODEL = "openai:gpt-test"
@@ -87,8 +88,8 @@ def record(monkeypatch: pytest.MonkeyPatch) -> list[Call]:
     calls: list[Call] = []
     record_app(monkeypatch, calls)
 
-    def configure(service_name: str) -> None:
-        calls.append(("configure", service_name))
+    def configure(service: Service) -> None:
+        calls.append(("configure", service.name))
 
     def instrument_pydantic_ai() -> None:
         calls.append(("instrument pydantic-ai",))
@@ -98,7 +99,7 @@ def record(monkeypatch: pytest.MonkeyPatch) -> list[Call]:
     ) -> str:
         return f"client for {url} with {extensions} and timeout {timeout}"
 
-    monkeypatch.setattr("mcp_harness.telemetry.configure", configure)
+    monkeypatch.setattr("mcp_harness.telemetry.Service.configure", configure)
     monkeypatch.setattr("logfire.instrument_pydantic_ai", instrument_pydantic_ai)
     monkeypatch.setattr(Session, "http", staticmethod(http))
     for name in VARIABLES:

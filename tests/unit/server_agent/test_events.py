@@ -17,10 +17,10 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from mcp_harness.contract import (
     Session,
+    Subscription,
     connection,
-    subscribe,
 )
-from mcp_harness.mcp_server import create_server
+from mcp_harness.mcp_server import Instance
 from mcp_harness.server_agent.events import Listener
 from mcp_harness.server_agent.tasks import Agent
 from tests.conftest import (
@@ -37,7 +37,14 @@ from tests.support.server_agent import (
     RecordingModel,
     connect_agent,
 )
-from tests.support.streams import Ending, Failing, Gated, Rejecting, Tracked
+from tests.support.streams import (
+    OPEN_SUBSCRIPTION,
+    Ending,
+    Failing,
+    Gated,
+    Rejecting,
+    Tracked,
+)
 from tests.support.tasks import ended, outcome_of, start_task
 
 SUBSCRIBED = "subscribed to {event_type}"
@@ -61,7 +68,7 @@ async def running(
     capfire: CaptureLogfire, model: RecordingModel
 ) -> AsyncGenerator[InMemoryClient]:
     """Run a listener once it is subscribed; stop it afterwards."""
-    server = create_server()
+    server = Instance.create()
     session = Session(partial(connect_agent, server), attempts=1)
     with tolerate_unclosed_push_stream():
         async with session, connect_agent(server) as client:
@@ -141,8 +148,8 @@ class TestRun:
             created.set()
             return gated[0]
 
-        monkeypatch.setattr(connection, "subscribe", hold)
-        server = create_server()
+        monkeypatch.setattr(Subscription, "open", hold)
+        server = Instance.create()
         with tolerate_unclosed_push_stream():
             async with Session(partial(connect_agent, server), attempts=1) as session:
                 listener = Listener(session, RecordingModel().agent())
@@ -164,8 +171,8 @@ class TestRun:
     async def test_a_rejected_stream_is_never_announced_and_ends_the_listener(
         self, capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.setattr(connection, "subscribe", Rejecting)
-        server = create_server()
+        monkeypatch.setattr(Subscription, "open", Rejecting)
+        server = Instance.create()
         async with Session(partial(connect_agent, server), attempts=1) as session:
             listener = Listener(session, RecordingModel().agent())
             with pytest.raises(
@@ -195,8 +202,8 @@ class TestRun:
             _ = await asyncio.Event().wait()
             raise AssertionError
 
-        monkeypatch.setattr(connection, "subscribe", track)
-        server = create_server()
+        monkeypatch.setattr(Subscription, "open", track)
+        server = Instance.create()
         with tolerate_unclosed_push_stream():
             async with (
                 Session(partial(connect_agent, server), attempts=1) as session,
@@ -229,12 +236,12 @@ class TestRun:
             client: InMemoryClient, event_type: str, *, cursor: str | None
         ) -> EventSubscription | Ending[FastMCPTransport]:
             if dropped:
-                return subscribe(client, event_type, cursor=cursor)
+                return OPEN_SUBSCRIPTION(client, event_type, cursor=cursor)
             dropped.append(stream(client, event_type, cursor=cursor))
             return dropped[0]
 
         model = RecordingModel()
-        monkeypatch.setattr(connection, "subscribe", drop_first)
+        monkeypatch.setattr(Subscription, "open", drop_first)
         monkeypatch.setattr(connection, "RETRY_INTERVAL_SECONDS", 0)
         async with running(capfire, model) as client:
             _ = await completed_after(client, "After.")
@@ -250,7 +257,7 @@ class TestRun:
     async def test_a_protocol_error_answering_a_hand_back_stops_the_listener(
         self, capfire: CaptureLogfire
     ) -> None:
-        server = create_server(result_timeout_seconds=EVENT_TIMEOUT)
+        server = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
         server.add_middleware(unreachable.Rejecting("tools/call", HAND_BACK_TOOLS))
         model = RecordingModel()
         session = Session(partial(connect_agent, server), attempts=1)

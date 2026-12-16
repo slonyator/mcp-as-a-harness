@@ -1,6 +1,6 @@
 """Shared MCP contract: task schemas, event payloads and protocol names."""
 
-from typing import Annotated, Final, final
+from typing import Annotated, Final, Self, final
 
 from fastmcp import Client
 from fastmcp.client.transports import ClientTransport
@@ -39,6 +39,13 @@ class TaskCreated(BaseModel):
     task_id: str
     description: NonEmptyStr
 
+    @classmethod
+    def parse(cls, occurrence: EventOccurrence) -> Self:
+        """Validate a task.created occurrence's data as a TaskCreated payload."""
+        raw = occurrence.model_dump_json(include={"data"})
+        data = _TaskCreatedOccurrence.model_validate_json(raw).data
+        return cls.model_validate(data, from_attributes=True)
+
 
 class _TaskCreatedOccurrence(BaseModel):
     data: TaskCreated
@@ -55,48 +62,57 @@ class Unconfirmed(str):
     __slots__ = ()
 
 
-def subscribe[TransportT: ClientTransport](
-    client: Client[TransportT], event_type: str, *, cursor: str | None = None
-) -> EventSubscription:
-    """Subscribe to an event type with push delivery, resuming after `cursor`."""
-    return EventSubscription(
-        client,
-        event_type,
-        None,
-        cursor=None if cursor is None else Unconfirmed(cursor),
-        max_age_ms=None,
-        max_events=None,
-        min_poll_interval=1.0,
-        delivery="push",
-    )
+@final
+class Subscription:
+    """A subscription to an event type."""
+
+    @staticmethod
+    def open[TransportT: ClientTransport](
+        client: Client[TransportT], event_type: str, *, cursor: str | None = None
+    ) -> EventSubscription:
+        """Subscribe to an event type with push delivery, resuming after `cursor`."""
+        return EventSubscription(
+            client,
+            event_type,
+            None,
+            cursor=None if cursor is None else Unconfirmed(cursor),
+            max_age_ms=None,
+            max_events=None,
+            min_poll_interval=1.0,
+            delivery="push",
+        )
 
 
-def process_task_arguments(description: str) -> dict[str, JsonValue]:
-    """Build process_task arguments."""
-    return {"description": description}
+@final
+class Payload:
+    """The arguments of the task tools, as JSON objects."""
+
+    @staticmethod
+    def process(description: str) -> dict[str, JsonValue]:
+        """Build process_task arguments."""
+        return {"description": description}
+
+    @staticmethod
+    def fail(task_id: str, message: str) -> dict[str, JsonValue]:
+        """Build fail_task arguments."""
+        return {"task_id": task_id, "message": message}
+
+    @staticmethod
+    def complete(task_id: str, result: TaskResult) -> dict[str, JsonValue]:
+        """Build complete_task arguments with the result as a JSON object."""
+        keywords: list[JsonValue] = [*result.keywords]
+        return {
+            "task_id": task_id,
+            "result": {"summary": result.summary, "keywords": keywords},
+        }
 
 
-def fail_task_arguments(task_id: str, message: str) -> dict[str, JsonValue]:
-    """Build fail_task arguments."""
-    return {"task_id": task_id, "message": message}
+@final
+class Instructions:
+    """The instructions of a skill."""
 
-
-def complete_task_arguments(task_id: str, result: TaskResult) -> dict[str, JsonValue]:
-    """Build complete_task arguments with the result as a JSON object."""
-    keywords: list[JsonValue] = [*result.keywords]
-    return {
-        "task_id": task_id,
-        "result": {"summary": result.summary, "keywords": keywords},
-    }
-
-
-def task_created_from(occurrence: EventOccurrence) -> TaskCreated:
-    """Validate a task.created occurrence's data as a TaskCreated payload."""
-    raw = occurrence.model_dump_json(include={"data"})
-    return _TaskCreatedOccurrence.model_validate_json(raw).data
-
-
-def skill_instructions(skill: Skill) -> str:
-    """Decode a skill's SKILL.md and return the body after its frontmatter."""
-    _, _, body = skill.files[SKILL_FILE].decode().partition("\n---\n")
-    return body.strip()
+    @staticmethod
+    def read(skill: Skill) -> str:
+        """Decode a skill's SKILL.md and return the body after its frontmatter."""
+        _, _, body = skill.files[SKILL_FILE].decode().partition("\n---\n")
+        return body.strip()

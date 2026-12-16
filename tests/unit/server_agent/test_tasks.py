@@ -13,7 +13,7 @@ from opentelemetry.util.types import AttributeValue
 from pydantic import JsonValue
 
 from mcp_harness.contract import COMPLETE_TASK, SKILL_URI, TaskResult
-from mcp_harness.mcp_server import create_server
+from mcp_harness.mcp_server import Instance
 from mcp_harness.mcp_server.server import SKILLS_DIR
 from tests.conftest import EVENT_TIMEOUT
 from tests.spans import ERROR_LEVEL, logs
@@ -40,7 +40,7 @@ def attribute(span: ReadableSpan, key: str) -> AttributeValue | None:
 
 
 def server() -> FastMCP[None]:
-    return create_server(result_timeout_seconds=EVENT_TIMEOUT)
+    return Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
 
 
 @final

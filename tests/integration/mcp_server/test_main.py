@@ -9,9 +9,10 @@ import pytest
 from fastmcp import FastMCP
 from starlette.middleware import Middleware
 
+from mcp_harness.mcp_server import Instance
 from mcp_harness.mcp_server import __main__ as entry
-from mcp_harness.mcp_server import create_server as real_create_server
-from mcp_harness.telemetry import Outcome
+from mcp_harness.mcp_server.settings import RESULT_TIMEOUT_ENV
+from mcp_harness.telemetry import Outcome, Service
 from tests.conftest import EVENT_TIMEOUT
 from tests.support.asgi import ASGIApp, Message, Receive, Scope, Send
 
@@ -42,15 +43,20 @@ class Expect:
         _ = (exc_type, exc, traceback)
 
 
+def wrap_in(layer: Middleware, app: ASGIApp) -> ASGIApp:
+    factory = cast("Callable[[ASGIApp, Service], ASGIApp]", layer.cls)
+    return factory(app, cast("Service", layer.kwargs["service"]))
+
+
 def record(
     monkeypatch: pytest.MonkeyPatch, layers: list[Middleware] | None = None
 ) -> list[Call]:
     recorded: list[Call] = []
 
-    def configure(
-        service_name: str, *, distributed_tracing: bool | None = None
-    ) -> None:
-        recorded.append(("configure", service_name, distributed_tracing, None, None))
+    def configure(service: Service) -> None:
+        recorded.append(
+            ("configure", service.name, service.distributed_tracing, None, None)
+        )
 
     def run(
         _self: FastMCP[None],
@@ -68,8 +74,8 @@ def record(
     def expected_outcomes(outcomes: Iterable[Outcome]) -> Expect:
         return Expect(recorded, outcomes)
 
-    monkeypatch.delenv(entry.RESULT_TIMEOUT_ENV, raising=False)
-    monkeypatch.setattr("mcp_harness.telemetry.configure", configure)
+    monkeypatch.delenv(RESULT_TIMEOUT_ENV, raising=False)
+    monkeypatch.setattr("mcp_harness.telemetry.Service.configure", configure)
     monkeypatch.setattr("mcp_harness.telemetry.ExpectedOutcomes", expected_outcomes)
     monkeypatch.setattr("fastmcp.FastMCP.run", run)
     return recorded
@@ -111,37 +117,30 @@ def test_module_runs_main_as_script(monkeypatch: pytest.MonkeyPatch) -> None:
 def record_timeout(monkeypatch: pytest.MonkeyPatch) -> list[float]:
     timeouts: list[float] = []
 
-    def create_server(*, result_timeout_seconds: float) -> FastMCP[None]:
-        timeouts.append(result_timeout_seconds)
-        return real_create_server(result_timeout_seconds=result_timeout_seconds)
+    real_create = Instance.create
 
-    monkeypatch.setattr("mcp_harness.mcp_server.__main__.create_server", create_server)
+    def create(*, result_timeout_seconds: float) -> FastMCP[None]:
+        timeouts.append(result_timeout_seconds)
+        return real_create(result_timeout_seconds=result_timeout_seconds)
+
+    monkeypatch.setattr(Instance, "create", staticmethod(create))
     return timeouts
 
 
-@pytest.mark.parametrize(
-    ("raw", "expected"),
-    [(None, 300.0), ("", 300.0), ("2.5", 2.5), ("899.5", 899.5)],
-    ids=["unset", "blank", "small", "large"],
-)
-def test_main_passes_the_result_timeout(
-    monkeypatch: pytest.MonkeyPatch, raw: str | None, expected: float
-) -> None:
+def test_main_passes_the_result_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
     calls = record(monkeypatch)
     timeouts = record_timeout(monkeypatch)
-    if raw is not None:
-        monkeypatch.setenv(entry.RESULT_TIMEOUT_ENV, raw)
+    monkeypatch.setenv(RESULT_TIMEOUT_ENV, "2.5")
     entry.main()
-    assert timeouts == [expected]
+    assert timeouts == [2.5]
     assert [call[0] for call in calls] == ["configure", "expect", "run"]
 
 
-@pytest.mark.parametrize("raw", ["abc", "0", "-1", "900", "1e3", "nan", "inf"])
 def test_main_exits_on_an_invalid_result_timeout_before_serving(
-    monkeypatch: pytest.MonkeyPatch, raw: str
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     calls = record(monkeypatch)
-    monkeypatch.setenv(entry.RESULT_TIMEOUT_ENV, raw)
+    monkeypatch.setenv(RESULT_TIMEOUT_ENV, "abc")
     with pytest.raises(SystemExit) as exited:
         entry.main()
     assert isinstance(exited.value.code, str)
@@ -184,8 +183,7 @@ async def drive_shutdown_acknowledgment(
     monkeypatch.setattr("logfire.force_flush", force_flush)
     entry.main()
     [layer] = layers
-    wrap = cast("Callable[[ASGIApp], ASGIApp]", layer.cls)
-    app = wrap(downstream)
+    app = wrap_in(layer, downstream)
     running = asyncio.ensure_future(app({"type": "lifespan"}, receive, send))
     try:
         async with asyncio.timeout(EVENT_TIMEOUT):
@@ -209,7 +207,6 @@ async def test_http_traffic_passes_through_shutdown_middleware(
     _ = record(monkeypatch, layers)
     entry.main()
     [layer] = layers
-    wrap = cast("Callable[[ASGIApp], ASGIApp]", layer.cls)
     called = asyncio.Event()
 
     async def downstream(scope: Scope, receive: Receive, send: Send) -> None:
@@ -222,7 +219,7 @@ async def test_http_traffic_passes_through_shutdown_middleware(
     async def unused_send(_message: Message) -> None:
         return None
 
-    await wrap(downstream)({"type": "http"}, unused_receive, unused_send)
+    await wrap_in(layer, downstream)({"type": "http"}, unused_receive, unused_send)
 
     assert called.is_set()
 

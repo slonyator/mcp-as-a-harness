@@ -19,10 +19,10 @@ from mcp_harness.contract import (
     Session,
     connection,
 )
-from mcp_harness.mcp_server import create_server
+from mcp_harness.mcp_server import Instance
 from mcp_harness.server_agent import __main__ as entry
 from mcp_harness.server_agent.events import Listener
-from mcp_harness.telemetry import Outcome
+from mcp_harness.telemetry import Outcome, Service
 from tests.conftest import (
     InMemoryClient,
 )
@@ -39,8 +39,11 @@ class Entry:
         self.steps: list[Step] = []
         self.server = server
 
-    def configure(self, service_name: str) -> None:
-        self.steps.append(("configure", service_name))
+    def configure(self, service: Service) -> None:
+        self.steps.append(("configure", service.name))
+
+    def flush(self) -> None:
+        self.steps.append(("flush",))
 
     def instrument_pydantic_ai(self) -> None:
         self.steps.append(("instrument",))
@@ -86,10 +89,15 @@ class Expect:
 def record(
     monkeypatch: pytest.MonkeyPatch, server: FastMCP[None] | None = None
 ) -> list[Step]:
-    fakes = Entry(server or create_server())
-    monkeypatch.setattr("mcp_harness.telemetry.configure", fakes.configure)
+    fakes = Entry(server or Instance.create())
+
+    def configure(service: Service) -> None:
+        fakes.configure(service)
+
+    monkeypatch.setattr("mcp_harness.telemetry.Service.configure", configure)
     monkeypatch.setattr(
-        "mcp_harness.telemetry.flush", lambda: fakes.steps.append(("flush",))
+        "mcp_harness.telemetry.Service.flush",
+        fakes.flush,
     )
     monkeypatch.setattr("logfire.instrument_pydantic_ai", fakes.instrument_pydantic_ai)
     monkeypatch.setattr(

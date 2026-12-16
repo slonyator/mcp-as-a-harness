@@ -17,12 +17,11 @@ from mcp_harness.contract import (
     FAIL_TASK,
     SKILL_URI,
     TASK_CREATED,
+    Instructions,
+    Payload,
+    Session,
+    TaskCreated,
     TaskResult,
-    complete_task_arguments,
-    fail_task_arguments,
-    is_loss,
-    skill_instructions,
-    task_created_from,
 )
 from mcp_harness.contract.connection import LOST_ERRORS
 
@@ -79,7 +78,7 @@ class Agent:
                 raise_on_error=False,
             )
         except LOST_ERRORS as error:
-            if client.is_connected() and not is_loss(error):
+            if client.is_connected() and not Session.lost(error):
                 raise
             logfire.warning(
                 "hand-back failed {task_id}", task_id=task_id, reason=str(error)
@@ -101,13 +100,13 @@ class Agent:
         self, client: Client[TransportT], occurrence: EventOccurrence, task_id: str
     ) -> _HandBack:
         try:
-            created = task_created_from(occurrence)
+            created = TaskCreated.parse(occurrence)
             logfire.info(
                 "event received {event_type} {task_id}",
                 event_type=TASK_CREATED,
                 task_id=task_id,
             )
-            instructions = skill_instructions(await client.read_skill(SKILL_URI))
+            instructions = Instructions.read(await client.read_skill(SKILL_URI))
             logfire.info(
                 "skill loaded {skill_uri} for {task_id}",
                 skill_uri=SKILL_URI,
@@ -120,5 +119,5 @@ class Agent:
         except TASK_ERRORS as error:
             logfire.exception("task failed {task_id}", task_id=task_id)
             message = str(error) or type(error).__name__
-            return FAIL_TASK, fail_task_arguments(task_id, message)
-        return COMPLETE_TASK, complete_task_arguments(task_id, run.output)
+            return FAIL_TASK, Payload.fail(task_id, message)
+        return COMPLETE_TASK, Payload.complete(task_id, run.output)

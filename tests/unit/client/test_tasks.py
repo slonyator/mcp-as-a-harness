@@ -16,10 +16,10 @@ from mcp_harness.client.tasks import Agent, NoTaskCreatedError
 from mcp_harness.contract import (
     PROCESS_TASK,
     PROTOCOL_ERROR,
-    process_task_arguments,
+    Payload,
 )
 from mcp_harness.contract.connection import MCP_ERROR
-from mcp_harness.mcp_server import create_server
+from mcp_harness.mcp_server import Instance
 from tests.conftest import EVENT_TIMEOUT, connect
 from tests.spans import exception_types, logs
 from tests.support.client import (
@@ -88,7 +88,7 @@ def fails_with(error: Exception) -> FunctionModel:
 
 
 def held_server() -> FastMCP[None]:
-    return create_server(result_timeout_seconds=EVENT_TIMEOUT)
+    return Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
 
 
 @final
@@ -149,8 +149,8 @@ class TestCreate:
     ) -> None:
         server = held_server()
         scripted = Scripted(
-            tool_calls(PROCESS_TASK, [process_task_arguments("")]),
-            tool_calls(PROCESS_TASK, [process_task_arguments(TEXT)]),
+            tool_calls(PROCESS_TASK, [Payload.process("")]),
+            tool_calls(PROCESS_TASK, [Payload.process(TEXT)]),
             reply(),
         )
         agent = Agent(server, scripted.model)
@@ -180,8 +180,8 @@ class TestCreate:
     async def test_a_run_whose_starts_are_all_rejected_is_no_task(self) -> None:
         server = held_server()
         scripted = Scripted(
-            tool_calls(PROCESS_TASK, [process_task_arguments("")]),
-            tool_calls(PROCESS_TASK, [process_task_arguments("")]),
+            tool_calls(PROCESS_TASK, [Payload.process("")]),
+            tool_calls(PROCESS_TASK, [Payload.process("")]),
             reply(),
         )
         agent = Agent(server, scripted.model)
@@ -213,7 +213,7 @@ class TestCreate:
     async def test_does_not_map_a_failure_of_the_model_run(
         self, error: Exception
     ) -> None:
-        agent = Agent(create_server(), fails_with(error))
+        agent = Agent(Instance.create(), fails_with(error))
         with pytest.raises(type(error)) as raised:
             _ = await agent.create(TEXT, Starts())
         assert raised.value is error

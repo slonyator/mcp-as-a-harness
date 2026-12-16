@@ -27,8 +27,8 @@ from mcp_harness.client import gateway
 from mcp_harness.client.api import App
 from mcp_harness.client.gateway import Snapshot
 from mcp_harness.client.tasks import Receipt
-from mcp_harness.contract import PROCESS_TASK, Session, process_task_arguments
-from mcp_harness.mcp_server import create_server
+from mcp_harness.contract import PROCESS_TASK, Payload, Session
+from mcp_harness.mcp_server import Instance
 from tests.conftest import EVENT_TIMEOUT
 from tests.integration.client.responses import WAIT_SPAN, assert_unavailable
 from tests.spans import error_records, exception_types, finished, is_error, logs
@@ -124,7 +124,7 @@ async def test_overlapping_posts_start_their_own_tasks(
             _ = await both_prompted.wait()
 
     scripted = StartTaskModel(rendezvous)
-    server = create_server(result_timeout_seconds=EVENT_TIMEOUT)
+    server = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
     async with serving_server(server.http_app(path="/mcp")) as mcp:
         app = client_app(mcp, scripted)
         with instrumentation_undone(monkeypatch):
@@ -181,7 +181,7 @@ async def test_a_failed_event_agent_run_is_followed_to_its_failure(
     task_id, frame, read = await failing_run(
         capfire,
         model,
-        create_server(result_timeout_seconds=EVENT_TIMEOUT),
+        Instance.create(result_timeout_seconds=EVENT_TIMEOUT),
     )
     expected = Snapshot(task_id=task_id, status="failed", error="model unavailable")
     [failed] = error_records(capfire)
@@ -197,7 +197,7 @@ async def test_an_error_without_a_message_reads_as_its_class_name(
 ) -> None:
     model = RecordingModel(fail_on="Will fail.", error=RuntimeError())
     task_id, frame, read = await failing_run(
-        capfire, model, create_server(result_timeout_seconds=EVENT_TIMEOUT)
+        capfire, model, Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
     )
     expected = Snapshot(task_id=task_id, status="failed", error="RuntimeError")
     assert frame == expected
@@ -207,7 +207,7 @@ async def test_an_error_without_a_message_reads_as_its_class_name(
 async def test_a_task_nobody_hands_back_fails_at_the_servers_bound(
     capfire: CaptureLogfire,
 ) -> None:
-    server = create_server(result_timeout_seconds=BOUND_SECONDS)
+    server = Instance.create(result_timeout_seconds=BOUND_SECONDS)
     async with (
         serving_server(server.http_app(path="/mcp")) as mcp,
         serving(client_app(mcp, StartTaskModel())) as served,
@@ -291,7 +291,7 @@ def fails_before_any_call(
 def sends_an_empty_description(
     _messages: list[ModelMessage], _info: AgentInfo
 ) -> ModelResponse:
-    return tool_calls(PROCESS_TASK, [process_task_arguments("")])
+    return tool_calls(PROCESS_TASK, [Payload.process("")])
 
 
 @pytest.mark.usefixtures("pydantic_ai_instrumented", "short_deadline")
@@ -299,7 +299,7 @@ async def test_a_refused_start_gets_503_without_error(
     capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     scripted = StartTaskModel()
-    app = create_server().http_app(path="/mcp")
+    app = Instance.create().http_app(path="/mcp")
     async with started(app, scripted.model, monkeypatch) as (mcp, served):
         await mcp.stop()
         response, _ = await timed_post(served)
@@ -312,7 +312,7 @@ async def test_a_handshake_that_never_answers_gets_503_without_error(
     capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     scripted = StartTaskModel()
-    app = create_server().http_app(path="/mcp")
+    app = Instance.create().http_app(path="/mcp")
     async with started(app, scripted.model, monkeypatch) as (mcp, served):
         await mcp.stop()
         await mcp.start(silent_app())
@@ -357,7 +357,7 @@ async def test_a_dropped_acknowledgement_gets_503_and_the_task_still_completes(
     capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     app = ToolFault(
-        create_server(result_timeout_seconds=EVENT_TIMEOUT).http_app(path="/mcp"),
+        Instance.create(result_timeout_seconds=EVENT_TIMEOUT).http_app(path="/mcp"),
         Fault.CUT,
         frozenset({PROCESS_TASK}),
     )
@@ -387,7 +387,7 @@ async def test_a_slow_model_still_starts_its_task(
     async def sleeping(_prompt: str) -> None:
         await asyncio.sleep(3 * DEADLINE)
 
-    app = create_server(result_timeout_seconds=EVENT_TIMEOUT).http_app(path="/mcp")
+    app = Instance.create(result_timeout_seconds=EVENT_TIMEOUT).http_app(path="/mcp")
     model = StartTaskModel(sleeping).model
     async with (
         started(app, model, monkeypatch) as (_, served),
@@ -403,7 +403,7 @@ async def test_a_slow_model_still_starts_its_task(
 async def test_a_forced_500_stays_an_error(
     capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    app = create_server().http_app(path="/mcp")
+    app = Instance.create().http_app(path="/mcp")
     model = FunctionModel(fails_before_any_call)
     async with started(app, model, monkeypatch) as (_, served):
         with pytest.raises(RuntimeError, match="model down"):
@@ -418,7 +418,7 @@ async def test_a_forced_500_stays_an_error(
 async def test_a_run_whose_starts_are_all_rejected_gets_502(
     capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    server = create_server(result_timeout_seconds=EVENT_TIMEOUT)
+    server = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
     app = server.http_app(path="/mcp")
     model = FunctionModel(sends_an_empty_description)
     async with started(app, model, monkeypatch) as (_, served):
@@ -433,7 +433,7 @@ async def test_a_run_whose_starts_are_all_rejected_gets_502(
 async def test_another_protocol_error_on_the_start_stays_an_error(
     capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    server = create_server(result_timeout_seconds=EVENT_TIMEOUT)
+    server = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
     server.add_middleware(Rejecting(CALL))
     app = server.http_app(path="/mcp")
     async with started(app, StartTaskModel().model, monkeypatch) as (_, served):
@@ -455,7 +455,7 @@ async def test_a_protocol_error_on_discovery_gets_502(
     capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     scripted = StartTaskModel()
-    server = create_server(result_timeout_seconds=EVENT_TIMEOUT)
+    server = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
     server.add_middleware(Rejecting(LIST))
     app = server.http_app(path="/mcp")
     async with started(app, scripted.model, monkeypatch) as (_, served):
@@ -477,7 +477,7 @@ async def test_a_model_that_fails_after_the_start_still_gets_201(
     capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     scripted = StartTaskModel(reply_error=RuntimeError("model down"))
-    app = create_server(result_timeout_seconds=EVENT_TIMEOUT).http_app(path="/mcp")
+    app = Instance.create(result_timeout_seconds=EVENT_TIMEOUT).http_app(path="/mcp")
     async with (
         started(app, scripted.model, monkeypatch) as (mcp, served),
         event_agent(mcp, RecordingModel().agent()),

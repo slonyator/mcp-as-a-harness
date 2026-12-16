@@ -3,7 +3,7 @@
 import asyncio
 from collections.abc import AsyncGenerator
 from contextlib import aclosing
-from typing import final, override
+from typing import Final, final, override
 
 from fastmcp import Client
 from fastmcp.client.transports import ClientTransport
@@ -11,7 +11,10 @@ from fastmcp_events import EventOccurrence
 from mcp import MCPError
 from mcp.types import INTERNAL_ERROR, INVALID_REQUEST
 
-from mcp_harness.contract import Unconfirmed, subscribe
+from mcp_harness.contract import Subscription, Unconfirmed
+
+OPEN_SUBSCRIPTION: Final = Subscription.open
+"""The production `Subscription.open`, kept for fakes while a test patches it."""
 
 
 class Ending[TransportT: ClientTransport]:
@@ -104,7 +107,7 @@ class Tracked[TransportT: ClientTransport]:
         *,
         cursor: str | None,
     ) -> None:
-        self._subscription = subscribe(client, event_type, cursor=cursor)
+        self._subscription = OPEN_SUBSCRIPTION(client, event_type, cursor=cursor)
         self.name: str = event_type
         self.released = False
 

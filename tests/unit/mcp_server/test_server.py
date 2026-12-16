@@ -25,14 +25,11 @@ from mcp_harness.contract import (
     SKILL_NAME,
     SKILL_URI,
     TASK_CREATED,
+    Payload,
     TaskCreated,
     TaskResult,
-    complete_task_arguments,
-    fail_task_arguments,
-    process_task_arguments,
-    task_created_from,
 )
-from mcp_harness.mcp_server import create_server
+from mcp_harness.mcp_server import Instance
 from mcp_harness.mcp_server.server import (
     SKILLS_DIR,
     Waiters,
@@ -69,7 +66,7 @@ OUTCOME_LOGS = (
 
 def skills_client() -> Client[FastMCPTransport]:
     extensions = [EventsClientExtension(), SkillsClientExtension()]
-    return Client(FastMCPTransport(create_server()), extensions=extensions)
+    return Client(FastMCPTransport(Instance.create()), extensions=extensions)
 
 
 def log_spans(capfire: CaptureLogfire, name: str) -> list[ReadableSpan]:
@@ -115,10 +112,10 @@ def error_logs(caplog: pytest.LogCaptureFixture) -> list[str]:
     ]
 
 
-class TestCreateServer:
+class TestCreate:
     @pytest.mark.asyncio
     async def test_exposes_exactly_the_task_tools(self) -> None:
-        async with connect(create_server()) as client:
+        async with connect(Instance.create()) as client:
             tools = await client.list_tools()
 
         assert {tool.name for tool in tools} == {
@@ -129,7 +126,7 @@ class TestCreateServer:
 
     @pytest.mark.asyncio
     async def test_offers_only_the_created_event(self) -> None:
-        async with connect(create_server()) as client:
+        async with connect(Instance.create()) as client:
             offered = await client.session.send_request(
                 models.ListEventsRequest(params=models.ListEventsParams()),
                 models.ListEventsResult,
@@ -142,7 +139,7 @@ class TestCreateServer:
         self, capfire: CaptureLogfire
     ) -> None:
         async with connect(
-            create_server(result_timeout_seconds=EVENT_TIMEOUT)
+            Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
         ) as client:
             received = await listen(client, TASK_CREATED)
             task = await start_task(client)
@@ -152,7 +149,7 @@ class TestCreateServer:
             repeated = await hand_back(client, task.task_id)
 
         assert occurrence.event_id == task.task_id
-        assert task_created_from(occurrence) == TaskCreated(
+        assert TaskCreated.parse(occurrence) == TaskCreated(
             task_id=task.task_id, description=TEXT
         )
         assert accepted.is_error is False
@@ -166,7 +163,7 @@ class TestCreateServer:
         self, capfire: CaptureLogfire, caplog: pytest.LogCaptureFixture
     ) -> None:
         async with connect(
-            create_server(result_timeout_seconds=EVENT_TIMEOUT)
+            Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
         ) as client:
             received = await listen(client, TASK_CREATED)
             task = await start_task(client)
@@ -210,7 +207,7 @@ class TestCreateServer:
         monkeypatch.setattr(server_logfire, "info", record_thread)
         monkeypatch.setattr(server_logfire, "warning", record_thread)
         async with connect(
-            create_server(result_timeout_seconds=EVENT_TIMEOUT)
+            Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
         ) as client:
             received = await listen(client, TASK_CREATED)
             task = await start_task(client)
@@ -231,7 +228,7 @@ class TestCreateServer:
     async def test_a_task_without_a_hand_back_ends_at_the_bound(
         self, capfire: CaptureLogfire, caplog: pytest.LogCaptureFixture
     ) -> None:
-        async with connect(create_server(result_timeout_seconds=0.05)) as client:
+        async with connect(Instance.create(result_timeout_seconds=0.05)) as client:
             task = await start_task(client)
             final = await ended(task)
             late = await hand_back(client, task.task_id)
@@ -251,7 +248,7 @@ class TestCreateServer:
     async def test_a_cancelled_task_stops_waiting_and_emits_nothing_more(
         self, capfire: CaptureLogfire
     ) -> None:
-        server = create_server(result_timeout_seconds=EVENT_TIMEOUT)
+        server = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
         async with connect(server) as client:
             started = await listen(client, TASK_CREATED)
             received = await listen(client, TASK_CREATED, count=2)
@@ -298,7 +295,7 @@ class TestCreateServer:
         monkeypatch.setattr(
             "mcp_harness.mcp_server.server.EventsExtension", RecordingEvents
         )
-        server = create_server(result_timeout_seconds=EVENT_TIMEOUT)
+        server = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
         async with connect(server) as client:
             first_seen = await listen(client, TASK_CREATED)
             received = await listen(client, TASK_CREATED, count=2)
@@ -318,8 +315,8 @@ class TestCreateServer:
     @pytest.mark.asyncio
     async def test_each_server_keeps_its_own_tasks(self) -> None:
         async with (
-            connect(create_server(result_timeout_seconds=EVENT_TIMEOUT)) as first,
-            connect(create_server(result_timeout_seconds=EVENT_TIMEOUT)) as second,
+            connect(Instance.create(result_timeout_seconds=EVENT_TIMEOUT)) as first,
+            connect(Instance.create(result_timeout_seconds=EVENT_TIMEOUT)) as second,
         ):
             received = await listen(first, TASK_CREATED)
             task = await start_task(first)
@@ -339,7 +336,7 @@ class TestCreateServer:
         self, monkeypatch: pytest.MonkeyPatch, capfire: CaptureLogfire
     ) -> None:
         conflicting_docket_environment(monkeypatch)
-        server = create_server(result_timeout_seconds=EVENT_TIMEOUT)
+        server = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
         async with connect(server) as client:
             received = await listen(client, TASK_CREATED)
             task = await start_task(client)
@@ -360,7 +357,7 @@ class TestCreateServer:
     ) -> None:
         conflicting_docket_environment(monkeypatch)
         async with connect(
-            create_server(result_timeout_seconds=EVENT_TIMEOUT)
+            Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
         ) as client:
             first_ten = await listen(client, TASK_CREATED, count=10)
             all_eleven = await listen(client, TASK_CREATED, count=11)
@@ -384,18 +381,16 @@ class TestCreateServer:
 
     @pytest.mark.asyncio
     async def test_process_task_runs_only_as_an_mcp_task(self) -> None:
-        server = create_server()
+        server = Instance.create()
         legacy = Client(FastMCPTransport(server), mode="legacy")
 
         async with legacy:
             with pytest.raises(PROTOCOL_ERROR) as refused:
-                _ = await legacy.call_tool(
-                    PROCESS_TASK, process_task_arguments("Some text.")
-                )
+                _ = await legacy.call_tool(PROCESS_TASK, Payload.process("Some text."))
         tool = await server.get_tool(PROCESS_TASK)
         assert tool is not None
         with pytest.raises(ToolError) as direct:
-            _ = await tool.run(process_task_arguments("Some text."))
+            _ = await tool.run(Payload.process("Some text."))
 
         assert "-32021" in repr(refused.value)
         assert str(direct.value) == "process_task runs only as an MCP Task"
@@ -404,8 +399,8 @@ class TestCreateServer:
     @pytest.mark.parametrize(
         ("tool", "arguments"),
         [
-            (COMPLETE_TASK, complete_task_arguments("nope", RESULT_ONE)),
-            (FAIL_TASK, fail_task_arguments("nope", "message")),
+            (COMPLETE_TASK, Payload.complete("nope", RESULT_ONE)),
+            (FAIL_TASK, Payload.fail("nope", "message")),
         ],
         ids=["complete_task", "fail_task"],
     )
@@ -416,7 +411,7 @@ class TestCreateServer:
         capfire: CaptureLogfire,
         caplog: pytest.LogCaptureFixture,
     ) -> None:
-        async with connect(create_server()) as client:
+        async with connect(Instance.create()) as client:
             with pytest.raises(ToolError) as raised:
                 _ = await client.call_tool(tool, arguments)
 
@@ -435,7 +430,7 @@ class TestCreateServer:
         self, keywords: list[str]
     ) -> None:
         async with connect(
-            create_server(result_timeout_seconds=EVENT_TIMEOUT)
+            Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
         ) as client:
             received = await listen(client, TASK_CREATED)
             task = await start_task(client)
@@ -469,10 +464,10 @@ class TestCreateServer:
             raise RuntimeError(msg)
 
         monkeypatch.setattr(Waiters, "complete", broken_complete)
-        async with connect(create_server()) as client:
+        async with connect(Instance.create()) as client:
             with pytest.raises(ToolError, match="waiters down"):
                 _ = await client.call_tool(
-                    COMPLETE_TASK, complete_task_arguments("any", RESULT_ONE)
+                    COMPLETE_TASK, Payload.complete("any", RESULT_ONE)
                 )
 
         span = server_span(capfire, f"tools/call {COMPLETE_TASK}")
