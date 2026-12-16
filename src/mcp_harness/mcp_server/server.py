@@ -15,8 +15,6 @@ from fastmcp.utilities.tasks import TaskConfig
 from fastmcp_events import EventsExtension
 from fastmcp_tasks import TasksExtension
 from fastmcp_tasks.context import get_task_context
-from starlette.requests import Request
-from starlette.responses import Response
 
 from mcp_harness.contract import (
     TASK_CREATED,
@@ -30,8 +28,6 @@ DEFAULT_RESULT_TIMEOUT_SECONDS: Final = 300.0
 EXECUTION_TTL: Final = timedelta(minutes=15)
 REDELIVERY_TIMEOUT: Final = timedelta(minutes=20)
 TASK_SLOTS: Final = 10
-HEALTH_PATH: Final = "/health"
-HEALTH_BODY: Final = b'{"status":"ok"}'
 
 
 @final
@@ -124,7 +120,6 @@ class Instance:
         _ = events.event(TASK_CREATED)(TaskCreated)
         Instance._add_process_task(mcp, waiters)
         Instance._add_hand_back_tools(mcp, waiters)
-        Instance._add_health_route(mcp)
 
         return mcp
 
@@ -156,11 +151,3 @@ class Instance:
 
         _ = mcp.tool(complete_task, run_in_thread=False)
         _ = mcp.tool(fail_task, run_in_thread=False)
-
-    @staticmethod
-    def _add_health_route(mcp: FastMCP[None]) -> None:
-        async def health(_request: Request) -> Response:
-            """Answer a liveness probe once the HTTP app serves requests."""
-            return Response(HEALTH_BODY, media_type="application/json")
-
-        _ = mcp.custom_route(HEALTH_PATH, methods=["GET"])(health)

@@ -5,6 +5,7 @@ import os
 from typing import Final, cast, final
 
 from starlette.middleware import Middleware
+from starlette.responses import Response
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from mcp_harness import telemetry
@@ -13,6 +14,8 @@ from mcp_harness.mcp_server.settings import Settings
 
 PORT = 8000
 PATH = "/mcp"
+HEALTH_PATH: Final = "/health"
+HEALTH_BODY: Final = b'{"status":"ok"}'
 EXPECTED_OUTCOMES: Final = (
     *(
         telemetry.Outcome(method=method, code="-32602", message=r"Task .+ not found")
@@ -48,13 +51,36 @@ class _DrainOnLifespan:
         await self._app(scope, receive, send_after_drain)
 
 
+@final
+class _AnswerHealthProbe:
+    """Answer the health path itself, so a probe never reaches the MCP app."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        """Wrap the app that serves every other request."""
+        self._app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        """Answer a probe with the health body and forward anything else."""
+        if (
+            cast("str", scope["type"]) == "http"
+            and cast("str", scope["path"]) == HEALTH_PATH
+        ):
+            healthy = Response(HEALTH_BODY, media_type="application/json")
+            await healthy(scope, receive, send)
+            return
+        await self._app(scope, receive, send)
+
+
 def main() -> None:
     """Configure telemetry, then serve Streamable HTTP until stopped."""
     service = telemetry.Service("mcp-server", distributed_tracing=True)
     service.configure()
     settings = Settings.load(os.environ)
     server = Instance.create(result_timeout_seconds=settings.result_timeout_seconds)
-    middleware = [Middleware(_DrainOnLifespan, service=service)]
+    middleware = [
+        Middleware(_DrainOnLifespan, service=service),
+        Middleware(_AnswerHealthProbe),
+    ]
     with telemetry.ExpectedOutcomes(EXPECTED_OUTCOMES):
         server.run(
             transport="http",
