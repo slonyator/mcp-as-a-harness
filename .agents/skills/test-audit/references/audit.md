@@ -8,7 +8,7 @@
 Prefer the strongest boundary that is still cheap. In this repository, from
 strongest to weakest:
 
-- **Docker e2e** (`tests/e2e`, `make e2e`, opt-in via `MCP_HARNESS_E2E=1`):
+- **Docker e2e** (`tests/e2e`, `make e2e`, opt-in via `E2E=1`):
   whole stack and real model; skipped by `make check`. Never the only owner of
   a contract that `make check` must guard.
 - **Real HTTP** (`tests/client_agent/http_server.py` `RestartableMcpServer`,

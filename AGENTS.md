@@ -16,7 +16,6 @@ about to edit.
 | `src/mcp_harness/mcp_server/` | MCP server task tools, the created event and the skill | `src/mcp_harness/mcp_server/AGENTS.md` |
 | `src/mcp_harness/server_agent/` | The event agent that processes created tasks | `src/mcp_harness/server_agent/AGENTS.md` |
 | `tests/` | Rules shared by every test tier, and the tier index (unit, repo-wide lint gates in `tests/lint/`, integration, e2e) | `tests/AGENTS.md` |
-| `docs/logfire.md` | Logfire smoke test and delivery check | `docs/logfire.md` |
 | `.agents/skills/` | Agent skills: specs, tasks, review, TDD, test audits | the skill itself |
 
 ## Commands
@@ -44,7 +43,7 @@ run `make check` before you push.
   it (`src/mcp_harness/AGENTS.md`).
 - **Every service entry point configures Logfire before it adds framework
   instrumentation.** A deployment supplies the write token through its secret
-  store, never a tracked file (`docs/logfire.md`).
+  store, never a tracked file (`README.md`).
 - **Keys and credentials stay out of git.** `.env` and `.logfire/` are ignored;
   `.env.example` lists the variables.
 - **State lives in memory.** Nothing is persisted.

@@ -16,7 +16,7 @@ DEFAULT_CONNECT_ATTEMPTS: Final = 20
 DEFAULT_HOST: Final = "127.0.0.1"
 DEFAULT_PORT: Final = 8001
 MODEL_UNSET_MESSAGE: Final = (
-    "MCP_HARNESS_MODEL is not set; set it to a PydanticAI model string such as "
+    "MODEL is not set; set it to a PydanticAI model string such as "
     "openai:<model> or anthropic:<model>."
 )
 
@@ -26,15 +26,13 @@ def main() -> None:
     service = telemetry.Service("client-agent")
     service.configure()
     logfire.instrument_pydantic_ai()
-    model = os.environ.get("MCP_HARNESS_MODEL", "")
+    model = os.environ.get("MODEL", "")
     if not model:
         raise SystemExit(MODEL_UNSET_MESSAGE)
-    url = os.environ.get("MCP_HARNESS_MCP_URL", DEFAULT_MCP_URL)
-    attempts = int(
-        os.environ.get("MCP_HARNESS_CONNECT_ATTEMPTS", str(DEFAULT_CONNECT_ATTEMPTS))
-    )
-    host = os.environ.get("MCP_HARNESS_CLIENT_HOST", DEFAULT_HOST)
-    port = int(os.environ.get("MCP_HARNESS_CLIENT_PORT", str(DEFAULT_PORT)))
+    url = os.environ.get("MCP_URL", DEFAULT_MCP_URL)
+    attempts = int(os.environ.get("CONNECT_ATTEMPTS", str(DEFAULT_CONNECT_ATTEMPTS)))
+    host = os.environ.get("CLIENT_HOST", DEFAULT_HOST)
+    port = int(os.environ.get("CLIENT_PORT", str(DEFAULT_PORT)))
     connect = functools.partial(Session.http, url, timeout=TIMEOUT_SECONDS)
     try:
         App(connect, url, model, attempts=attempts).serve(host, port)

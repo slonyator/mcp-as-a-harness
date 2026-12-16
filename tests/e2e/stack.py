@@ -55,8 +55,8 @@ def docker_path() -> str | None:
 STACK_MARKS: Final = (
     pytest.mark.asyncio,
     pytest.mark.skipif(
-        os.environ.get("MCP_HARNESS_E2E") != "1",
-        reason="set MCP_HARNESS_E2E=1 (or run `make e2e`) to run the real stack",
+        os.environ.get("E2E") != "1",
+        reason="set E2E=1 (or run `make e2e`) to run the real stack",
     ),
     pytest.mark.skipif(docker_path() is None, reason="docker is not installed"),
 )
@@ -78,8 +78,8 @@ def _command(stack: Stack, *args: str) -> list[str]:
 def _environment(stack: Stack) -> dict[str, str]:
     return {
         **os.environ,
-        "MCP_HARNESS_E2E_PORT": str(stack.port),
-        "MCP_HARNESS_E2E_CLIENT_PORT": str(stack.client_port),
+        "E2E_PORT": str(stack.port),
+        "E2E_CLIENT_PORT": str(stack.client_port),
     }
 
 

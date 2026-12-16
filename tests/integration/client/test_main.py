@@ -17,10 +17,10 @@ from mcp_harness.telemetry import Service
 type Call = tuple[str | int | None, ...]
 MODEL = "openai:gpt-test"
 VARIABLES = (
-    "MCP_HARNESS_MCP_URL",
-    "MCP_HARNESS_CONNECT_ATTEMPTS",
-    "MCP_HARNESS_CLIENT_HOST",
-    "MCP_HARNESS_CLIENT_PORT",
+    "MCP_URL",
+    "CONNECT_ATTEMPTS",
+    "CLIENT_HOST",
+    "CLIENT_PORT",
 )
 
 
@@ -110,7 +110,7 @@ def record(monkeypatch: pytest.MonkeyPatch) -> list[Call]:
 def test_main_serves_the_instrumented_app_with_defaults(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("MCP_HARNESS_MODEL", MODEL)
+    monkeypatch.setenv("MODEL", MODEL)
     calls = record(monkeypatch)
     entry.main()
     url = "http://127.0.0.1:8000/mcp"
@@ -126,13 +126,13 @@ def test_main_serves_the_instrumented_app_with_defaults(
 
 
 def test_main_reads_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("MCP_HARNESS_MODEL", MODEL)
+    monkeypatch.setenv("MODEL", MODEL)
     calls = record(monkeypatch)
     url = "http://mcp-server:8000/mcp"
-    monkeypatch.setenv("MCP_HARNESS_MCP_URL", url)
-    monkeypatch.setenv("MCP_HARNESS_CONNECT_ATTEMPTS", "3")
-    monkeypatch.setenv("MCP_HARNESS_CLIENT_HOST", "::1")
-    monkeypatch.setenv("MCP_HARNESS_CLIENT_PORT", "9000")
+    monkeypatch.setenv("MCP_URL", url)
+    monkeypatch.setenv("CONNECT_ATTEMPTS", "3")
+    monkeypatch.setenv("CLIENT_HOST", "::1")
+    monkeypatch.setenv("CLIENT_PORT", "9000")
     entry.main()
     client = f"client for {url} with () and timeout 10.0"
     assert ("create", client, url, MODEL, 3) in calls
@@ -144,19 +144,19 @@ def test_main_exits_when_model_missing(
     monkeypatch: pytest.MonkeyPatch, value: str | None
 ) -> None:
     if value is None:
-        monkeypatch.delenv("MCP_HARNESS_MODEL", raising=False)
+        monkeypatch.delenv("MODEL", raising=False)
     else:
-        monkeypatch.setenv("MCP_HARNESS_MODEL", value)
+        monkeypatch.setenv("MODEL", value)
     calls = record(monkeypatch)
     with pytest.raises(SystemExit) as exited:
         entry.main()
     assert isinstance(exited.value.code, str)
-    assert "MCP_HARNESS_MODEL" in exited.value.code
+    assert "MODEL" in exited.value.code
     assert [call[0] for call in calls] == ["configure", "instrument pydantic-ai"]
 
 
 def test_main_module_entry_point(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("MCP_HARNESS_MODEL", MODEL)
+    monkeypatch.setenv("MODEL", MODEL)
     calls = record(monkeypatch)
     spec = importlib.util.spec_from_file_location("__main__", entry.__file__)
     assert spec is not None
@@ -168,7 +168,7 @@ def test_main_module_entry_point(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_main_flushes_when_the_server_fails_to_start(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("MCP_HARNESS_MODEL", MODEL)
+    monkeypatch.setenv("MODEL", MODEL)
     calls = record(monkeypatch)
 
     def fail_to_start(

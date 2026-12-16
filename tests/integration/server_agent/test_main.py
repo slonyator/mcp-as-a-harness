@@ -106,9 +106,9 @@ def record(
     monkeypatch.setattr(Session, "http", staticmethod(fakes.http))
     monkeypatch.setattr(connection, "RETRY_INTERVAL_SECONDS", 0.0)
     monkeypatch.setattr(Listener, "run", fakes.listen)
-    for name in ("MCP_HARNESS_MCP_URL", "MCP_HARNESS_CONNECT_ATTEMPTS"):
+    for name in ("MCP_URL", "CONNECT_ATTEMPTS"):
         monkeypatch.delenv(name, raising=False)
-    monkeypatch.setenv("MCP_HARNESS_MODEL", "test")
+    monkeypatch.setenv("MODEL", "test")
     return fakes.steps
 
 
@@ -116,7 +116,7 @@ def test_main_configures_before_instrumenting_and_serving(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     steps = record(monkeypatch)
-    monkeypatch.setenv("MCP_HARNESS_MCP_URL", "http://mcp-server:8000/mcp")
+    monkeypatch.setenv("MCP_URL", "http://mcp-server:8000/mcp")
     entry.main()
     assert steps == [
         ("configure", "server-agent"),
@@ -130,10 +130,10 @@ def test_main_configures_before_instrumenting_and_serving(
 
 def test_missing_model_exits_with_message(monkeypatch: pytest.MonkeyPatch) -> None:
     steps = record(monkeypatch)
-    monkeypatch.delenv("MCP_HARNESS_MODEL")
+    monkeypatch.delenv("MODEL")
     with pytest.raises(SystemExit) as exit_info:
         entry.main()
-    assert "MCP_HARNESS_MODEL is not set" in str(exit_info.value.code)
+    assert "MODEL is not set" in str(exit_info.value.code)
     assert steps == [("configure", "server-agent"), ("instrument",)]
 
 
@@ -141,7 +141,7 @@ def test_missing_provider_key_exits_with_message(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     steps = record(monkeypatch)
-    monkeypatch.setenv("MCP_HARNESS_MODEL", "openai:gpt-test")
+    monkeypatch.setenv("MODEL", "openai:gpt-test")
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     with pytest.raises(SystemExit) as exit_info:
         entry.main()
@@ -152,7 +152,7 @@ def test_missing_provider_key_exits_with_message(
 def test_exhausted_retries_exit_non_zero(monkeypatch: pytest.MonkeyPatch) -> None:
     down = down_server()
     steps = record(monkeypatch, down)
-    monkeypatch.setenv("MCP_HARNESS_CONNECT_ATTEMPTS", "3")
+    monkeypatch.setenv("CONNECT_ATTEMPTS", "3")
     with pytest.raises(SystemExit) as exit_info:
         entry.main()
     assert (
@@ -163,14 +163,14 @@ def test_exhausted_retries_exit_non_zero(monkeypatch: pytest.MonkeyPatch) -> Non
 
 def test_script_entry_calls_main(monkeypatch: pytest.MonkeyPatch) -> None:
     steps = record(monkeypatch)
-    monkeypatch.delenv("MCP_HARNESS_MODEL")
+    monkeypatch.delenv("MODEL")
     found = importlib.util.find_spec(entry.__name__)
     assert found is not None
     assert found.origin is not None
     as_script = importlib.util.spec_from_file_location("__main__", found.origin)
     assert as_script is not None
     assert as_script.loader is not None
-    with pytest.raises(SystemExit, match="MCP_HARNESS_MODEL"):
+    with pytest.raises(SystemExit, match="MODEL"):
         as_script.loader.exec_module(importlib.util.module_from_spec(as_script))
     assert steps == [("configure", "server-agent"), ("instrument",)]
 
