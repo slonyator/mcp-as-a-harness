@@ -27,7 +27,7 @@ endif
 
 test:
 ifneq ($(python_dirs),)
-	uv run --locked --all-extras pytest --cov
+	env -u E2E -u SEND_TELEMETRY uv run --locked --all-extras pytest --cov
 else
 	@echo "Skipping test: src and tests are absent."
 endif

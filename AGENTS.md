@@ -43,7 +43,7 @@ run `make check` before you push.
   it (`src/mcp_harness/AGENTS.md`).
 - **Every service entry point configures Logfire before it adds framework
   instrumentation.** A deployment supplies the write token through its secret
-  store, never a tracked file.
+  store, never a tracked file (`README.md`).
 - **Keys and credentials stay out of git.** `.env` and `.logfire/` are ignored;
   `.env.example` lists the variables.
 - **State lives in memory.** Nothing is persisted.
