@@ -4,7 +4,6 @@ import threading
 from datetime import datetime
 from typing import final, override
 
-import httpx2
 import logfire as server_logfire
 import pytest
 from fastmcp import Client
@@ -495,20 +494,3 @@ class TestCreate:
 
         shipped = (SKILLS_DIR / SKILL_NAME / SKILL_FILE).read_bytes()
         assert skill.files[SKILL_FILE] == shipped
-
-    @pytest.mark.asyncio
-    async def test_answers_a_health_probe_without_telemetry(
-        self, capfire: CaptureLogfire
-    ) -> None:
-        app = Instance.create().http_app(path="/mcp")
-        transport = httpx2.ASGITransport(app=app)
-
-        async with httpx2.AsyncClient(
-            transport=transport, base_url="http://mcp-server"
-        ) as http:
-            response = await http.get("/health")
-
-        assert response.status_code == httpx2.codes.OK
-        assert response.headers["content-type"] == "application/json"
-        assert response.content == b'{"status":"ok"}'
-        assert capfire.exporter.exported_spans == []

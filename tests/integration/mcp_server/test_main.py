@@ -5,16 +5,30 @@ from collections.abc import Callable, Iterable
 from types import TracebackType
 from typing import Self, cast, final
 
+import httpx2
 import pytest
 from fastmcp import FastMCP
+from logfire.testing import CaptureLogfire
+from starlette.applications import Starlette
 from starlette.middleware import Middleware
 
+from mcp_harness.contract import Session
 from mcp_harness.mcp_server import Instance
 from mcp_harness.mcp_server import __main__ as entry
 from mcp_harness.mcp_server.settings import RESULT_TIMEOUT_ENV
 from mcp_harness.telemetry import Outcome, Service
 from tests.conftest import EVENT_TIMEOUT
+from tests.spans import error_records, logs
 from tests.support.asgi import ASGIApp, Message, Receive, Scope, Send
+from tests.support.http_server import RestartableMcpServer
+from tests.support.tasks import (
+    RESULT,
+    ended,
+    hand_back,
+    outcome_of,
+    start_task,
+    wait_created,
+)
 
 type Call = (
     tuple[str, str, str | bool | None, int | None, str | None]
@@ -46,6 +60,11 @@ class Expect:
 def wrap_in(layer: Middleware, app: ASGIApp) -> ASGIApp:
     factory = cast("Callable[[ASGIApp, Service], ASGIApp]", layer.cls)
     return factory(app, cast("Service", layer.kwargs["service"]))
+
+
+def drain_layer(layers: list[Middleware]) -> Middleware:
+    [layer] = [layer for layer in layers if "service" in layer.kwargs]
+    return layer
 
 
 def record(
@@ -182,7 +201,7 @@ async def drive_shutdown_acknowledgment(
 
     monkeypatch.setattr("logfire.force_flush", force_flush)
     entry.main()
-    [layer] = layers
+    layer = drain_layer(layers)
     app = wrap_in(layer, downstream)
     running = asyncio.ensure_future(app({"type": "lifespan"}, receive, send))
     try:
@@ -206,7 +225,7 @@ async def test_http_traffic_passes_through_shutdown_middleware(
     layers: list[Middleware] = []
     _ = record(monkeypatch, layers)
     entry.main()
-    [layer] = layers
+    layer = drain_layer(layers)
     called = asyncio.Event()
 
     async def downstream(scope: Scope, receive: Receive, send: Send) -> None:
@@ -232,3 +251,78 @@ async def test_shutdown_acknowledgment_waits_for_the_flush(
     monkeypatch: pytest.MonkeyPatch, ack: str
 ) -> None:
     await drive_shutdown_acknowledgment(monkeypatch, ack)
+
+
+def served_app(monkeypatch: pytest.MonkeyPatch) -> Starlette:
+    """The HTTP app the entry point serves, built by its own server and layers."""
+    apps: list[Starlette] = []
+
+    def run(
+        self: FastMCP[None],
+        transport: str,
+        *,
+        host: str,
+        port: int,
+        path: str,
+        middleware: list[Middleware],
+    ) -> None:
+        _ = (transport, host, port)
+        apps.append(self.http_app(path=path, middleware=middleware))
+
+    def configure(_service: Service) -> None:
+        return None
+
+    monkeypatch.delenv(RESULT_TIMEOUT_ENV, raising=False)
+    monkeypatch.setattr("mcp_harness.telemetry.Service.configure", configure)
+    monkeypatch.setattr("fastmcp.FastMCP.run", run)
+    entry.main()
+    [app] = apps
+    return app
+
+
+def lifecycle(capfire: CaptureLogfire) -> list[tuple[str, str]]:
+    """The created and completed logs in the order they were written."""
+    records = [
+        *logs(capfire, "task created {task_id}"),
+        *logs(capfire, "task completed {task_id}"),
+    ]
+    records.sort(key=lambda record: record.start_time or 0)
+    return [
+        (record.name, str((record.attributes or {})["task_id"])) for record in records
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.filterwarnings("ignore:Unclosed <MemoryObjectSendStream:ResourceWarning")
+async def test_a_health_probe_is_answered_while_a_task_waits(
+    monkeypatch: pytest.MonkeyPatch, capfire: CaptureLogfire
+) -> None:
+    app = served_app(monkeypatch)
+    mcp = RestartableMcpServer()
+    await mcp.start(app)
+    try:
+        async with (
+            Session.http(mcp.url) as client,
+            httpx2.AsyncClient(timeout=EVENT_TIMEOUT) as http,
+        ):
+            task = await start_task(client)
+            await wait_created(capfire, task.task_id)
+            probe = await http.get(mcp.url.removesuffix("/mcp") + "/health")
+            accepted = await hand_back(client, task.task_id)
+            final = await ended(task)
+    finally:
+        await mcp.stop()
+
+    names = [span.name for span in capfire.exporter.exported_spans]
+    assert probe.status_code == httpx2.codes.OK
+    assert probe.headers["content-type"] == "application/json"
+    assert probe.content == b'{"status":"ok"}'
+    assert accepted.is_error is False
+    assert final.status == "completed"
+    assert outcome_of(final).structured_content == RESULT
+    assert lifecycle(capfire) == [
+        ("task created {task_id}", task.task_id),
+        ("task completed {task_id}", task.task_id),
+    ]
+    assert [name for name in names if "health" in name] == []
+    assert error_records(capfire) == []
