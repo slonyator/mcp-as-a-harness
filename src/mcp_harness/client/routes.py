@@ -17,7 +17,7 @@ from mcp_harness.client.dependencies import (
 )
 from mcp_harness.client.gateway import NotFoundError, Snapshot
 from mcp_harness.client.tasks import NoTaskCreatedError, Receipt
-from mcp_harness.contract import HEALTH_BODY, Probe
+from mcp_harness.contract import HEALTH_BODY, HEALTH_PATH, Probe
 
 HEALTH_TIMEOUT_SECONDS: Final = 2
 """The deadline of one health probe, shorter than that of an MCP call."""
@@ -99,7 +99,7 @@ class Health:
     router: ClassVar[APIRouter] = APIRouter(tags=["health"])
 
     @staticmethod
-    @router.get("/health", response_model=None)
+    @router.get(HEALTH_PATH, response_model=None)
     async def check(address: AddressDep) -> Response:
         """Probe the MCP server once; an unhealthy server raises as unavailable."""
         await Probe.check(address, HEALTH_TIMEOUT_SECONDS)
