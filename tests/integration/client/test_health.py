@@ -4,6 +4,7 @@ The MCP server is real: Streamable HTTP on a loopback port. The probe leaves no
 span, no log and no error record, whatever the server answers.
 """
 
+import asyncio
 import functools
 import socket
 from collections.abc import Generator
@@ -27,9 +28,11 @@ from tests.support.client import (
     instrumentation_undone,
 )
 from tests.support.http_server import RestartableMcpServer, entry_point_app
-from tests.support.unreachable import silent_app
+from tests.support.unreachable import silent_health_app
 
 pytestmark = pytest.mark.asyncio
+
+WAIT_SECONDS = 1.5
 
 
 @pytest.fixture(autouse=True)
@@ -128,8 +131,9 @@ async def test_a_server_that_never_answers_gets_503_at_the_deadline(
         app = served_by_entry_point(client_app(mcp), monkeypatch)
         async with serving(app) as served:
             await mcp.stop()
-            await mcp.start(silent_app())
-            response = await served.http.get("/health")
+            await mcp.start(silent_health_app())
+            async with asyncio.timeout(WAIT_SECONDS):
+                response = await served.http.get("/health")
     assert_unavailable(response)
     assert health_records(capfire) == []
     assert error_records(capfire) == []
