@@ -44,6 +44,9 @@ only `contract` and `telemetry`.
   SEP-2663, `io.modelcontextprotocol/tasks`) and Events extension
   (`fastmcp-events 4.2.6`, SEP-3415), with event push delivery over Streamable
   HTTP at `:8000/mcp`.
+- `GET :8000/health` answers `200` with `{"status": "ok"}` once the server
+  accepts requests. Compose probes it and starts both agents only when the
+  server is healthy.
 - All state lives in memory.
 
 ## Client agent API
