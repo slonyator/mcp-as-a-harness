@@ -63,16 +63,6 @@ deadline that includes waiting for the connection.
 **`POST /tasks` is not idempotent.** After a `503` the Task may still exist,
 and retrying the POST may create a second one.
 
-The interactive API documentation is at `http://127.0.0.1:8001/docs`. To run the
-client agent without Compose, start the MCP server, export
-`MODEL` and the provider key, and run:
-
-```sh
-uv run --locked --all-extras python -m mcp_harness.client
-```
-
-The process reads its environment, not `.env`.
-
 ## Configuration
 
 Copy `.env.example` to `.env` (git-ignored). Never commit keys.
@@ -84,10 +74,6 @@ Copy `.env.example` to `.env` (git-ignored). Never commit keys.
 | `LOGFIRE_TOKEN` | Optional. Sends traces to Logfire when set. A deployment supplies a project write token through its secret store. |
 | `CONNECT_ATTEMPTS` | Connection attempts, 1 s apart: at startup, and for each reconnect after the MCP server was lost. Also bounds how long the client follows a Task through an unresponsive server. Default 20. Leave unset rather than empty. |
 | `RESULT_TIMEOUT_SECONDS` | How long the MCP server waits for a hand-back. Default 300 seconds. Accepted values are positive and below 900 seconds. Blank means the default. The MCP Task completes with an error result on timeout and the client reports it as `failed` with an `error`. |
-| `MCP_URL` | Set by Compose to `http://mcp-server:8000/mcp`. |
-| `CLIENT_HOST` | Client API bind address. Default `127.0.0.1`; set by Compose to `0.0.0.0`. |
-| `CLIENT_PORT` | Client API port. Default `8001`; Compose publishes it on `127.0.0.1:8001`. |
-| `SERVER_HOST` | MCP server bind address. Default `127.0.0.1`; set by Compose to `0.0.0.0`. |
 
 ## Run
 
