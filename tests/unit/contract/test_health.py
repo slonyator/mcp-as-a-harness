@@ -88,3 +88,19 @@ class TestCheck:
             with pytest.raises(UnavailableError):
                 async with asyncio.timeout(TIMEOUT_SECONDS * 3):
                     await Probe.check(mcp.url, TIMEOUT_SECONDS)
+
+    @pytest.mark.asyncio
+    async def test_raises_when_the_body_cannot_be_decoded(self) -> None:
+        async with RestartableMcpServer() as mcp:
+            await mcp.stop()
+            await mcp.start(
+                answering(
+                    Response(
+                        b"not gzip",
+                        headers={"content-encoding": "gzip"},
+                        media_type="application/json",
+                    )
+                )
+            )
+            with pytest.raises(UnavailableError):
+                await Probe.check(mcp.url, TIMEOUT_SECONDS)

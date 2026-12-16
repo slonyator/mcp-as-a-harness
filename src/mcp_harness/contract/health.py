@@ -37,7 +37,7 @@ class Probe:
                 httpx2.AsyncClient(timeout=None) as client,
             ):
                 response = await client.get(health)
-        except (httpx2.TransportError, TimeoutError) as error:
+        except (httpx2.RequestError, TimeoutError) as error:
             raise UnavailableError from error
         if response.status_code != HTTPStatus.OK or response.content != HEALTH_BODY:
             raise UnavailableError
