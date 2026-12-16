@@ -1,5 +1,6 @@
 """The health path and body of the MCP server, and the probe of them."""
 
+import asyncio
 from http import HTTPStatus
 from typing import Final, final
 
@@ -19,17 +20,24 @@ class Probe:
     async def check(url: str, timeout_seconds: float) -> None:
         """Ask the server at the MCP `url` for its health once, without a retry.
 
+        `timeout_seconds` bounds the whole exchange: connecting, sending and
+        reading the answer.
+
         It opens no span, writes no log and does not use an MCP session.
 
         Raises:
-            UnavailableError: The connection failed or timed out, or the answer
-                is not a 200 with the health body.
+            UnavailableError: The exchange failed or outlasted
+                `timeout_seconds`, or the answer is not a 200 with the health
+                body.
         """
         health = httpx2.URL(url).copy_with(path=HEALTH_PATH, query=None)
         try:
-            async with httpx2.AsyncClient(timeout=timeout_seconds) as client:
+            async with (
+                asyncio.timeout(timeout_seconds),
+                httpx2.AsyncClient(timeout=None) as client,
+            ):
                 response = await client.get(health)
-        except httpx2.TransportError as error:
+        except (httpx2.RequestError, TimeoutError) as error:
             raise UnavailableError from error
         if response.status_code != HTTPStatus.OK or response.content != HEALTH_BODY:
             raise UnavailableError
