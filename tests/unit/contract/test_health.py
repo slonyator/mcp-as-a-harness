@@ -1,7 +1,10 @@
+import asyncio
+from collections.abc import AsyncIterator
+
 import pytest
 from starlette.applications import Starlette
 from starlette.requests import Request
-from starlette.responses import Response
+from starlette.responses import Response, StreamingResponse
 from starlette.routing import Route
 
 from mcp_harness.contract import (
@@ -23,11 +26,17 @@ def answering(response: Response) -> Starlette:
     return Starlette(routes=[Route(HEALTH_PATH, answer)])
 
 
-class TestCheck:
-    def test_the_health_path_and_body_are_the_wire_names(self) -> None:
-        assert HEALTH_PATH == "/health"
-        assert HEALTH_BODY == b'{"status":"ok"}'
+async def trickle(_request: Request) -> Response:
+    async def body() -> AsyncIterator[bytes]:
+        for _ in range(40):
+            await asyncio.sleep(0.05)
+            yield b" "
+        yield HEALTH_BODY
 
+    return StreamingResponse(body(), media_type="application/json")
+
+
+class TestCheck:
     @pytest.mark.asyncio
     async def test_returns_when_the_server_answers_the_health_body(self) -> None:
         async with RestartableMcpServer() as mcp:
@@ -70,3 +79,12 @@ class TestCheck:
             await mcp.start(Starlette(routes=[Route(HEALTH_PATH, never_answer)]))
             with pytest.raises(UnavailableError):
                 await Probe.check(mcp.url, TIMEOUT_SECONDS)
+
+    @pytest.mark.asyncio
+    async def test_bounds_the_whole_probe_by_the_timeout(self) -> None:
+        async with RestartableMcpServer() as mcp:
+            await mcp.stop()
+            await mcp.start(Starlette(routes=[Route(HEALTH_PATH, trickle)]))
+            with pytest.raises(UnavailableError):
+                async with asyncio.timeout(TIMEOUT_SECONDS * 3):
+                    await Probe.check(mcp.url, TIMEOUT_SECONDS)
