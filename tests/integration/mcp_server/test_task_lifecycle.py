@@ -1,8 +1,9 @@
-"""A Task on the MCP server over Streamable HTTP: its bound and its hand-backs."""
+"""A Task on the MCP server over Streamable HTTP: its bound, hand-backs and probe."""
 
 import asyncio
 from typing import Final
 
+import httpx2
 import pytest
 from fastmcp_events import EventsClientExtension
 from logfire.testing import CaptureLogfire
@@ -20,6 +21,7 @@ from tests.support.tasks import (
     outcome_of,
     start_task,
     text_of,
+    wait_created,
 )
 
 pytestmark = [
@@ -74,3 +76,28 @@ async def test_a_second_hand_back_is_a_tool_error_result(
     assert all(span.name.startswith(HAND_BACK_SPANS) for span in rejected)
     assert [exception_types(span) for span in rejected] == [[]] * len(rejected)
     assert error_log_records(capfire) == []
+
+
+async def test_a_health_probe_is_answered_while_a_task_waits(
+    capfire: CaptureLogfire,
+) -> None:
+    async with (
+        RestartableMcpServer() as mcp,
+        Session.http(mcp.url) as client,
+        httpx2.AsyncClient(timeout=EVENT_TIMEOUT) as http,
+    ):
+        task = await start_task(client)
+        await wait_created(capfire, task.task_id)
+        probe = await http.get(mcp.url.removesuffix("/mcp") + "/health")
+        accepted = await hand_back(client, task.task_id)
+        final = await ended(task)
+
+    names = [span.name for span in capfire.exporter.exported_spans]
+    assert probe.status_code == httpx2.codes.OK
+    assert probe.headers["content-type"] == "application/json"
+    assert probe.content == b'{"status":"ok"}'
+    assert accepted.is_error is False
+    assert final.status == "completed"
+    assert outcome_of(final).structured_content == RESULT
+    assert [name for name in names if "health" in name] == []
+    assert error_records(capfire) == []
