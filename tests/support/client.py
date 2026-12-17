@@ -230,8 +230,8 @@ class StartTaskModel:
             if self._reply_error is not None:
                 raise self._reply_error
             return ModelResponse(parts=[TextPart(REPLY)])
-        arguments = Payload.process(prompt)
-        return tool_calls(PROCESS_TASK, [arguments] * self._calls_per_response[made])
+        arguments: list[dict[str, JsonValue]] = [{}] * self._calls_per_response[made]
+        return tool_calls(PROCESS_TASK, arguments)
 
 
 def request_link() -> SpanContext:
