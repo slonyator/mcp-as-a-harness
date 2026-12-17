@@ -8,6 +8,7 @@ from typing import Final
 import pytest
 from fastmcp.skills import SkillsClientExtension
 from logfire.testing import CaptureLogfire
+from opentelemetry import trace
 
 from mcp_harness import telemetry
 from mcp_harness.contract import SKILL_FILE, Session
@@ -131,6 +132,7 @@ async def test_the_selected_skill_guides_the_model(
     capfire: CaptureLogfire, skill: str
 ) -> None:
     model = RecordingModel(skill=skill)
+    ambient = trace.get_current_span().get_span_context()
     with tolerate_unclosed_push_stream():
         async with (
             RestartableMcpServer() as mcp,
@@ -170,7 +172,9 @@ async def test_the_selected_skill_guides_the_model(
         if span.parent is not None and span.parent.span_id == span_context(sent).span_id
     ]
     assert span_context(served).trace_id == span_context(sent).trace_id
-    assert served.links == ()
+    assert [(link.context.trace_id, link.context.span_id) for link in served.links] == (
+        [(ambient.trace_id, ambient.span_id)] if ambient.is_valid else []
+    )
     assert (selected.attributes or {}).get("logfire.msg") == (
         f"skill selection {task.task_id}"
     )
