@@ -40,7 +40,7 @@ def request_of(state: State) -> StateRequest:
 
 
 class TestLauncher:
-    def test_returns_the_launcher_the_lifespan_entered(self) -> None:
+    def test_returns_the_launcher_the_lifespan_built(self) -> None:
         state = app_state()
 
         assert Provider.launcher(request_of(state)) is state["launcher"]

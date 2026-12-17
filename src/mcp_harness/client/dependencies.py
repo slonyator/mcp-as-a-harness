@@ -36,7 +36,7 @@ class Provider:
 
     @staticmethod
     def launcher(request: StateRequest) -> Launcher:
-        """Return the launcher that the lifespan entered."""
+        """Return the launcher that the lifespan built."""
         return request.state["launcher"]
 
     @staticmethod

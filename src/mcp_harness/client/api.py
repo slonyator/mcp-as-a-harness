@@ -140,7 +140,7 @@ class App[TransportT: ClientTransport]:
         self.waits = Waits()
 
     def build(self) -> FastAPI:
-        """Build the app; its lifespan connects the client, then enters the launcher."""
+        """Build the app; its lifespan connects the client, then builds the launcher."""
         app = FastAPI(title="MCP Harness client agent", lifespan=self._lifespan)
         app.add_exception_handler(UnavailableError, self._mcp_unavailable)
         app.include_router(Tasks.router)
