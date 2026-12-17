@@ -1,4 +1,4 @@
-"""Tasks submitted before the worker listens expire; the worker goes on."""
+"""Tasks the worker misses or reaches too late expire, and the worker goes on."""
 
 import asyncio
 from collections.abc import AsyncGenerator
@@ -9,13 +9,20 @@ from typing import Final, final
 import pytest
 from logfire.testing import CaptureLogfire
 from opentelemetry.sdk.trace import ReadableSpan
+from opentelemetry.trace import SpanKind
 
 from mcp_harness.client.api import App
 from mcp_harness.client.gateway import Snapshot
 from mcp_harness.contract import Session
 from mcp_harness.mcp_server import Instance
 from tests.conftest import EVENT_TIMEOUT
-from tests.spans import descends_from, error_records, logs, span_context
+from tests.spans import (
+    descends_from,
+    error_records,
+    finished,
+    logs,
+    span_context,
+)
 from tests.support.asgi import EventStream, Served, serving
 from tests.support.client import (
     INFO,
@@ -42,6 +49,8 @@ WAIT: Final = "task wait {task_id}"
 FAILED: Final = "task result failed {task_id}"
 RECEIVED: Final = "event received {event_type} {task_id}"
 EVENT_TASK: Final = "event agent task {task_id}"
+REJECTED: Final = "hand-back rejected {task_id}"
+HAND_BACK: Final = "tools/call complete_task"
 
 
 @final
@@ -130,6 +139,30 @@ def assert_expired(capfire: CaptureLogfire, task_id: str) -> None:
     assert times == sorted(times)
 
 
+def assert_rejected(capfire: CaptureLogfire, task_id: str) -> None:
+    """The worker still ran the expired Task, and the server refused its result."""
+    root = record(capfire, EVENT_TASK, task_id)
+    rejected = record(capfire, REJECTED, task_id)
+    calls = [
+        span
+        for span in finished(capfire, HAND_BACK)
+        if descends_from(capfire, span, root)
+    ]
+    [client] = [span for span in calls if span.kind is SpanKind.CLIENT]
+    [server] = [span for span in calls if span.kind is SpanKind.SERVER]
+    [send] = [
+        span
+        for span in finished(capfire, f"MCP send {HAND_BACK}")
+        if descends_from(capfire, span, root)
+    ]
+    assert root.parent is None
+    assert list(root.links) == []
+    assert descends_from(capfire, rejected, root)
+    assert [level(rejected), level(client), level(server)] == [WARN, WARN, None]
+    assert server.parent is not None
+    assert server.parent.span_id == span_context(send).span_id
+
+
 async def test_a_task_submitted_before_the_worker_subscribed_is_never_processed(
     capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -159,4 +192,46 @@ async def test_a_task_submitted_before_the_worker_subscribed_is_never_processed(
     assert logged_task_ids(capfire, RECEIVED) == [warm]
     assert logged_task_ids(capfire, EVENT_TASK) == [warm]
     assert_expired(capfire, cold)
+    assert error_records(capfire) == []
+
+
+async def test_tasks_that_expire_behind_a_held_worker_fail_and_the_worker_goes_on(
+    capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    deadlines = Deadlines(monkeypatch)
+    model = RecordingModel()
+    gate = asyncio.Event()
+    async with (
+        client_and_server() as (mcp, served, stream),
+        event_agent(mcp, model.agent(gate)),
+    ):
+        await wait_for_logs(capfire, SUBSCRIBED, 1)
+        slow = await post(served, "Slow.")
+        await wait_for_logs(capfire, RECEIVED, 1)
+        queued = await post(served, "Queued.")
+        await wait_created(capfire, queued)
+        await deadlines.expire_oldest()
+        first = await stream.next_event()
+        await deadlines.expire_oldest()
+        second = await stream.next_event()
+        received_while_held = logged_task_ids(capfire, RECEIVED)
+        gate.set()
+        await wait_for_logs(capfire, REJECTED, 2)
+        following = await post(served, "Next.")
+        third = await stream.next_event()
+        await wait_for_logs(capfire, EVENT_TASK, 3)
+    assert [(event["event"], event["id"]) for event in (first, second, third)] == [
+        ("task.failed", slow),
+        ("task.failed", queued),
+        ("task.completed", following),
+    ]
+    assert Snapshot.model_validate_json(first["data"]) == failed(slow)
+    assert Snapshot.model_validate_json(second["data"]) == failed(queued)
+    assert received_while_held == [slow]
+    assert logged_task_ids(capfire, RECEIVED) == [slow, queued, following]
+    assert logged_task_ids(capfire, REJECTED) == [slow, queued]
+    assert model.prompts == ["Slow.", "Queued.", "Next."]
+    for task_id in (slow, queued):
+        assert_expired(capfire, task_id)
+        assert_rejected(capfire, task_id)
     assert error_records(capfire) == []
