@@ -184,6 +184,15 @@ class TestRead:
 
         assert Instructions.read(skill) == "Do it.\nThen stop."
 
+    @pytest.mark.parametrize(
+        "separator", ["\f", "\u2028"], ids=["form-feed", "line-separator"]
+    )
+    def test_keeps_other_line_boundaries(self, separator: str) -> None:
+        body = f"Do it.{separator}Then stop."
+        skill = Skill.from_files({"SKILL.md": skill_document(body)})
+
+        assert Instructions.read(skill) == body
+
     @pytest.mark.parametrize("body", ["", "\n \r\n\n"], ids=["none", "blank"])
     def test_rejects_a_skill_without_instructions(self, body: str) -> None:
         skill = Skill.from_files({"SKILL.md": skill_document(body)})
