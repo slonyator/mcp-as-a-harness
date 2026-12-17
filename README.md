@@ -91,6 +91,7 @@ Copy `.env.example` to `.env` (git-ignored). Never commit keys.
 cp .env.example .env
 # Set MODEL and the matching provider key in .env
 docker compose up --build -d
+docker compose logs -f server-agent    # wait for "subscribed to task.created", then press Ctrl-C
 curl -N http://127.0.0.1:8001/events   # keep open to watch results
 # In another terminal:
 curl -s http://127.0.0.1:8001/tasks \
