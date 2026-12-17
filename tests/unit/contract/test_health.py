@@ -37,6 +37,12 @@ async def trickle(_request: Request) -> Response:
     return StreamingResponse(body(), media_type="application/json")
 
 
+async def answer_only_without_a_query(request: Request) -> Response:
+    if request.url.query:
+        return Response(status_code=400)
+    return Response(HEALTH_BODY, media_type="application/json")
+
+
 class TestCheck:
     @pytest.mark.asyncio
     async def test_returns_when_the_server_answers_the_health_body(self) -> None:
@@ -111,3 +117,15 @@ class TestCheck:
             with pytest.raises(UnavailableError):
                 async with asyncio.timeout(BOUND_SECONDS):
                     await Probe.check(mcp.url, TIMEOUT_SECONDS)
+
+    @pytest.mark.asyncio
+    async def test_probes_the_origin_and_health_path_without_the_mcp_query(
+        self,
+    ) -> None:
+        async with RestartableMcpServer() as mcp:
+            await mcp.stop()
+            await mcp.start(
+                Starlette(routes=[Route(HEALTH_PATH, answer_only_without_a_query)])
+            )
+            async with asyncio.timeout(BOUND_SECONDS):
+                await Probe.check(f"{mcp.url}?token=abc", TIMEOUT_SECONDS)

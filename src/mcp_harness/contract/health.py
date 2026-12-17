@@ -25,6 +25,9 @@ class Probe:
 
         It opens no span, writes no log and does not use an MCP session.
 
+        The probed URL is the origin of `url` plus the health path; the path,
+        query and fragment of `url` are dropped.
+
         Raises:
             UnavailableError: The exchange failed or outlasted
                 `timeout_seconds`, or the answer is not a 200 with the health
