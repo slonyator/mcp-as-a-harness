@@ -17,6 +17,7 @@ from mcp_harness.contract import (
     PROCESS_TASK,
     PROTOCOL_ERROR,
     Payload,
+    RequestPolicy,
     Session,
     Sleep,
     TaskResult,
@@ -152,14 +153,10 @@ class TaskServer:
             UnavailableError: The submission was lost or never answered, so
                 whether the Task exists is unknown and no handle is stored.
         """
-        try:
+        with Session.request(client, RequestPolicy.ANY_EXCEPTION):
             task = await ToolCall.start(
                 client, PROCESS_TASK, Payload.process(description)
             )
-        except Exception as error:
-            if not client.is_connected() or Session.lost(error):
-                raise UnavailableError from error
-            raise
         self._started[task.task_id] = task.create_result
         return task.task_id
 
