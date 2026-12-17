@@ -64,6 +64,18 @@ OUTCOME_LOGS = (
 )
 
 
+class OutputSchema(BaseModel):
+    type: str
+    required: set[str]
+    properties: dict[str, JsonValue]
+
+
+class Listing(BaseModel):
+    description: str
+    input_schema: dict[str, JsonValue]
+    output_schema: OutputSchema
+
+
 def skills_client() -> Client[FastMCPTransport]:
     extensions = [EventsClientExtension(), SkillsClientExtension()]
     return Client(FastMCPTransport(Instance.create()), extensions=extensions)
@@ -122,6 +134,39 @@ class TestCreate:
             COMPLETE_TASK,
             PROCESS_TASK,
             FAIL_TASK,
+        }
+
+    @pytest.mark.asyncio
+    async def test_process_task_listing_says_what_it_takes_and_returns(self) -> None:
+        async with connect(Instance.create()) as client:
+            tools = await client.list_tools()
+
+        [listed] = [tool for tool in tools if tool.name == PROCESS_TASK]
+        listing = Listing.model_validate(listed, from_attributes=True)
+        assert listing.description == (
+            "Summarize a text and extract three keywords from it.\n\n"
+            "A worker does the work asynchronously as an MCP Task."
+        )
+        assert listing.input_schema["properties"] == {
+            "description": {
+                "type": "string",
+                "minLength": 1,
+                "description": (
+                    "The full source text to process, not a shortened version "
+                    "or a reference to it."
+                ),
+            }
+        }
+        assert listing.output_schema.type == "object"
+        assert listing.output_schema.required == {"summary", "keywords"}
+        assert listing.output_schema.properties == {
+            "summary": {"type": "string", "minLength": 1},
+            "keywords": {
+                "type": "array",
+                "items": {"type": "string", "minLength": 1},
+                "minItems": 3,
+                "maxItems": 3,
+            },
         }
 
     @pytest.mark.asyncio

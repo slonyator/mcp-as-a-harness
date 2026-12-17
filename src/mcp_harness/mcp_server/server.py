@@ -4,7 +4,7 @@ import asyncio
 import secrets
 from datetime import timedelta
 from pathlib import Path
-from typing import Final, final
+from typing import Annotated, Final, final
 
 import logfire
 from fastmcp import FastMCP
@@ -15,6 +15,7 @@ from fastmcp.utilities.tasks import TaskConfig
 from fastmcp_events import EventsExtension
 from fastmcp_tasks import TasksExtension
 from fastmcp_tasks.context import get_task_context
+from pydantic import Field
 
 from mcp_harness.contract import (
     TASK_CREATED,
@@ -28,6 +29,9 @@ DEFAULT_RESULT_TIMEOUT_SECONDS: Final = 300.0
 EXECUTION_TTL: Final = timedelta(minutes=15)
 REDELIVERY_TIMEOUT: Final = timedelta(minutes=20)
 TASK_SLOTS: Final = 10
+SOURCE_TEXT: Final = (
+    "The full source text to process, not a shortened version or a reference to it."
+)
 
 
 @final
@@ -129,8 +133,13 @@ class Instance:
 
     @staticmethod
     def _add_process_task(mcp: FastMCP[None], waiters: Waiters) -> None:
-        async def process_task(description: NonEmptyStr) -> TaskResult:
-            """Process a task as an MCP Task and return the handed-back result."""
+        async def process_task(
+            description: Annotated[NonEmptyStr, Field(description=SOURCE_TEXT)],
+        ) -> TaskResult:
+            """Summarize a text and extract three keywords from it.
+
+            A worker does the work asynchronously as an MCP Task.
+            """
             return await waiters.wait(description)
 
         _ = mcp.tool(process_task, task=TaskConfig(mode="required"))
