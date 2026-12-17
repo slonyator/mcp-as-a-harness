@@ -206,3 +206,28 @@ async def test_a_skill_without_instructions_fails_the_task_before_the_model(
     assert (failed.attributes or {}).get("logfire.msg_template") == FAILED
     assert exception_types(failed) == ["ValueError"]
     assert descends_from(capfire, failed, root)
+
+
+async def test_a_server_without_skills_fails_the_task_before_any_model(
+    capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    model = RecordingModel()
+    monkeypatch.setattr("mcp_harness.mcp_server.server.SKILLS_DIR", tmp_path)
+    with tolerate_unclosed_push_stream():
+        async with (
+            RestartableMcpServer() as mcp,
+            event_agent(mcp, model.agent()),
+            Session.http(mcp.url) as client,
+        ):
+            await wait_for_logs(capfire, SUBSCRIBED, 1)
+            task = await start_task(client, "Some text.")
+            outcome = outcome_of(await ended(task))
+            await wait_for_logs(capfire, EVENT_TASK, 1)
+    assert model.offered == []
+    assert model.prompts == []
+    assert outcome.is_error
+    assert outcome.text == "the MCP server lists no skills"
+    assert_flow(capfire, task.task_id, (CREATED, RECEIVED, FAILED, ERRORED))
+    [failed] = error_records(capfire)
+    assert (failed.attributes or {}).get("logfire.msg_template") == FAILED
+    assert exception_types(failed) == ["ValueError"]

@@ -163,6 +163,9 @@ class Agent:
         self, client: Client[TransportT], description: str, task_id: str
     ) -> str:
         skills = await client.list_skills()
+        if not skills:
+            msg = "the MCP server lists no skills"
+            raise ValueError(msg)
         with logfire.span("skill selection {task_id}", task_id=task_id):
             options = [self._option(skill) for skill in skills]
             run: AgentRunResult[str] = await self._selector.run(
