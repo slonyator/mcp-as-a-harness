@@ -47,6 +47,7 @@ EXPECTED_OUTCOMES: Final = (
     telemetry.Outcome(
         within="event agent task {task_id}", raised=(asyncio.CancelledError,)
     ),
+    telemetry.Outcome(within="skill selection {task_id}", raised=TASK_ERRORS),
     telemetry.Outcome(within="agent run {task_id}", raised=TASK_ERRORS),
 )
 """What the event agent handles itself, so it exports as a warning.
@@ -54,7 +55,8 @@ EXPECTED_OUTCOMES: Final = (
 A server restart closes the task.created stream, and the listener resumes. A
 hand-back the server rejects as no longer waiting, or that is cut, refused or
 runs out of time, is logged and skipped. A run that fails with a caught type is
-handed back as a failure and logged once, so the run's spans are no error.
+handed back as a failure and logged once, so the spans of its selection and of
+its run are no error.
 """
 
 

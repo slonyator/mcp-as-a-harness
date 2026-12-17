@@ -221,6 +221,53 @@ async def test_a_run_that_fails_with_an_uncaught_type_stays_an_error(
         assert is_error(span)
 
 
+@pytest.mark.usefixtures("instrumented")
+async def test_a_failed_selection_is_one_error_and_the_next_task_succeeds(
+    capfire: CaptureLogfire,
+) -> None:
+    model = RecordingModel()
+    failures = [RuntimeError("model unavailable")]
+
+    async def answer(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        if selection(info, model.skill) is not None and failures:
+            raise failures.pop()
+        return model(messages, info)
+
+    async with (
+        serving(capfire, Agent(FunctionModel(answer), server=SERVER)) as mcp,
+        Session.http(mcp.url) as client,
+    ):
+        task = await start_task(client, "First.")
+        outcome = outcome_of(await ended(task))
+        second = await started(mcp, "Second.")
+        await wait_for_completed(capfire, second)
+    assert outcome.is_error
+    assert outcome.text == "model unavailable"
+    assert model.prompts == ["Second."]
+    [failed] = error_records(capfire)
+    assert (failed.attributes or {}).get("logfire.msg_template") == (
+        "task failed {task_id}"
+    )
+    assert (failed.attributes or {}).get("task_id") == task.task_id
+    [selecting] = [
+        span
+        for span in finished(capfire, "skill selection {task_id}")
+        if (span.attributes or {}).get("task_id") == task.task_id
+    ]
+    [agent_span] = [
+        span
+        for span in finished(capfire, "invoke_agent skill_selector")
+        if descends_from(capfire, span, selecting)
+    ]
+    [chat] = [
+        span
+        for span in finished(capfire, "chat function:")
+        if descends_from(capfire, span, agent_span)
+    ]
+    for span in (selecting, agent_span, chat):
+        assert_warning(span)
+
+
 async def test_an_unreachable_server_is_a_warning_and_the_agent_continues(
     capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
 ) -> None:
