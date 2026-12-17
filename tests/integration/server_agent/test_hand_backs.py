@@ -37,6 +37,7 @@ from tests.support.hand_backs import faulty_app
 from tests.support.http_server import RestartableMcpServer
 from tests.support.server_agent import (
     RESULT,
+    SERVER,
     RecordingModel,
     connect_agent,
     created_occurrences,
@@ -217,7 +218,10 @@ async def test_an_unreachable_server_is_a_warning_and_the_agent_continues(
         tolerate_unclosed_push_stream(),
     ):
         async with RestartableMcpServer() as mcp:
-            agent = Agent(FunctionModel(stop_on_first_prompt(mcp, model, stop=True)))
+            agent = Agent(
+                FunctionModel(stop_on_first_prompt(mcp, model, stop=True)),
+                server=SERVER,
+            )
             async with event_agent(mcp, agent):
                 await wait_for_logs(capfire, "subscribed to {event_type}", 1)
                 first = await started(mcp, "First.")
@@ -256,7 +260,9 @@ async def test_a_lost_hand_back_is_a_warning_and_the_task_keeps_its_result(
     agent = (
         model.agent()
         if hand_back_seconds is None
-        else Agent(FunctionModel(model), hand_back_seconds=hand_back_seconds)
+        else Agent(
+            FunctionModel(model), server=SERVER, hand_back_seconds=hand_back_seconds
+        )
     )
     async with (
         serving(capfire, agent, fault) as mcp,
@@ -290,7 +296,7 @@ async def test_a_rejected_hand_back_is_a_warning(capfire: CaptureLogfire) -> Non
         return model(messages, info)
 
     async with (
-        serving(capfire, Agent(FunctionModel(held))) as mcp,
+        serving(capfire, Agent(FunctionModel(held), server=SERVER)) as mcp,
         Session.http(mcp.url) as client,
     ):
         task = await start_task(client)

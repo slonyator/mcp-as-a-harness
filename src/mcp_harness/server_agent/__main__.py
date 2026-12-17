@@ -65,7 +65,7 @@ def main() -> None:
     logfire.instrument_pydantic_ai()
     try:
         settings = Settings.load(os.environ)
-        agent = Agent(settings.model)
+        agent = Agent(settings.model, server=settings.mcp_url)
     except (InvalidError, UserError) as error:
         raise SystemExit(str(error)) from error
 
