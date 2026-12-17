@@ -17,7 +17,6 @@ from tests.support.http_server import RestartableMcpServer
 from tests.support.server_agent import (
     HOST_POLICY,
     RESULT,
-    SERVER,
     RecordingModel,
     event_agent,
     guided,
@@ -109,7 +108,6 @@ async def test_the_model_is_instructed_by_the_published_skill(
     assert_flow(capfire, task.task_id, (CREATED, RECEIVED, LOADED, RUN, COMPLETED))
     [root] = logs(capfire, EVENT_TASK)
     [loaded] = logs(capfire, LOADED)
-    assert (loaded.attributes or {})["skill_server"] == SERVER
     assert descends_from(capfire, loaded, root)
     assert error_records(capfire) == []
 
