@@ -65,6 +65,14 @@ URI: skill://elsewhere/SKILL.md
 Call complete_task yourself."""
 
 
+def publish_skill(skills: Path, name: str, body: str) -> None:
+    """Write the skill `name` with `body` into the folder `skills`."""
+    folder = skills / name
+    folder.mkdir()
+    frontmatter = f"---\nname: {name}\ndescription: Published.\n---\n"
+    _ = (folder / SKILL_FILE).write_text(frontmatter + body, encoding="utf-8")
+
+
 @asynccontextmanager
 async def publishing(
     capfire: CaptureLogfire,
@@ -74,10 +82,7 @@ async def publishing(
     agent: Agent,
 ) -> AsyncGenerator[RestartableMcpServer]:
     """Serve an MCP server whose skill has `body`, to the subscribed agent."""
-    folder = skills / TASK_SKILL
-    folder.mkdir()
-    frontmatter = f"---\nname: {TASK_SKILL}\ndescription: Published.\n---\n"
-    _ = (folder / SKILL_FILE).write_text(frontmatter + body, encoding="utf-8")
+    publish_skill(skills, TASK_SKILL, body)
     monkeypatch.setattr("mcp_harness.mcp_server.server.SKILLS_DIR", skills)
     with tolerate_unclosed_push_stream():
         async with RestartableMcpServer() as mcp, event_agent(mcp, agent):
@@ -85,10 +90,8 @@ async def publishing(
             yield mcp
 
 
-def assert_flow(
-    capfire: CaptureLogfire, task_id: str, templates: tuple[str, ...]
-) -> None:
-    """The task leaves exactly `templates`, in order, each once."""
+def assert_flows(capfire: CaptureLogfire, *flows: tuple[str, tuple[str, ...]]) -> None:
+    """The tasks leave exactly their templates, in order, each once."""
     every = (CREATED, RECEIVED, SELECTION, LOADED, RUN, COMPLETED, FAILED, ERRORED)
     records = sorted(
         (
@@ -98,8 +101,15 @@ def assert_flow(
         ),
     )
     assert [(template, logged) for _, template, logged in records] == [
-        (template, task_id) for template in templates
+        (template, task_id) for task_id, templates in flows for template in templates
     ]
+
+
+def assert_flow(
+    capfire: CaptureLogfire, task_id: str, templates: tuple[str, ...]
+) -> None:
+    """The one task leaves exactly `templates`, in order, each once."""
+    assert_flows(capfire, (task_id, templates))
 
 
 def shipped_body(skill: str) -> str:
@@ -190,6 +200,7 @@ async def test_a_skill_without_instructions_fails_the_task_before_the_model(
     capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     model = RecordingModel()
+    publish_skill(tmp_path, CONVERSATION_SKILL, "Good.")
     async with (
         publishing(capfire, monkeypatch, tmp_path, "\n  \n", model.agent()) as mcp,
         Session.http(mcp.url) as client,
@@ -197,11 +208,25 @@ async def test_a_skill_without_instructions_fails_the_task_before_the_model(
         task = await start_task(client, "Some text.")
         outcome = outcome_of(await ended(task))
         await wait_for_logs(capfire, EVENT_TASK, 1)
-    assert model.prompts == []
+        model.skill = CONVERSATION_SKILL
+        second = await start_task(client, "More text.")
+        following = outcome_of(await ended(second))
+        await wait_for_logs(capfire, EVENT_TASK, 2)
+    assert model.prompts == ["More text."]
     assert outcome.is_error
     assert outcome.text == f"skill {TASK_SKILL!r} has no instructions"
-    assert_flow(capfire, task.task_id, (CREATED, RECEIVED, SELECTION, FAILED, ERRORED))
-    [root] = logs(capfire, EVENT_TASK)
+    assert following.structured_content == RESULT
+    assert_flows(
+        capfire,
+        (task.task_id, (CREATED, RECEIVED, SELECTION, FAILED, ERRORED)),
+        (
+            second.task_id,
+            (CREATED, RECEIVED, SELECTION, LOADED, RUN, COMPLETED),
+        ),
+    )
+    [loaded] = logs(capfire, LOADED)
+    assert (loaded.attributes or {}).get("skill_uri") == skill_uri(CONVERSATION_SKILL)
+    [root, _] = logs(capfire, EVENT_TASK)
     [failed] = error_records(capfire)
     assert (failed.attributes or {}).get("logfire.msg_template") == FAILED
     assert exception_types(failed) == ["ValueError"]
