@@ -550,3 +550,22 @@ class TestCreate:
 
         shipped = (SKILLS_DIR / name / SKILL_FILE).read_bytes()
         assert skill.files[SKILL_FILE] == shipped
+
+    @pytest.mark.asyncio
+    async def test_each_skill_names_the_tools_it_sits_beside(self) -> None:
+        client = skills_client()
+        async with client:
+            tools = await client.list_tools()
+            bodies = {
+                skill.uri: (await client.read_skill(skill.uri)).files[SKILL_FILE]
+                for skill in await client.list_skills()
+            }
+
+        unnamed = [
+            (uri, tool.name)
+            for uri, body in bodies.items()
+            for tool in tools
+            if f"`{tool.name}`".encode() not in body
+        ]
+        assert bodies
+        assert unnamed == []

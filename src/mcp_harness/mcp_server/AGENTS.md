@@ -25,4 +25,5 @@ event and skill contract is in `README.md` and `src/mcp_harness/contract/`.
 - **The skill is a directory the server serves as it is.** Its text is the
   contract with the event agent: a one-sentence summary and exactly three
   keywords.
+- **Every skill names the tools it sits beside.**
 - **The server listens on loopback unless Compose says otherwise.**
