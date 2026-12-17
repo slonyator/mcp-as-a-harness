@@ -61,7 +61,7 @@ only `contract` and `telemetry`.
 
 | Request | Response |
 |---|---|
-| `POST /tasks` with `{"text": "..."}` | `201` with `{"task_id": "...", "reply": "..."}`, where `reply` is `null` when the model's reply failed after the Task started. Blank text is `422`. A run that starts no task is `502`, including one whose every start the server rejected. A model error before any start is `500`. An MCP server that cannot be reached before a Task starts is `503`. |
+| `POST /tasks` with `{"text": "..."}` | `201` with `{"task_id": "...", "reply": "..."}`, where `reply` is `null` when the model's reply failed after the Task started. Blank text is `422`. A run that ends without starting a task is `502`, including one whose every start the server rejected. A model error before any start is `500`. An MCP server that cannot be reached before a Task starts is `503`. |
 | `GET /tasks/{task_id}` | `200` with a snapshot containing `task_id`, `status` (`working\|completed\|failed\|cancelled`) and, when available, `result` (a summary and three keywords) or `error` (the failure message). Unknown ID is `404` and an unavailable MCP server is `503`. |
 | `DELETE /tasks/{task_id}` | `204` for a known Task, including one that has already ended. Unknown ID is `404` and an unavailable MCP server is `503`. |
 | `GET /health` | `200` with `{"status":"ok"}` when the MCP server answers its own `GET /health` within a 2 s deadline with no retry. Otherwise `503` with `{"detail": "MCP server unavailable"}`. A health request leaves no span or log in Logfire. |
