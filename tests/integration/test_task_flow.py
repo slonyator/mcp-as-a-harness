@@ -54,6 +54,7 @@ STRINGS: Final = TypeAdapter(dict[str, str])
 SUBSCRIBED = "subscribed to {event_type}"
 CREATED = "task created {task_id}"
 RECEIVED = "event received {event_type} {task_id}"
+SELECTION = "skill selection {task_id}"
 SKILL = "skill loaded {skill_uri} for {task_id}"
 RUN = "agent run {task_id}"
 COMPLETED = "task completed {task_id}"
@@ -62,7 +63,7 @@ WAIT: Final = "task wait {task_id}"
 EVENT_TASK = "event agent task {task_id}"
 SHORTENED: Final = "Summarize the release notes."
 SUBMITTED: Final = "Summarize the release notes, and leave out every price."
-FLOW = (CREATED, RECEIVED, SKILL, RUN, COMPLETED, RESULT_RECEIVED)
+FLOW = (CREATED, RECEIVED, SELECTION, SKILL, RUN, COMPLETED, RESULT_RECEIVED)
 
 
 def flow(capfire: CaptureLogfire) -> list[tuple[str, str]]:
@@ -209,7 +210,7 @@ def assert_trace(
     assert span_context(subscription).trace_id != event_trace
     if ambient:
         assert span_context(subscription).trace_id == span_context(outside).trace_id
-    for template in (RECEIVED, SKILL, RUN):
+    for template in (RECEIVED, SELECTION, SKILL, RUN):
         [record] = logs(capfire, template)
         assert descends_from(capfire, record, root)
     [creation] = logs(capfire, CREATED)
@@ -278,7 +279,7 @@ async def test_a_model_that_drops_a_clause_still_submits_the_whole_text(
     assert root.parent is None
     assert (root.attributes or {}).get("task_id") == task_id
     assert len({span_context(record).trace_id for record in (request, span, root)}) == 3
-    for template in (RECEIVED, SKILL, RUN):
+    for template in (RECEIVED, SELECTION, SKILL, RUN):
         [record] = logs(capfire, template)
         assert descends_from(capfire, record, root)
     [creation] = logs(capfire, CREATED)

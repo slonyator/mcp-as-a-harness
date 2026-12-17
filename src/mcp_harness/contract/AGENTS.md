@@ -1,7 +1,7 @@
 # contract
 
 The one place both sides of the wire agree on: the result and event schemas, tool,
-event, skill and health names, and the helpers that build, validate and probe them.
+event and health names, and the helpers that build, validate and probe them.
 
 ## Rules
 

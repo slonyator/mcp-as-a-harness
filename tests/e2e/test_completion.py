@@ -38,6 +38,7 @@ async def test_completed_task_has_summary_and_three_keywords(stack: Stack) -> No
     expected = (
         f"task created {task_id}",
         f"event received task.created {task_id}",
+        f"skill selection {task_id}",
         f"skill loaded {skill_uri(TASK_SKILL)} for {task_id}",
         f"agent run {task_id}",
         f"task completed {task_id}",

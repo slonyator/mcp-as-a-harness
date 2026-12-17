@@ -6,21 +6,33 @@ from pathlib import Path
 from typing import Final
 
 import pytest
+from fastmcp.skills import SkillsClientExtension
 from logfire.testing import CaptureLogfire
 
 from mcp_harness.contract import SKILL_FILE, Session
+from mcp_harness.mcp_server.server import SKILLS_DIR
 from mcp_harness.server_agent.tasks import Agent
 from tests.conftest import tolerate_unclosed_push_stream
-from tests.spans import descends_from, error_records, exception_types, logs
+from tests.spans import (
+    descends_from,
+    error_records,
+    exception_types,
+    finished,
+    logs,
+    span_context,
+)
 from tests.support.client import wait_for_logs
 from tests.support.http_server import RestartableMcpServer
 from tests.support.server_agent import (
+    CONVERSATION_SKILL,
     HOST_POLICY,
     RESULT,
+    SELECTION_POLICY,
     TASK_SKILL,
     RecordingModel,
     event_agent,
     guided,
+    skill_uri,
 )
 from tests.support.tasks import ended, outcome_of, start_task
 
@@ -34,6 +46,7 @@ pytestmark = [
 SUBSCRIBED: Final = "subscribed to {event_type}"
 CREATED: Final = "task created {task_id}"
 RECEIVED: Final = "event received {event_type} {task_id}"
+SELECTION: Final = "skill selection {task_id}"
 LOADED: Final = "skill loaded {skill_uri} for {task_id}"
 RUN: Final = "agent run {task_id}"
 COMPLETED: Final = "task completed {task_id}"
@@ -76,7 +89,7 @@ def assert_flow(
     capfire: CaptureLogfire, task_id: str, templates: tuple[str, ...]
 ) -> None:
     """The task leaves exactly `templates`, in order, each once."""
-    every = (CREATED, RECEIVED, LOADED, RUN, COMPLETED, FAILED, ERRORED)
+    every = (CREATED, RECEIVED, SELECTION, LOADED, RUN, COMPLETED, FAILED, ERRORED)
     records = sorted(
         (
             (record.start_time or 0, template, (record.attributes or {})["task_id"])
@@ -87,6 +100,64 @@ def assert_flow(
     assert [(template, logged) for _, template, logged in records] == [
         (template, task_id) for template in templates
     ]
+
+
+def shipped_body(skill: str) -> str:
+    """The instructions of the shipped skill, without its frontmatter."""
+    document = (SKILLS_DIR / skill / SKILL_FILE).read_text(encoding="utf-8")
+    return document.split("\n---\n", 1)[1]
+
+
+@pytest.mark.parametrize("skill", [TASK_SKILL, CONVERSATION_SKILL])
+async def test_the_selected_skill_guides_the_model(
+    capfire: CaptureLogfire, skill: str
+) -> None:
+    model = RecordingModel(skill=skill)
+    with tolerate_unclosed_push_stream():
+        async with (
+            RestartableMcpServer() as mcp,
+            event_agent(mcp, model.agent()),
+            Session.http(mcp.url, SkillsClientExtension()) as client,
+        ):
+            await wait_for_logs(capfire, SUBSCRIBED, 1)
+            listed = await client.list_skills()
+            task = await start_task(client, "Some text.")
+            outcome = outcome_of(await ended(task))
+            await wait_for_logs(capfire, EVENT_TASK, 1)
+    assert model.offered == [
+        {entry.frontmatter.name: entry.frontmatter.description for entry in listed}
+    ]
+    assert model.selection_instructions == [SELECTION_POLICY]
+    assert model.selection_prompts == ["Some text."]
+    assert model.instructions == [guided(shipped_body(skill).strip(), skill)]
+    assert model.prompts == ["Some text."]
+    assert outcome.structured_content == RESULT
+    assert_flow(
+        capfire,
+        task.task_id,
+        (CREATED, RECEIVED, SELECTION, LOADED, RUN, COMPLETED),
+    )
+    [root] = logs(capfire, EVENT_TASK)
+    [selected] = logs(capfire, SELECTION)
+    [loaded] = logs(capfire, LOADED)
+    assert descends_from(capfire, selected, root)
+    [sent] = [
+        span
+        for span in finished(capfire, "MCP send skills/list")
+        if descends_from(capfire, span, root)
+    ]
+    [served] = [
+        span
+        for span in finished(capfire, "skills/list")
+        if span.parent is not None and span.parent.span_id == span_context(sent).span_id
+    ]
+    assert span_context(served).trace_id == span_context(sent).trace_id
+    assert served.links == ()
+    assert (selected.attributes or {}).get("logfire.msg") == (
+        f"skill selection {task.task_id}"
+    )
+    assert (loaded.attributes or {}).get("skill_uri") == skill_uri(skill)
+    assert error_records(capfire) == []
 
 
 @pytest.mark.parametrize("body", [_PLAIN, _HOSTILE], ids=["plain", "hostile"])
@@ -106,7 +177,9 @@ async def test_the_model_is_instructed_by_the_published_skill(
         await wait_for_logs(capfire, EVENT_TASK, 1)
     assert model.instructions == [guided(body)]
     assert outcome.structured_content == RESULT
-    assert_flow(capfire, task.task_id, (CREATED, RECEIVED, LOADED, RUN, COMPLETED))
+    assert_flow(
+        capfire, task.task_id, (CREATED, RECEIVED, SELECTION, LOADED, RUN, COMPLETED)
+    )
     [root] = logs(capfire, EVENT_TASK)
     [loaded] = logs(capfire, LOADED)
     assert descends_from(capfire, loaded, root)
@@ -127,7 +200,7 @@ async def test_a_skill_without_instructions_fails_the_task_before_the_model(
     assert model.prompts == []
     assert outcome.is_error
     assert outcome.text == f"skill {TASK_SKILL!r} has no instructions"
-    assert_flow(capfire, task.task_id, (CREATED, RECEIVED, FAILED, ERRORED))
+    assert_flow(capfire, task.task_id, (CREATED, RECEIVED, SELECTION, FAILED, ERRORED))
     [root] = logs(capfire, EVENT_TASK)
     [failed] = error_records(capfire)
     assert (failed.attributes or {}).get("logfire.msg_template") == FAILED

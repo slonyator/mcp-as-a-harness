@@ -73,6 +73,20 @@ COMPLETE: Final = "tools/call complete_task"
 SEND_COMPLETE: Final = "MCP send tools/call complete_task"
 
 
+def run_spans(capfire: CaptureLogfire) -> list[ReadableSpan]:
+    """The one span of each `RUN_SPANS` name that belongs to the processing run."""
+    [run] = finished(capfire, "agent run {task_id}")
+    spans: list[ReadableSpan] = []
+    for name in RUN_SPANS:
+        [span] = [
+            span
+            for span in finished(capfire, name)
+            if span is run or descends_from(capfire, span, run)
+        ]
+        spans.append(span)
+    return spans
+
+
 class UncaughtError(LookupError):
     """A failure of a type the event agent does not catch."""
 
@@ -186,8 +200,7 @@ async def test_a_failed_run_is_handed_back_and_exports_one_error(
     assert descends_from(capfire, run, root)
     assert descends_from(capfire, failed, root)
     assert hand_back_records(capfire) == []
-    for name in RUN_SPANS:
-        [span] = finished(capfire, name)
+    for span in run_spans(capfire):
         assert_warning(span)
 
 
@@ -204,8 +217,7 @@ async def test_a_run_that_fails_with_an_uncaught_type_stays_an_error(
             [(occurrence, _)] = await created_occurrences(client, ["Will fail."])
             with pytest.raises(UncaughtError):
                 await model.agent().process(client, occurrence)
-    for name in RUN_SPANS:
-        [span] = finished(capfire, name)
+    for span in run_spans(capfire):
         assert is_error(span)
 
 

@@ -75,7 +75,14 @@ def templates(capfire: CaptureLogfire) -> list[str]:
         for span in capfire.exporter.exported_spans
         if attribute(span, "logfire.span_type") in {"log", "span"}
         and str(attribute(span, "logfire.msg_template")).startswith(
-            ("event received", "skill loaded", "agent run", "task ", "hand-back")
+            (
+                "event received",
+                "skill selection",
+                "skill loaded",
+                "agent run",
+                "task ",
+                "hand-back",
+            )
         )
     ]
 
@@ -99,6 +106,7 @@ class TestProcess:
         assert templates(capfire) == [
             "task created {task_id}",
             "event received {event_type} {task_id}",
+            "skill selection {task_id}",
             "skill loaded {skill_uri} for {task_id}",
             "agent run {task_id}",
             "task completed {task_id}",
