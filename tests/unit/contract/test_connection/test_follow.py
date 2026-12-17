@@ -179,7 +179,16 @@ class TestFollow:
     async def test_reports_a_gap_of_a_stream_that_ends_at_once(
         self, monkeypatch: pytest.MonkeyPatch, capfire: CaptureLogfire
     ) -> None:
-        monkeypatch.setattr(Subscription, "open", Gapped)
+        opened: list[Gapped[StreamableHttpTransport]] = []
+
+        def gapped(
+            client: HttpClient, event_type: str, *, cursor: str | None
+        ) -> Gapped[StreamableHttpTransport]:
+            opened.append(Gapped(client, event_type, cursor=cursor))
+            return opened[-1]
+
+        monkeypatch.setattr(Subscription, "open", gapped)
+        monkeypatch.setattr(connection, "GAP_POLL_SECONDS", 0)
         paused = asyncio.Event()
 
         async def hold(_seconds: float) -> None:
@@ -194,6 +203,8 @@ class TestFollow:
             waiting = asyncio.create_task(next_id(aiter(feed)))
             async with asyncio.timeout(EVENT_TIMEOUT):
                 _ = await paused.wait()
+            opened[0].truncated = True
+            await asyncio.sleep(POLL_SECONDS)
             _ = waiting.cancel()
             with pytest.raises(asyncio.CancelledError):
                 _ = await waiting
