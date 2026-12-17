@@ -107,38 +107,25 @@ WHERE otel_resource_attributes->>'test.run_id' = '<run id>'
 GROUP BY 1, 2, 3 ORDER BY n DESC LIMIT 100
 ```
 
-**Error records per test.** A record belongs to the test whose root span shares
-its trace id:
+**Error records per test.** Group the run's error records (`level >= 17` or an
+error status) by the test they belong to; warnings are `level = 13`. A record
+belongs to a test in one of two ways:
 
-```sql
-WITH t AS (
-  SELECT trace_id, span_name AS test FROM records
-  WHERE otel_resource_attributes->>'test.run_id' = '<run id>'
-    AND parent_span_id IS NULL AND span_name LIKE 'tests/%')
-SELECT coalesce(t.test, '<no test span>') AS test, r.span_name, r.level,
-       r.exception_type, r.exception_message,
-       r.http_response_status_code AS http, count(*) AS n
-FROM records r LEFT JOIN t ON r.trace_id = t.trace_id
-WHERE r.otel_resource_attributes->>'test.run_id' = '<run id>'
-  AND (r.level >= 17 OR r.otel_status_code = 'ERROR')
-GROUP BY 1, 2, 3, 4, 5, 6 ORDER BY test, n DESC LIMIT 100
-```
+- its trace is rooted at the test's span, or
+- its trace links to the test's trace. A caller that lives in a trace of its
+  own, such as a background poll, reaches the server with trace context; the
+  server span takes that context as its parent and keeps the test's span as a
+  span link. Only some records of such a trace carry the link, so resolve the
+  owning test once per trace, not per record.
 
-Warnings are `level = 13`; swap the filter to see them.
+A record that belongs to no test either way is unattributed; list those
+separately and never drop them.
 
-**Records outside any test trace** (a hop that dropped the trace context):
-
-```sql
-WITH t AS (
-  SELECT DISTINCT trace_id FROM records
-  WHERE otel_resource_attributes->>'test.run_id' = '<run id>'
-    AND parent_span_id IS NULL AND span_name LIKE 'tests/%')
-SELECT r.span_name, r.kind, r.level, count(*) AS n
-FROM records r LEFT JOIN t ON r.trace_id = t.trace_id
-WHERE r.otel_resource_attributes->>'test.run_id' = '<run id>'
-  AND t.trace_id IS NULL AND r.span_name <> 'pytest: {project}'
-GROUP BY 1, 2, 3 ORDER BY n DESC LIMIT 50
-```
+**Records outside any test trace.** Split them by whether their trace links to
+a test trace. A linked trace is a caller with a trace of its own and is
+expected. Investigate unlinked traces, distinguishing intentional roots, such
+as the pytest session or a deliberately fresh context, from unexpected context
+loss.
 
 **Slowest tests:**
 
@@ -203,8 +190,11 @@ Nothing keeps running. Records stay in Logfire; the run id selects them.
   (`error.type = ConnectionError`) on a 200 response. A test that ends its
   stream by disconnecting shows it; end the last stream the way the server's
   shutdown does (`tests/support/asgi.py`).
-- A request over a real loopback socket carries no trace context into the
-  server it reaches; its spans appear outside the test trace.
+- Loopback alone does not determine propagation: a request over a real
+  loopback socket reaches the server with or without trace context, depending
+  on its caller. A caller whose request carries trace context but lives in its
+  own trace, such as a background poll, appears outside the test trace, linked
+  to it.
 - Every record is also in memory: a trace shows what the in-memory capture
   holds plus whatever its test filtered out; compare both before blaming code.
 - A run sends real telemetry: it needs network and never runs in `make check`.

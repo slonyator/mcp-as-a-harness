@@ -33,10 +33,11 @@ from tests.integration.client.responses import (
     assert_unavailable,
     frame_of,
 )
-from tests.spans import error_records, exception_types, is_error, logs
+from tests.spans import error_records, exception_types, is_error, logs, span_context
 from tests.support.asgi import Served, serving
 from tests.support.client import (
     LOST,
+    REOPENED,
     WARN,
     FastPolls,
     StartTaskModel,
@@ -265,12 +266,19 @@ async def test_a_restart_with_a_waiting_task_fails_it_without_error(
     assert event["event"] == "task.failed"
     assert read.status_code == 404
     assert (completed["event"], completed["id"]) == ("task.completed", again)
+    [wait] = [
+        span
+        for span in logs(capfire, WAIT_SPAN)
+        if (span.attributes or {}).get("task_id") == task_id
+    ]
     assert [
         span.name
         for span in capfire.exporter.exported_spans
         if span.name in {LOST_LOG, "MCP connection reopened", FAILED_LOG}
         and (span.attributes or {}).get("task_id", task_id) == task_id
         and (span.attributes or {}).get("logfire.span_type") != "pending_span"
+        and span.parent is not None
+        and span.parent.span_id == span_context(wait).span_id
     ] == [LOST_LOG, "MCP connection reopened", FAILED_LOG]
     assert error_records(capfire) == []
 
@@ -295,7 +303,13 @@ async def test_a_task_forgotten_between_polls_fails_without_error(
     assert wait.status.status_code is StatusCode.UNSET
     assert exception_types(wait) == []
     assert logs(capfire, LOST_LOG) == []
-    assert connection_logs(capfire) == []
+    assert [
+        span.name
+        for span in capfire.exporter.exported_spans
+        if span.name in {LOST, REOPENED}
+        and span.parent is not None
+        and span.parent.span_id == span_context(wait).span_id
+    ] == []
     assert len(not_found_spans(capfire)) == 3
     assert error_records(capfire) == []
 

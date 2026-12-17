@@ -1,6 +1,7 @@
 """A posted sentence crosses all three services in separate, linked traces."""
 
 import asyncio
+import functools
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from contextvars import Context as TaskContext
@@ -11,28 +12,41 @@ import logfire
 import pytest
 from fastapi import FastAPI
 from fastmcp import FastMCP
+from fastmcp_events import EventsClientExtension
 from logfire.testing import CaptureLogfire
 from opentelemetry.context import Context, attach, detach
 from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.trace import SpanKind
 from pydantic import TypeAdapter
+from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart
+from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from mcp_harness.client.api import App
 from mcp_harness.client.gateway import Snapshot
-from mcp_harness.contract import Session
+from mcp_harness.contract import (
+    PROCESS_TASK,
+    TASK_CREATED,
+    Payload,
+    Session,
+    TaskCreated,
+)
 from mcp_harness.mcp_server import Instance
 from mcp_harness.server_agent.events import Listener
-from tests.conftest import EVENT_TIMEOUT, connect, tolerate_unclosed_push_stream
+from tests.conftest import EVENT_TIMEOUT, connect, listen, tolerate_unclosed_push_stream
 from tests.spans import descends_from, error_records, finished, logs, span_context
 from tests.support.asgi import serving
 from tests.support.client import (
+    REPLY,
     FastPolls,
     StartTaskModel,
     instrumentation_undone,
     request_spans,
+    tool_calls,
     wait_for_logs,
 )
+from tests.support.following import post, serving_server
 from tests.support.server_agent import RESULT, RecordingModel, connect_agent
+from tests.support.server_agent import event_agent as served_agent
 
 pytestmark = pytest.mark.asyncio
 TEXT: Final = "MCP lets agents share tools, events and skills through one server."
@@ -46,6 +60,8 @@ COMPLETED = "task completed {task_id}"
 RESULT_RECEIVED = "task result {task_id}"
 WAIT: Final = "task wait {task_id}"
 EVENT_TASK = "event agent task {task_id}"
+SHORTENED: Final = "Summarize the release notes."
+SUBMITTED: Final = "Summarize the release notes, and leave out every price."
 FLOW = (CREATED, RECEIVED, SKILL, RUN, COMPLETED, RESULT_RECEIVED)
 
 
@@ -103,11 +119,11 @@ async def event_agent(
                 await running
 
 
-def client_app(server: FastMCP[None], scripted: StartTaskModel) -> FastAPI:
+def client_app(server: FastMCP[None], model: FunctionModel) -> FastAPI:
     return App(
         lambda: connect(server),
         server,
-        scripted.model,
+        model,
         attempts=1,
         sleep=FastPolls(),
     ).build()
@@ -134,7 +150,7 @@ async def test_posted_text_is_processed_and_streamed(
     model = RecordingModel()
     scripted = StartTaskModel()
     server = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
-    app = client_app(server, scripted)
+    app = client_app(server, scripted.model)
     with tolerate_unclosed_push_stream(), instrumentation_undone(monkeypatch):
         _ = logfire.instrument_fastapi(app)
         async with (
@@ -204,3 +220,70 @@ def assert_trace(
     assert descends_from(capfire, result, span)
     [run] = logs(capfire, RUN)
     assert (run.end_time or 0) <= (hand_back.start_time or 0)
+
+
+def drops_a_clause(messages: list[ModelMessage], _info: AgentInfo) -> ModelResponse:
+    if any(message.kind == "response" for message in messages):
+        return ModelResponse(parts=[TextPart(REPLY)])
+    return tool_calls(PROCESS_TASK, [Payload.process(SHORTENED)])
+
+
+async def test_a_model_that_drops_a_clause_still_submits_the_whole_text(
+    capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model = RecordingModel()
+    server = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
+    with instrumentation_undone(monkeypatch):
+        async with (
+            serving_server(server.http_app(path="/mcp")) as mcp,
+            Session.http(mcp.url, EventsClientExtension()) as subscriber,
+            served_agent(mcp, model.agent()),
+        ):
+            client = App(
+                functools.partial(Session.http, mcp.url),
+                mcp.url,
+                FunctionModel(drops_a_clause),
+                attempts=1,
+                sleep=FastPolls(),
+            ).build()
+            _ = logfire.instrument_fastapi(client)
+            await wait_for_logs(capfire, SUBSCRIBED, 1)
+            async with (
+                serving(client) as served,
+                served.events(graceful=True) as stream,
+            ):
+                received = await listen(subscriber, TASK_CREATED)
+                task_id = await post(served, SUBMITTED)
+                [occurrence] = await asyncio.wait_for(received, EVENT_TIMEOUT)
+                event = await stream.next_event()
+                await wait_for_logs(capfire, EVENT_TASK, 1)
+    [request] = request_spans(capfire, "POST /tasks")
+    span = wait_span(capfire, task_id)
+    assert TaskCreated.parse(occurrence) == TaskCreated(
+        task_id=task_id, description=SUBMITTED
+    )
+    assert model.prompts == [SUBMITTED]
+    assert event["event"] == "task.completed"
+    assert event["id"] == task_id
+    assert_flow(capfire, task_id)
+    assert error_records(capfire) == []
+    assert span.parent is None
+    assert [link.context for link in span.links] == [request.get_span_context()]
+    [root] = logs(capfire, EVENT_TASK)
+    [hand_back] = [
+        record
+        for record in finished(capfire, "tools/call complete_task")
+        if record.kind is SpanKind.CLIENT and descends_from(capfire, record, root)
+    ]
+    assert root.parent is None
+    assert (root.attributes or {}).get("task_id") == task_id
+    assert len({span_context(record).trace_id for record in (request, span, root)}) == 3
+    for template in (RECEIVED, SKILL, RUN):
+        [record] = logs(capfire, template)
+        assert descends_from(capfire, record, root)
+    [creation] = logs(capfire, CREATED)
+    [completion] = logs(capfire, COMPLETED)
+    [result] = logs(capfire, RESULT_RECEIVED)
+    assert descends_from(capfire, creation, request)
+    assert descends_from(capfire, completion, hand_back)
+    assert descends_from(capfire, result, span)

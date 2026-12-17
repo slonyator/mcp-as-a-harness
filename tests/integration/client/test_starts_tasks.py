@@ -16,11 +16,10 @@ import logfire
 import pytest
 from fastapi import FastAPI
 from fastmcp import FastMCP
-from fastmcp_events import EventsClientExtension
 from logfire.testing import CaptureLogfire
 from opentelemetry.sdk.trace import ReadableSpan
 from pydantic import TypeAdapter
-from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart
+from pydantic_ai.messages import ModelMessage, ModelResponse
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 from starlette.applications import Starlette
 
@@ -30,25 +29,20 @@ from mcp_harness.client.gateway import Snapshot
 from mcp_harness.client.tasks import Receipt
 from mcp_harness.contract import (
     PROCESS_TASK,
-    TASK_CREATED,
-    Payload,
     Session,
-    TaskCreated,
 )
 from mcp_harness.mcp_server import Instance
-from tests.conftest import EVENT_TIMEOUT, listen
+from tests.conftest import EVENT_TIMEOUT
 from tests.integration.client.responses import WAIT_SPAN, assert_unavailable
 from tests.spans import error_records, exception_types, finished, is_error, logs
 from tests.support.asgi import ASGIApp, Served, serving
 from tests.support.client import (
-    REPLY,
     WARN,
     FastPolls,
     StartTaskModel,
     instrumentation_undone,
     logged_task_ids,
     request_spans,
-    tool_calls,
     wait_for_logs,
 )
 from tests.support.following import post, serving_server
@@ -80,8 +74,6 @@ LIST: Final = "tools/list"
 CALL: Final = "tools/call"
 COMPLETED: Final = "task completed {task_id}"
 REPLY_FAILED: Final = "reply failed {task_id}"
-SHORTENED: Final = "Summarize the release notes."
-SUBMITTED: Final = "Summarize the release notes, and leave out every price."
 
 
 def app_with(mcp: RestartableMcpServer, model: FunctionModel) -> FastAPI:
@@ -302,39 +294,6 @@ def fails_before_any_call(
 ) -> ModelResponse:
     msg = "model down"
     raise RuntimeError(msg)
-
-
-def drops_a_clause(messages: list[ModelMessage], _info: AgentInfo) -> ModelResponse:
-    if any(message.kind == "response" for message in messages):
-        return ModelResponse(parts=[TextPart(REPLY)])
-    return tool_calls(PROCESS_TASK, [Payload.process(SHORTENED)])
-
-
-async def test_a_model_that_drops_a_clause_still_submits_the_whole_text(
-    capfire: CaptureLogfire,
-) -> None:
-    server = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
-    recording = RecordingModel()
-    async with (
-        serving_server(server.http_app(path="/mcp")) as mcp,
-        Session.http(mcp.url, EventsClientExtension()) as subscriber,
-        event_agent(mcp, recording.agent()),
-        serving(app_with(mcp, FunctionModel(drops_a_clause))) as served,
-        served.events(graceful=True) as stream,
-    ):
-        received = await listen(subscriber, TASK_CREATED)
-        await wait_for_logs(capfire, "subscribed to {event_type}", 1)
-        task_id = await post(served, SUBMITTED)
-        [occurrence] = await asyncio.wait_for(received, EVENT_TIMEOUT)
-        event = await stream.next_event()
-    assert TaskCreated.parse(occurrence) == TaskCreated(
-        task_id=task_id, description=SUBMITTED
-    )
-    assert recording.prompts == [SUBMITTED]
-    assert event["event"] == "task.completed"
-    assert logged_task_ids(capfire, CREATED) == [task_id]
-    assert logged_task_ids(capfire, COMPLETED) == [task_id]
-    assert error_records(capfire) == []
 
 
 @pytest.mark.usefixtures("pydantic_ai_instrumented", "short_deadline")
