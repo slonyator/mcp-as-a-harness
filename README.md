@@ -114,4 +114,5 @@ development and the test tiers.
 [`REFERENCES.md`](REFERENCES.md) lists the sources the demo builds on.
 
 Non-goals: Code Mode, MCP Apps, OAuth deployment, webhook delivery, a database
-and multimodal content.
+and multimodal content. The demo assumes one trusted environment and implements
+no authorization.
