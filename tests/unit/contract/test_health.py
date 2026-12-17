@@ -62,8 +62,14 @@ async def endless_body() -> AsyncIterator[bytes]:
 
 
 async def stalled_body() -> AsyncIterator[bytes]:
-    yield b" "
     await asyncio.sleep(BOUND_SECONDS * 100)
+    yield b""
+
+
+async def split_body() -> AsyncIterator[bytes]:
+    yield HEALTH_BODY[:5]
+    await asyncio.sleep(0.01)
+    yield HEALTH_BODY[5:]
 
 
 async def answer_only_without_a_query(request: Request) -> Response:
@@ -219,6 +225,14 @@ class TestCheck:
             with_credentials = mcp.url.replace("://", "://user:pw@", 1)
             async with asyncio.timeout(BOUND_SECONDS):
                 await Probe.check(with_credentials, TIMEOUT_SECONDS)
+
+    @pytest.mark.asyncio
+    async def test_returns_when_the_health_body_arrives_in_parts(self) -> None:
+        async with RestartableMcpServer() as mcp:
+            await mcp.stop()
+            await mcp.start(streaming(split_body()))
+            async with asyncio.timeout(BOUND_SECONDS):
+                await Probe.check(mcp.url, TIMEOUT_SECONDS)
 
     @pytest.mark.asyncio
     async def test_raises_when_the_body_is_longer_than_the_health_body(
