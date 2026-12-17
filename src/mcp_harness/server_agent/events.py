@@ -4,11 +4,9 @@ import asyncio
 from collections import deque
 from collections.abc import AsyncIterator
 from contextlib import aclosing
-from functools import partial
 from typing import Final, NoReturn, final
 
 import logfire
-from fastmcp import Client
 from fastmcp.client.transports import ClientTransport
 from fastmcp_events import EventOccurrence
 from opentelemetry.context import Context, attach, detach
@@ -60,7 +58,7 @@ class Listener[TransportT: ClientTransport]:
                         with logfire.span(
                             "event agent task {task_id}", task_id=occurrence.event_id
                         ):
-                            await self._session.call(partial(self._process, occurrence))
+                            await self._agent.process(self._session, occurrence)
                     finally:
                         detach(token)
         finally:
@@ -69,8 +67,3 @@ class Listener[TransportT: ClientTransport]:
     async def _announce[ClientT: ClientTransport](self, feed: Feed[ClientT]) -> None:
         await feed.wait_active()
         logfire.info("subscribed to {event_type}", event_type=TASK_CREATED)
-
-    async def _process[ClientT: ClientTransport](
-        self, occurrence: EventOccurrence, client: Client[ClientT]
-    ) -> None:
-        await self._agent.process(client, occurrence)

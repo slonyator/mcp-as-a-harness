@@ -1,5 +1,6 @@
 """Process one created task with a selected skill and hand its outcome back."""
 
+from functools import partial
 from typing import Final, final
 
 import logfire
@@ -87,10 +88,11 @@ class Agent:
         self._hand_back_seconds = hand_back_seconds
 
     async def process[TransportT: ClientTransport](
-        self, client: Client[TransportT], occurrence: EventOccurrence
+        self, session: Session[TransportT], occurrence: EventOccurrence
     ) -> None:
         """Run the created task and hand its outcome back to the server.
 
+        A lost skill read can repeat selection once on a fresh client.
         A successful run is handed back as its result, a failed run as its
         message. A hand-back the server rejects because the task is no longer
         waiting is a warning; any other tool error result on it is an error.
@@ -99,9 +101,15 @@ class Agent:
         runs the step, and the model, again.
 
         Raises:
+            UnavailableError: The session could not recover.
             MCPError: The server answered the hand-back with any other protocol
                 error, which ends the consumer.
         """
+        await session.call(partial(self._attempt, occurrence))
+
+    async def _attempt[TransportT: ClientTransport](
+        self, occurrence: EventOccurrence, client: Client[TransportT]
+    ) -> None:
         task_id = occurrence.event_id
         tool, arguments = await self._run(client, occurrence, task_id)
         try:

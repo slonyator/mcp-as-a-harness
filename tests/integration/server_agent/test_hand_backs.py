@@ -7,6 +7,7 @@ wired as its entry point wires it, with its expected outcomes installed.
 import asyncio
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
+from functools import partial
 from typing import Final
 
 import logfire
@@ -213,10 +214,14 @@ async def test_a_run_that_fails_with_an_uncaught_type_stays_an_error(
         telemetry.ExpectedOutcomes(entry.EXPECTED_OUTCOMES),
         tolerate_unclosed_push_stream(),
     ):
-        async with connect_agent(Instance.create()) as client:
+        mcp = Instance.create()
+        async with (
+            connect_agent(mcp) as client,
+            Session(partial(connect_agent, mcp), attempts=1) as session,
+        ):
             [(occurrence, _)] = await created_occurrences(client, ["Will fail."])
             with pytest.raises(UncaughtError):
-                await model.agent().process(client, occurrence)
+                await model.agent().process(session, occurrence)
     for span in run_spans(capfire):
         assert is_error(span)
 
