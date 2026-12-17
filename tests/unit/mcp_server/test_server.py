@@ -64,10 +64,16 @@ OUTCOME_LOGS = (
 )
 
 
+class OutputSchema(BaseModel):
+    type: str
+    required: set[str]
+    properties: dict[str, JsonValue]
+
+
 class Listing(BaseModel):
     description: str
     input_schema: dict[str, JsonValue]
-    output_schema: dict[str, JsonValue]
+    output_schema: OutputSchema
 
 
 def skills_client() -> Client[FastMCPTransport]:
@@ -139,8 +145,7 @@ class TestCreate:
         listing = Listing.model_validate(listed, from_attributes=True)
         assert listing.description == (
             "Summarize a text and extract three keywords from it.\n\n"
-            "A worker does this asynchronously, so the call runs as an MCP Task;\n"
-            "the result is a summary and exactly three keywords."
+            "A worker does the work asynchronously as an MCP Task."
         )
         assert listing.input_schema["properties"] == {
             "description": {
@@ -152,9 +157,9 @@ class TestCreate:
                 ),
             }
         }
-        assert listing.output_schema["type"] == "object"
-        assert listing.output_schema["required"] == ["summary", "keywords"]
-        assert listing.output_schema["properties"] == {
+        assert listing.output_schema.type == "object"
+        assert listing.output_schema.required == {"summary", "keywords"}
+        assert listing.output_schema.properties == {
             "summary": {"type": "string", "minLength": 1},
             "keywords": {
                 "type": "array",

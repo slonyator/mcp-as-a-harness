@@ -138,8 +138,7 @@ class Instance:
         ) -> TaskResult:
             """Summarize a text and extract three keywords from it.
 
-            A worker does this asynchronously, so the call runs as an MCP Task;
-            the result is a summary and exactly three keywords.
+            A worker does the work asynchronously as an MCP Task.
             """
             return await waiters.wait(description)
 
