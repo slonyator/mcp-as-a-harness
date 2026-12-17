@@ -137,3 +137,21 @@ async def test_a_server_that_never_answers_gets_503_at_the_deadline(
     assert_unavailable(response)
     assert health_records(capfire) == []
     assert error_records(capfire) == []
+
+
+async def test_a_health_request_with_an_empty_host_leaves_no_span(
+    capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with RestartableMcpServer() as mcp:
+        await mcp.stop()
+        await mcp.start(entry_point_app(monkeypatch))
+        app = served_by_entry_point(client_app(mcp), monkeypatch)
+        async with serving(app) as served:
+            health = await served.http.get("/health", headers={"host": ""})
+            other = await served.http.get("/tasks/health", headers={"host": ""})
+    assert health.status_code == 200
+    assert other.status_code != 200
+    assert health_records(capfire) == []
+    assert "GET /tasks/{task_id}" in [
+        span.name for span in capfire.exporter.exported_spans
+    ]

@@ -64,7 +64,7 @@ Each of them is an outage the client agent follows through, not a failure. So
 are a start or a tool listing the server lost or never answered, and every
 request answered `503`.
 """
-HEALTH_URL: Final = rf"^[^/]+://[^/]+{HEALTH_PATH}$"
+HEALTH_URL: Final = rf"^[^/]+://[^/]*{HEALTH_PATH}$"
 """The request URLs that Logfire leaves untraced: only the health route's."""
 SHUTDOWN_TIMEOUT_SECONDS: Final = 5
 """The server ends the event streams itself; this bounds any other request."""
