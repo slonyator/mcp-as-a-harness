@@ -9,7 +9,7 @@ and its rules. Read it before you edit the package.
 | `contract/upstream/` | Typed entry points to third-party APIs whose own signatures carry unknown types; the only place basedpyright allows them | `src/mcp_harness/contract/upstream/AGENTS.md` |
 | `telemetry.py` | Logfire configuration and the expected-outcome span processor shared by every service entry point | this file |
 | `client/` | HTTP service: turns posted text into MCP Tasks, follows them to their end and streams their outcomes | `src/mcp_harness/client/AGENTS.md` |
-| `mcp_server/` | The MCP server: task tools, events and the skill | `src/mcp_harness/mcp_server/AGENTS.md` |
+| `mcp_server/` | The MCP server: task tools, events and the skills | `src/mcp_harness/mcp_server/AGENTS.md` |
 | `server_agent/` | The event agent: processes each created task with the skill | `src/mcp_harness/server_agent/AGENTS.md` |
 
 ## Dependency rule
