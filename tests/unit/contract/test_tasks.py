@@ -183,3 +183,10 @@ class TestRead:
         skill = Skill.from_files({"SKILL.md": document})
 
         assert Instructions.read(skill) == "Do it.\nThen stop."
+
+    @pytest.mark.parametrize("body", ["", "\n \r\n\n"], ids=["none", "blank"])
+    def test_rejects_a_skill_without_instructions(self, body: str) -> None:
+        skill = Skill.from_files({"SKILL.md": skill_document(body)})
+
+        with pytest.raises(ValueError, match="'task-processing' has no instructions"):
+            _ = Instructions.read(skill)

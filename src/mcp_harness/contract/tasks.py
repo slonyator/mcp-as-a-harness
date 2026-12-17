@@ -113,7 +113,17 @@ class Instructions:
 
     @staticmethod
     def read(skill: Skill) -> str:
-        """Decode a skill's SKILL.md and return the body after its frontmatter."""
+        """Decode a skill's SKILL.md and return the body after its frontmatter.
+
+        Line endings are read as LF.
+
+        Raises:
+            ValueError: The body is empty or whitespace only.
+        """
         document = "\n".join(skill.files[SKILL_FILE].decode().splitlines())
         _, _, body = document.partition("\n---\n")
-        return body.strip()
+        instructions = body.strip()
+        if not instructions:
+            msg = f"skill {skill.name!r} has no instructions"
+            raise ValueError(msg)
+        return instructions
