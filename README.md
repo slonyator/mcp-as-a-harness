@@ -44,7 +44,7 @@ only `contract` and `telemetry`.
   SEP-2663, `io.modelcontextprotocol/tasks`) and Events extension
   (`fastmcp-events 4.2.6`, SEP-3415), with event push delivery over Streamable
   HTTP at `:8000/mcp`.
-- `GET :8000/health` answers `200` with `{"status": "ok"}` once the server
+- `GET :8000/health` answers `200` with `{"status":"ok"}` once the server
   accepts requests. Compose probes it and starts both agents only when the
   server is healthy. Compose also probes the client agent's `GET /health`.
 - All state lives in memory.
@@ -56,7 +56,7 @@ only `contract` and `telemetry`.
 | `POST /tasks` with `{"text": "..."}` | `201` with `{"task_id": "...", "reply": "..."}`, where `reply` is `null` when the model's reply failed after the Task started. Blank text is `422`. A run that starts no task is `502`, including one whose every start the server rejected. An MCP server that cannot be reached before a Task starts is `503`. |
 | `GET /tasks/{task_id}` | `200` with a snapshot containing `task_id`, `status` (`working\|completed\|failed\|cancelled`) and, when available, `result` (a summary and three keywords) or `error` (the failure message). Unknown ID is `404` and an unavailable MCP server is `503`. |
 | `DELETE /tasks/{task_id}` | `204` for a known Task, including one that has already ended. Unknown ID is `404` and an unavailable MCP server is `503`. |
-| `GET /health` | `200` with `{"status": "ok"}` when the MCP server answers its own `GET /health` within a 2 s deadline with no retry. Otherwise `503` with `{"detail": "MCP server unavailable"}`. A health request leaves no span or log. |
+| `GET /health` | `200` with `{"status":"ok"}` when the MCP server answers its own `GET /health` within a 2 s deadline with no retry. Otherwise `503` with `{"detail": "MCP server unavailable"}`. A health request leaves no span or log in Logfire. |
 | `GET /events` | Server-Sent Events with frames `task.completed\|task.failed\|task.cancelled`. Each `id` is the Task ID and `data` is the GET snapshot, so a failure carries `error`. The stream stays open through MCP outages, has no replay and ends when the client agent shuts down. |
 
 A Task cancelled while waiting for a processing slot never reaches the event
