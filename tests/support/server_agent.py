@@ -22,7 +22,7 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from mcp_harness.contract import TASK_CREATED, Session, TaskResult
 from mcp_harness.server_agent.events import Listener
-from mcp_harness.server_agent.tasks import Agent
+from mcp_harness.server_agent.tasks import Worker
 from tests.conftest import EVENT_TIMEOUT, InMemoryClient, listen
 from tests.support.client import logged_task_ids
 from tests.support.http_server import RestartableMcpServer
@@ -145,17 +145,17 @@ class RecordingModel:
             raise self.error
         return tool_call(info.output_tools[0].name, self.result.model_dump_json())
 
-    def agent(self, hold: asyncio.Event | None = None) -> Agent:
-        """An agent whose model is this recorder, answering once `hold` is set."""
+    def worker(self, hold: asyncio.Event | None = None) -> Worker:
+        """A worker whose model is this recorder, answering once `hold` is set."""
         if hold is None:
-            return Agent(FunctionModel(self), server=SERVER)
+            return Worker(FunctionModel(self), server=SERVER)
 
         async def held(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
             if selection(info, self.skill) is None:
                 _ = await hold.wait()
             return self(messages, info)
 
-        return Agent(FunctionModel(held), server=SERVER)
+        return Worker(FunctionModel(held), server=SERVER)
 
 
 def user_prompts(messages: Sequence[ModelMessage]) -> list[str]:
@@ -179,14 +179,16 @@ async def created_occurrences(
 
 
 @asynccontextmanager
-async def event_agent(mcp: RestartableMcpServer, agent: Agent) -> AsyncGenerator[None]:
+async def event_agent(
+    mcp: RestartableMcpServer, worker: Worker
+) -> AsyncGenerator[None]:
     """Run the event agent against `mcp` as its entry point wires it."""
     extensions = [EventsClientExtension(), SkillsClientExtension()]
     session = Session(partial(Session.http, mcp.url, *extensions), attempts=100)
 
     async def listen() -> None:
         async with session:
-            await Listener(session, agent).run()
+            await Listener(session, worker).run()
 
     running_listener = asyncio.create_task(listen())
     try:

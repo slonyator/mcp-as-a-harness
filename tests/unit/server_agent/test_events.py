@@ -22,7 +22,7 @@ from mcp_harness.contract import (
 )
 from mcp_harness.mcp_server import Instance
 from mcp_harness.server_agent.events import Listener
-from mcp_harness.server_agent.tasks import Agent
+from mcp_harness.server_agent.tasks import Worker
 from tests.conftest import (
     EVENT_TIMEOUT,
     InMemoryClient,
@@ -74,7 +74,7 @@ async def running(
     session = Session(partial(connect_agent, server), attempts=1)
     with tolerate_unclosed_push_stream():
         async with session, connect_agent(server) as client:
-            listener = Listener(session, model.agent())
+            listener = Listener(session, model.worker())
             task = asyncio.create_task(listener.run())
             await wait_for_logs(capfire, SUBSCRIBED, 1)
             yield client
@@ -154,7 +154,7 @@ class TestRun:
         server = Instance.create()
         with tolerate_unclosed_push_stream():
             async with Session(partial(connect_agent, server), attempts=1) as session:
-                listener = Listener(session, RecordingModel().agent())
+                listener = Listener(session, RecordingModel().worker())
                 task = asyncio.create_task(listener.run())
                 async with asyncio.timeout(EVENT_TIMEOUT):
                     _ = await created.wait()
@@ -176,7 +176,7 @@ class TestRun:
         monkeypatch.setattr(Subscription, "open", Rejecting)
         server = Instance.create()
         async with Session(partial(connect_agent, server), attempts=1) as session:
-            listener = Listener(session, RecordingModel().agent())
+            listener = Listener(session, RecordingModel().worker())
             with pytest.raises(
                 connection.PROTOCOL_ERROR, match="events/stream rejected"
             ):
@@ -211,7 +211,7 @@ class TestRun:
                 Session(partial(connect_agent, server), attempts=1) as session,
                 connect_agent(server) as client,
             ):
-                listener = Listener(session, Agent(FunctionModel(hang), server=SERVER))
+                listener = Listener(session, Worker(FunctionModel(hang), server=SERVER))
                 task = asyncio.create_task(listener.run())
                 await wait_for_logs(capfire, SUBSCRIBED, 1)
                 held = await start_task(client, "Held.")
@@ -278,7 +278,7 @@ class TestRun:
         session = Session(partial(connect_agent, server), attempts=1)
         with tolerate_unclosed_push_stream():
             async with session, connect_agent(server) as client:
-                listening = asyncio.create_task(Listener(session, model.agent()).run())
+                listening = asyncio.create_task(Listener(session, model.worker()).run())
                 async with asyncio.timeout(EVENT_TIMEOUT):
                     _ = await opened.wait()
                 tasks = [
@@ -312,7 +312,7 @@ class TestRun:
         session = Session(partial(connect_agent, server), attempts=1)
         with tolerate_unclosed_push_stream():
             async with session, connect_agent(server) as client:
-                listening = asyncio.create_task(Listener(session, model.agent()).run())
+                listening = asyncio.create_task(Listener(session, model.worker()).run())
                 await wait_for_logs(capfire, SUBSCRIBED, 1)
                 _ = await start_task(client, "Invalid.")
                 with pytest.raises(connection.PROTOCOL_ERROR, match="invalid"):

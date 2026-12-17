@@ -12,7 +12,7 @@ from fastmcp_events import EventOccurrence
 from opentelemetry.context import Context, attach, detach
 
 from mcp_harness.contract import TASK_CREATED, Feed, Session
-from mcp_harness.server_agent.tasks import Agent
+from mcp_harness.server_agent.tasks import Worker
 
 REMEMBERED_EVENTS: Final = 1_000
 """How many event ids the listener remembers to drop a replayed event.
@@ -26,10 +26,10 @@ reaches no further back, and this follows that size.
 class Listener[TransportT: ClientTransport]:
     """The single sequential reader of task.created, resuming from its cursor."""
 
-    def __init__(self, session: Session[TransportT], agent: Agent) -> None:
+    def __init__(self, session: Session[TransportT], worker: Worker) -> None:
         """Listen through `session`."""
         self._session = session
-        self._agent = agent
+        self._worker = worker
         self._seen = deque[str](maxlen=REMEMBERED_EVENTS)
 
     async def run(self) -> NoReturn:
@@ -58,7 +58,7 @@ class Listener[TransportT: ClientTransport]:
                         with logfire.span(
                             "event agent task {task_id}", task_id=occurrence.event_id
                         ):
-                            await self._agent.process(self._session, occurrence)
+                            await self._worker.process(self._session, occurrence)
                     finally:
                         detach(token)
         finally:

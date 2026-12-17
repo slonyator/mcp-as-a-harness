@@ -7,7 +7,7 @@ from fastapi import Depends, Request
 
 from mcp_harness.client.broadcast import Waits
 from mcp_harness.client.gateway import Snapshot, TaskServer
-from mcp_harness.client.tasks import Agent, Source
+from mcp_harness.client.tasks import Launcher, Source
 from mcp_harness.contract import Probe, UnavailableError
 
 PROBE_TIMEOUT_SECONDS: Final = 2
@@ -17,7 +17,7 @@ PROBE_TIMEOUT_SECONDS: Final = 2
 class State(TypedDict):
     """What the lifespan makes available to every request."""
 
-    agent: Agent
+    launcher: Launcher
     server: TaskServer
     url: Source
     waits: Waits
@@ -35,9 +35,9 @@ class Provider:
     """The dependencies that routes declare, each read from the request state."""
 
     @staticmethod
-    def agent(request: StateRequest) -> Agent:
-        """Return the agent that the lifespan entered."""
-        return request.state["agent"]
+    def launcher(request: StateRequest) -> Launcher:
+        """Return the launcher that the lifespan entered."""
+        return request.state["launcher"]
 
     @staticmethod
     def address(request: StateRequest) -> str:
@@ -70,7 +70,7 @@ class Provider:
         return waits.open()
 
 
-type AgentDep = Annotated[Agent, Depends(Provider.agent)]
+type LauncherDep = Annotated[Launcher, Depends(Provider.launcher)]
 type HealthDep = Annotated[None, Depends(Provider.health)]
 type TaskServerDep = Annotated[TaskServer, Depends(Provider.task_server)]
 type WaitsDep = Annotated[Waits, Depends(Provider.waits)]

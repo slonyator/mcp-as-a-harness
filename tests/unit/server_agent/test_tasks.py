@@ -120,7 +120,7 @@ class TestProcess:
         async with connected(server()) as (client, session):
             [(occurrence, task)] = await created_occurrences(client, [description])
             await session.call(lose_read)
-            await model.agent().process(session, occurrence)
+            await model.worker().process(session, occurrence)
             outcome = outcome_of(await ended(task))
         assert model.selection_prompts == [description, description]
         assert model.prompts == [description]
@@ -145,7 +145,7 @@ class TestProcess:
             [(occurrence, task)] = await created_occurrences(
                 client, ["Some text to summarize."]
             )
-            await model.agent().process(session, occurrence)
+            await model.worker().process(session, occurrence)
             outcome = outcome_of(await ended(task))
         assert model.instructions == [guided(SHIPPED_BODY)]
         assert model.prompts == ["Some text to summarize."]
@@ -181,7 +181,7 @@ class TestProcess:
         model = RecordingModel()
         async with connected(server()) as (client, session):
             [(occurrence, task)] = await created_occurrences(client, [description])
-            await model.agent().process(session, occurrence)
+            await model.worker().process(session, occurrence)
             _ = await ended(task)
         assert model.prompts == [description]
         assert model.instructions == [guided(SHIPPED_BODY)]
@@ -193,7 +193,7 @@ class TestProcess:
         model = RecordingModel(skill="unlisted-skill")
         async with connected(server()) as (client, session):
             [(occurrence, task)] = await created_occurrences(client, ["Unlisted."])
-            await model.agent().process(session, occurrence)
+            await model.worker().process(session, occurrence)
             outcome = outcome_of(await ended(task))
         assert outcome.is_error
         assert "exceeded max retries" in outcome.text
@@ -212,7 +212,7 @@ class TestProcess:
             [(occurrence, task)] = await created_occurrences(client, ["Malformed."])
             update: dict[str, JsonValue] = {"data": {}}
             malformed = occurrence.model_copy(update=update)
-            await RecordingModel().agent().process(session, malformed)
+            await RecordingModel().worker().process(session, malformed)
             outcome = outcome_of(await ended(task))
         [failed] = logs(capfire, "task failed {task_id}")
         assert attribute(failed, "task_id") == occurrence.event_id
@@ -224,7 +224,7 @@ class TestProcess:
     ) -> None:
         async with connected(refusing_server()) as (client, session):
             [(occurrence, _)] = await created_occurrences(client, ["Refused."])
-            await RecordingModel().agent().process(session, occurrence)
+            await RecordingModel().worker().process(session, occurrence)
         [errored] = logs(capfire, "hand-back errored {task_id}")
         assert attribute(errored, "logfire.level_num") == ERROR_LEVEL
         assert attribute(errored, "task_id") == occurrence.event_id

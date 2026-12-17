@@ -62,7 +62,7 @@ async def test_a_server_restart_under_the_event_agent_is_a_warning(
     ):
         async with (
             RestartableMcpServer() as mcp,
-            event_agent(mcp, RecordingModel().agent()),
+            event_agent(mcp, RecordingModel().worker()),
         ):
             await wait_for_logs(capfire, "subscribed to {event_type}", 1)
             first = await started(mcp, "Before the restart.")

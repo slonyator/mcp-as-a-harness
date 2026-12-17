@@ -104,7 +104,7 @@ async def rig(
         if instrument:
             _ = logfire.instrument_fastapi(client)
         async with (
-            event_agent(mcp, model.agent(gate)),
+            event_agent(mcp, model.worker(gate)),
             serving(client) as served,
         ):
             yield Rig(mcp, served, polls, held, errors, gate, model)

@@ -25,7 +25,7 @@ from mcp_harness import telemetry
 from mcp_harness.client import __main__ as client_entry
 from mcp_harness.mcp_server import __main__ as mcp_entry
 from mcp_harness.server_agent import __main__ as agent_entry
-from mcp_harness.server_agent.tasks import Agent as TaskAgent
+from mcp_harness.server_agent.tasks import Worker
 from tests.spans import is_error
 from tests.support.server_agent import TASK_SKILL, selection
 
@@ -98,10 +98,10 @@ def run_child(service: str, port: int) -> None:
             client_entry.main()
         else:
 
-            def held_agent(_model: str, *, server: str) -> TaskAgent:
-                return TaskAgent(FunctionModel(hold_model), server=server)
+            def held_worker(_model: str, *, server: str) -> Worker:
+                return Worker(FunctionModel(hold_model), server=server)
 
-            patch.setattr(agent_entry, "Agent", held_agent)
+            patch.setattr(agent_entry, "Worker", held_worker)
             agent_entry.main()
 
 

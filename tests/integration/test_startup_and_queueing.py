@@ -175,7 +175,7 @@ async def test_a_task_submitted_before_the_worker_subscribed_is_never_processed(
     async with client_and_server() as (mcp, served, stream):
         cold = await post(served, "Cold.")
         await wait_created(capfire, cold)
-        async with event_agent(mcp, model.agent()):
+        async with event_agent(mcp, model.worker()):
             await wait_for_logs(capfire, SUBSCRIBED, 1)
             warm = await post(served, "Warm.")
             first = await stream.next_event()
@@ -207,7 +207,7 @@ async def test_tasks_that_expire_behind_a_held_worker_fail_and_the_worker_goes_o
     gate = asyncio.Event()
     async with (
         client_and_server() as (mcp, served, stream),
-        event_agent(mcp, model.agent(gate)),
+        event_agent(mcp, model.worker(gate)),
     ):
         await wait_for_logs(capfire, SUBSCRIBED, 1)
         slow = await post(served, "Slow.")

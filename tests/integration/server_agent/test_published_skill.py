@@ -15,7 +15,7 @@ from mcp_harness import telemetry
 from mcp_harness.contract import SKILL_FILE, Session
 from mcp_harness.mcp_server.server import SKILLS_DIR
 from mcp_harness.server_agent import __main__ as entry
-from mcp_harness.server_agent.tasks import Agent
+from mcp_harness.server_agent.tasks import Worker
 from tests.conftest import tolerate_unclosed_push_stream
 from tests.spans import (
     descends_from,
@@ -89,13 +89,13 @@ async def publishing(
     monkeypatch: pytest.MonkeyPatch,
     skills: Path,
     body: str,
-    agent: Agent,
+    worker: Worker,
 ) -> AsyncGenerator[RestartableMcpServer]:
-    """Serve an MCP server whose skill has `body`, to the subscribed agent."""
+    """Serve an MCP server whose skill has `body`, to the subscribed worker."""
     publish_skill(skills, TASK_SKILL, body)
     monkeypatch.setattr("mcp_harness.mcp_server.server.SKILLS_DIR", skills)
     with tolerate_unclosed_push_stream():
-        async with RestartableMcpServer() as mcp, event_agent(mcp, agent):
+        async with RestartableMcpServer() as mcp, event_agent(mcp, worker):
             await wait_for_logs(capfire, SUBSCRIBED, 1)
             yield mcp
 
@@ -137,7 +137,7 @@ async def test_the_selected_skill_guides_the_model(
     with tolerate_unclosed_push_stream():
         async with (
             RestartableMcpServer() as mcp,
-            event_agent(mcp, model.agent()),
+            event_agent(mcp, model.worker()),
             Session.http(mcp.url, SkillsClientExtension()) as client,
         ):
             await wait_for_logs(capfire, SUBSCRIBED, 1)
@@ -206,7 +206,9 @@ async def test_the_model_is_instructed_by_the_published_skill(
 ) -> None:
     model = RecordingModel()
     async with (
-        publishing(capfire, monkeypatch, tmp_path, f"\n{body}\n", model.agent()) as mcp,
+        publishing(
+            capfire, monkeypatch, tmp_path, f"\n{body}\n", model.worker()
+        ) as mcp,
         Session.http(mcp.url) as client,
     ):
         task = await start_task(client, "Some text.")
@@ -229,7 +231,7 @@ async def test_a_skill_without_instructions_fails_the_task_before_the_model(
     model = RecordingModel()
     publish_skill(tmp_path, CONVERSATION_SKILL, "Good.")
     async with (
-        publishing(capfire, monkeypatch, tmp_path, "\n  \n", model.agent()) as mcp,
+        publishing(capfire, monkeypatch, tmp_path, "\n  \n", model.worker()) as mcp,
         Session.http(mcp.url) as client,
     ):
         task = await start_task(client, "Some text.")
@@ -268,7 +270,7 @@ async def test_a_server_without_skills_fails_the_task_before_any_model(
     with tolerate_unclosed_push_stream():
         async with (
             RestartableMcpServer() as mcp,
-            event_agent(mcp, model.agent()),
+            event_agent(mcp, model.worker()),
             Session.http(mcp.url) as client,
         ):
             await wait_for_logs(capfire, SUBSCRIBED, 1)
@@ -291,7 +293,7 @@ async def test_a_running_agent_follows_a_newly_published_version(
     model = RecordingModel()
     with telemetry.ExpectedOutcomes(entry.EXPECTED_OUTCOMES):
         async with publishing(
-            capfire, monkeypatch, tmp_path, "Version one.", model.agent()
+            capfire, monkeypatch, tmp_path, "Version one.", model.worker()
         ) as mcp:
             first = await started(mcp, "First.")
             await wait_for_completed(capfire, first)

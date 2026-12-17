@@ -22,7 +22,7 @@ from mcp_harness.contract import (
 )
 from mcp_harness.server_agent.events import Listener
 from mcp_harness.server_agent.settings import InvalidError, Settings
-from mcp_harness.server_agent.tasks import TASK_ERRORS, Agent
+from mcp_harness.server_agent.tasks import TASK_ERRORS, Worker
 
 EXPECTED_OUTCOMES: Final = (
     telemetry.Outcome("events/stream", "-32000"),
@@ -67,7 +67,7 @@ def main() -> None:
     logfire.instrument_pydantic_ai()
     try:
         settings = Settings.load(os.environ)
-        agent = Agent(settings.model, server=settings.mcp_url)
+        worker = Worker(settings.model, server=settings.mcp_url)
     except (InvalidError, UserError) as error:
         raise SystemExit(str(error)) from error
 
@@ -78,7 +78,7 @@ def main() -> None:
     )
 
     async def listen() -> None:
-        await _Stoppable(session, agent).run()
+        await _Stoppable(session, worker).run()
 
     try:
         with telemetry.ExpectedOutcomes(EXPECTED_OUTCOMES):
@@ -97,9 +97,9 @@ class _Stoppable[TransportT: ClientTransport]:
     propagates, and the signal handler is removed on the way out.
     """
 
-    def __init__(self, session: Session[TransportT], agent: Agent) -> None:
+    def __init__(self, session: Session[TransportT], worker: Worker) -> None:
         self._session = session
-        self._agent = agent
+        self._worker = worker
         self._stopping = False
 
     async def run(self) -> None:
@@ -121,7 +121,7 @@ class _Stoppable[TransportT: ClientTransport]:
 
     async def _listen(self) -> None:
         async with self._session:
-            await Listener(self._session, self._agent).run()
+            await Listener(self._session, self._worker).run()
 
 
 if __name__ == "__main__":

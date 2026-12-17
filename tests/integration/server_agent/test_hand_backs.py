@@ -23,7 +23,7 @@ from mcp_harness import telemetry
 from mcp_harness.contract import Session, TaskResult, connection
 from mcp_harness.mcp_server import Instance
 from mcp_harness.server_agent import __main__ as entry
-from mcp_harness.server_agent.tasks import Agent
+from mcp_harness.server_agent.tasks import Worker
 from tests.conftest import tolerate_unclosed_push_stream
 from tests.spans import (
     descends_from,
@@ -149,9 +149,9 @@ def error_names(capfire: CaptureLogfire) -> list[str]:
 
 @asynccontextmanager
 async def serving(
-    capfire: CaptureLogfire, agent: Agent, fault: Fault | None = None
+    capfire: CaptureLogfire, worker: Worker, fault: Fault | None = None
 ) -> AsyncGenerator[RestartableMcpServer]:
-    """Serve an MCP server, with `fault` on its first hand-back, to the agent."""
+    """Serve an MCP server, with `fault` on its first hand-back, to the worker."""
     with (
         telemetry.ExpectedOutcomes(entry.EXPECTED_OUTCOMES),
         tolerate_unclosed_push_stream(),
@@ -160,7 +160,7 @@ async def serving(
             if fault is not None:
                 await mcp.stop()
                 await mcp.start(faulty_app(fault))
-            async with event_agent(mcp, agent):
+            async with event_agent(mcp, worker):
                 await wait_for_logs(capfire, "subscribed to {event_type}", 1)
                 yield mcp
 
@@ -179,7 +179,7 @@ async def test_a_failed_run_is_handed_back_and_exports_one_error(
 ) -> None:
     model = RecordingModel(fail_on="Will fail.", error=error)
     async with (
-        serving(capfire, model.agent()) as mcp,
+        serving(capfire, model.worker()) as mcp,
         Session.http(mcp.url) as client,
     ):
         task = await start_task(client, "Will fail.")
@@ -221,7 +221,7 @@ async def test_a_run_that_fails_with_an_uncaught_type_stays_an_error(
         ):
             [(occurrence, _)] = await created_occurrences(client, ["Will fail."])
             with pytest.raises(UncaughtError):
-                await model.agent().process(session, occurrence)
+                await model.worker().process(session, occurrence)
     for span in run_spans(capfire):
         assert is_error(span)
 
@@ -239,7 +239,7 @@ async def test_a_failed_selection_is_one_error_and_the_next_task_succeeds(
         return model(messages, info)
 
     async with (
-        serving(capfire, Agent(FunctionModel(answer), server=SERVER)) as mcp,
+        serving(capfire, Worker(FunctionModel(answer), server=SERVER)) as mcp,
         Session.http(mcp.url) as client,
     ):
         task = await start_task(client, "First.")
@@ -293,11 +293,11 @@ async def test_an_unreachable_server_is_a_warning_and_the_agent_continues(
         tolerate_unclosed_push_stream(),
     ):
         async with RestartableMcpServer() as mcp:
-            agent = Agent(
+            worker = Worker(
                 FunctionModel(stop_on_first_prompt(mcp, model, stop=True)),
                 server=SERVER,
             )
-            async with event_agent(mcp, agent):
+            async with event_agent(mcp, worker):
                 await wait_for_logs(capfire, "subscribed to {event_type}", 1)
                 first = await started(mcp, "First.")
                 await wait_for_logs(capfire, "hand-back failed {task_id}", 1)
@@ -332,15 +332,15 @@ async def test_a_lost_hand_back_is_a_warning_and_the_task_keeps_its_result(
     warned: tuple[str, ...],
 ) -> None:
     model = RecordingModel()
-    agent = (
-        model.agent()
+    worker = (
+        model.worker()
         if hand_back_seconds is None
-        else Agent(
+        else Worker(
             FunctionModel(model), server=SERVER, hand_back_seconds=hand_back_seconds
         )
     )
     async with (
-        serving(capfire, agent, fault) as mcp,
+        serving(capfire, worker, fault) as mcp,
         Session.http(mcp.url) as client,
     ):
         task = await start_task(client, "First.")
@@ -372,7 +372,7 @@ async def test_a_rejected_hand_back_is_a_warning(capfire: CaptureLogfire) -> Non
         return model(messages, info)
 
     async with (
-        serving(capfire, Agent(FunctionModel(held), server=SERVER)) as mcp,
+        serving(capfire, Worker(FunctionModel(held), server=SERVER)) as mcp,
         Session.http(mcp.url) as client,
     ):
         task = await start_task(client)
@@ -396,7 +396,7 @@ async def test_another_tool_error_on_a_hand_back_stays_an_error(
     capfire: CaptureLogfire,
 ) -> None:
     async with (
-        serving(capfire, RecordingModel().agent()) as mcp,
+        serving(capfire, RecordingModel().worker()) as mcp,
         Session.http(mcp.url) as client,
     ):
         refused = await hand_back_failure(client, "no-such-task", "")
@@ -411,7 +411,7 @@ async def test_a_server_error_response_on_a_hand_back_stays_an_error(
 ) -> None:
     model = RecordingModel()
     async with (
-        serving(capfire, model.agent(), Fault.FAIL) as mcp,
+        serving(capfire, model.worker(), Fault.FAIL) as mcp,
         Session.http(mcp.url) as client,
     ):
         task = await start_task(client, "First.")
