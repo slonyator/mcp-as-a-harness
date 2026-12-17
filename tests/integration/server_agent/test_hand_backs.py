@@ -42,6 +42,7 @@ from tests.support.server_agent import (
     connect_agent,
     created_occurrences,
     event_agent,
+    selection,
     started,
     stop_on_first_prompt,
     wait_for_completed,
@@ -292,7 +293,8 @@ async def test_a_rejected_hand_back_is_a_warning(capfire: CaptureLogfire) -> Non
     model = RecordingModel()
 
     async def held(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
-        _ = await gate.wait()
+        if selection(info, model.skill) is None:
+            _ = await gate.wait()
         return model(messages, info)
 
     async with (

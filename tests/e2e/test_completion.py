@@ -4,9 +4,9 @@ import asyncio
 import logging
 import re
 
-from mcp_harness.contract import SKILL_URI
 from tests.e2e.client_api import following, read_task
 from tests.e2e.stack import LLM_TIMEOUT, STACK_MARKS, TEXT, Stack, logs
+from tests.support.server_agent import TASK_SKILL, skill_uri
 
 pytestmark = list(STACK_MARKS)
 LOGGER = logging.getLogger(__name__)
@@ -38,7 +38,7 @@ async def test_completed_task_has_summary_and_three_keywords(stack: Stack) -> No
     expected = (
         f"task created {task_id}",
         f"event received task.created {task_id}",
-        f"skill loaded {SKILL_URI} for {task_id}",
+        f"skill loaded {skill_uri(TASK_SKILL)} for {task_id}",
         f"agent run {task_id}",
         f"task completed {task_id}",
         f"task result {task_id}",

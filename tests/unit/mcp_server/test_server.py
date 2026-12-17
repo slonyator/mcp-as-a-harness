@@ -22,8 +22,6 @@ from mcp_harness.contract import (
     PROCESS_TASK,
     PROTOCOL_ERROR,
     SKILL_FILE,
-    SKILL_NAME,
-    SKILL_URI,
     TASK_CREATED,
     Payload,
     TaskCreated,
@@ -42,6 +40,7 @@ from tests.spans import (
     server_span,
     span_context,
 )
+from tests.support.server_agent import CONVERSATION_SKILL, TASK_SKILL, skill_uri
 from tests.support.tasks import (
     RESULT,
     TEXT,
@@ -52,8 +51,6 @@ from tests.support.tasks import (
     start_task,
 )
 
-CONVERSATION_NAME = "conversation-processing"
-CONVERSATION_URI = f"skill://{CONVERSATION_NAME}/{SKILL_FILE}"
 RESULT_ONE = TaskResult(summary="One sentence.", keywords=["x", "y", "z"])
 RESULT_TWO = TaskResult(summary="Another one.", keywords=["p", "q", "r"])
 CREATED_LOG = "task created {task_id}"
@@ -530,8 +527,8 @@ class TestCreate:
 
         listed = {skill.uri: skill.frontmatter for skill in skills}
         assert {uri: frontmatter.name for uri, frontmatter in listed.items()} == {
-            SKILL_URI: SKILL_NAME,
-            CONVERSATION_URI: CONVERSATION_NAME,
+            skill_uri(TASK_SKILL): TASK_SKILL,
+            skill_uri(CONVERSATION_SKILL): CONVERSATION_SKILL,
         }
         descriptions = [frontmatter.description for frontmatter in listed.values()]
         assert all(descriptions)
@@ -540,8 +537,11 @@ class TestCreate:
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
         ("name", "uri"),
-        [(SKILL_NAME, SKILL_URI), (CONVERSATION_NAME, CONVERSATION_URI)],
-        ids=[SKILL_NAME, CONVERSATION_NAME],
+        [
+            (TASK_SKILL, skill_uri(TASK_SKILL)),
+            (CONVERSATION_SKILL, skill_uri(CONVERSATION_SKILL)),
+        ],
+        ids=[TASK_SKILL, CONVERSATION_SKILL],
     )
     async def test_serves_the_shipped_skill_file(self, name: str, uri: str) -> None:
         client = skills_client()

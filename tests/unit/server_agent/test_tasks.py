@@ -12,7 +12,7 @@ from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.util.types import AttributeValue
 from pydantic import JsonValue
 
-from mcp_harness.contract import COMPLETE_TASK, SKILL_URI, TaskResult
+from mcp_harness.contract import COMPLETE_TASK, TaskResult
 from mcp_harness.mcp_server import Instance
 from mcp_harness.mcp_server.server import SKILLS_DIR
 from tests.conftest import EVENT_TIMEOUT
@@ -21,15 +21,17 @@ from tests.support.server_agent import (
     HOST_POLICY,
     RESULT,
     SERVER,
+    TASK_SKILL,
     RecordingModel,
     connect_agent,
     created_occurrences,
     guided,
+    skill_uri,
 )
 from tests.support.tasks import ended, outcome_of
 
 SHIPPED_BODY = (
-    (SKILLS_DIR / "task-processing" / "SKILL.md")
+    (SKILLS_DIR / TASK_SKILL / "SKILL.md")
     .read_text(encoding="utf-8")
     .split("\n---\n", 1)[1]
     .strip()
@@ -105,7 +107,7 @@ class TestProcess:
         [loaded] = logs(capfire, "skill loaded {skill_uri} for {task_id}")
         assert (
             attribute(loaded, "logfire.msg")
-            == f"skill loaded {SKILL_URI} for {task_id}"
+            == f"skill loaded {skill_uri(TASK_SKILL)} for {task_id}"
         )
         assert attribute(loaded, "skill_server") == SERVER
         assert attribute(loaded, "task_id") == task_id

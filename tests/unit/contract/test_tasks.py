@@ -11,7 +11,6 @@ from mcp_harness.contract import (
     COMPLETE_TASK,
     FAIL_TASK,
     PROCESS_TASK,
-    SKILL_NAME,
     TASK_CREATED,
     Instructions,
     Payload,
@@ -29,13 +28,14 @@ from tests.conftest import (
     listen,
     wait_until_active,
 )
+from tests.support.server_agent import TASK_SKILL
 from tests.support.tasks import ended, hand_back, outcome_of
 
 RESULT = TaskResult(summary="One sentence.", keywords=["a", "b", "c"])
 
 
 def skill_document(body: str) -> str:
-    return f"---\nname: {SKILL_NAME}\ndescription: Summarize.\n---\n{body}"
+    return f"---\nname: {TASK_SKILL}\ndescription: Summarize.\n---\n{body}"
 
 
 class Unrelated(BaseModel):

@@ -8,7 +8,7 @@ from typing import Final
 import pytest
 from logfire.testing import CaptureLogfire
 
-from mcp_harness.contract import SKILL_FILE, SKILL_NAME, Session
+from mcp_harness.contract import SKILL_FILE, Session
 from mcp_harness.server_agent.tasks import Agent
 from tests.conftest import tolerate_unclosed_push_stream
 from tests.spans import descends_from, error_records, exception_types, logs
@@ -17,6 +17,7 @@ from tests.support.http_server import RestartableMcpServer
 from tests.support.server_agent import (
     HOST_POLICY,
     RESULT,
+    TASK_SKILL,
     RecordingModel,
     event_agent,
     guided,
@@ -60,9 +61,9 @@ async def publishing(
     agent: Agent,
 ) -> AsyncGenerator[RestartableMcpServer]:
     """Serve an MCP server whose skill has `body`, to the subscribed agent."""
-    folder = skills / SKILL_NAME
+    folder = skills / TASK_SKILL
     folder.mkdir()
-    frontmatter = f"---\nname: {SKILL_NAME}\ndescription: Published.\n---\n"
+    frontmatter = f"---\nname: {TASK_SKILL}\ndescription: Published.\n---\n"
     _ = (folder / SKILL_FILE).write_text(frontmatter + body, encoding="utf-8")
     monkeypatch.setattr("mcp_harness.mcp_server.server.SKILLS_DIR", skills)
     with tolerate_unclosed_push_stream():
@@ -125,7 +126,7 @@ async def test_a_skill_without_instructions_fails_the_task_before_the_model(
         await wait_for_logs(capfire, EVENT_TASK, 1)
     assert model.prompts == []
     assert outcome.is_error
-    assert outcome.text == f"skill {SKILL_NAME!r} has no instructions"
+    assert outcome.text == f"skill {TASK_SKILL!r} has no instructions"
     assert_flow(capfire, task.task_id, (CREATED, RECEIVED, FAILED, ERRORED))
     [root] = logs(capfire, EVENT_TASK)
     [failed] = error_records(capfire)
