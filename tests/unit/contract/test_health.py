@@ -1,4 +1,5 @@
 import asyncio
+import gzip
 from collections.abc import AsyncIterator
 
 import pytest
@@ -47,6 +48,14 @@ async def answer_only_to_identity_encoding(request: Request) -> Response:
     if request.headers.get("accept-encoding") != "identity":
         return Response(status_code=400)
     return Response(HEALTH_BODY, media_type="application/json")
+
+
+ENCODED_BODIES = {
+    "valid": gzip.compress(HEALTH_BODY),
+    "without_trailer": gzip.compress(HEALTH_BODY)[:-8],
+    "trailing_garbage": gzip.compress(HEALTH_BODY) + b"garbage",
+    "unexpected_second_stream": gzip.compress(HEALTH_BODY) + gzip.compress(b"x"),
+}
 
 
 class TestCheck:
@@ -145,6 +154,26 @@ class TestCheck:
             )
             async with asyncio.timeout(BOUND_SECONDS):
                 await Probe.check(mcp.url, TIMEOUT_SECONDS)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("encoded", ENCODED_BODIES.values(), ids=ENCODED_BODIES)
+    async def test_raises_when_the_answer_is_content_encoded(
+        self, encoded: bytes
+    ) -> None:
+        async with RestartableMcpServer() as mcp:
+            await mcp.stop()
+            await mcp.start(
+                answering(
+                    Response(
+                        encoded,
+                        headers={"content-encoding": "gzip"},
+                        media_type="application/json",
+                    )
+                )
+            )
+            with pytest.raises(UnavailableError):
+                async with asyncio.timeout(BOUND_SECONDS):
+                    await Probe.check(mcp.url, TIMEOUT_SECONDS)
 
     @pytest.mark.asyncio
     async def test_raises_when_the_url_is_malformed(self) -> None:

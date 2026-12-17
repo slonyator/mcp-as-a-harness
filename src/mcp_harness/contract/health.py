@@ -28,6 +28,9 @@ class Probe:
         The probed URL is the origin of `url` plus the health path; the path,
         query and fragment of `url` are dropped.
 
+        The request asks for the identity encoding, and an answer with any other
+        content encoding is unavailable, so the body compared is the wire body.
+
         Raises:
             UnavailableError: `url` is malformed, the exchange failed or outlasted
                 `timeout_seconds`, or the answer is not a 200 with the health
@@ -44,5 +47,10 @@ class Probe:
                 )
         except (httpx2.InvalidURL, httpx2.RequestError, TimeoutError) as error:
             raise UnavailableError from error
-        if response.status_code != HTTPStatus.OK or response.content != HEALTH_BODY:
+        encoding = response.headers.get("Content-Encoding", "identity")
+        if (
+            response.status_code != HTTPStatus.OK
+            or encoding.strip().lower() != "identity"
+            or response.content != HEALTH_BODY
+        ):
             raise UnavailableError
