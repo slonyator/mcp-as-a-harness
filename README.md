@@ -1,7 +1,7 @@
 # MCP Harness
 
 A minimal demo of MCP-native agent collaboration: the MCP server exposes tools,
-events and a skill to agents, rather than exposing agents as tools. It follows
+events and skills to agents, rather than exposing agents as tools. It follows
 Philipp Schmid's [Why I'm Bullish on MCP for 2027](https://www.philschmid.de/mcp-2027).
 
 ## Architecture
@@ -11,7 +11,7 @@ flowchart LR
     U[User] -->|HTTP| C[Client Agent]
     C -->|"process_task as an MCP Task; tasks/get, tasks/cancel"| M[MCP Server]
     M -->|task.created| S[Server / Event Agent]
-    S -->|complete_task / fail_task, skill discovery| M
+    S -->|complete_task / fail_task, skills/list, skills/get| M
 ```
 
 - **`client-agent`** is a FastAPI app. Its PydanticAI agent can only call
@@ -19,10 +19,11 @@ flowchart LR
   service follows every Task it starts to its end and streams the outcomes
   to `/events`.
 - **`mcp-server`** runs `process_task` as an MCP Task in an in-memory Docket
-  store with 10 processing slots. It emits `task.created`, serves the skill
+  store with 10 processing slots. It emits `task.created`, serves the skills
   and takes results back through `complete_task` or `fail_task`.
-- **`server-agent`** subscribes to `task.created`, loads the skill over MCP,
-  runs a PydanticAI agent on the event's description and hands the outcome back.
+- **`server-agent`** subscribes to `task.created`, lists the skills over MCP,
+  has its model select one, reads it, runs a PydanticAI agent on the event's
+  description and hands the outcome back.
 
 Both agents are MCP clients only. There are no direct agent-to-agent calls and
 no `invoke_agent` tool. `tach` enforces that the three service modules import
@@ -38,9 +39,10 @@ only `contract` and `telemetry`.
 
 - The MCP event `task.created` carries `{task_id, description}`. Its `event_id`
   equals `task_id`, and the MCP Task ID is the only work ID.
-- Skill `task-processing` at `skill://task-processing/SKILL.md` asks for a
-  one-sentence summary and exactly three keywords.
-- The server uses the experimental Tasks extension (`fastmcp-tasks`,
+- Skills `task-processing` and `conversation-processing`, at
+  `skill://{name}/SKILL.md`, each ask for a one-sentence summary and exactly
+  three keywords.
+- The server uses the Tasks extension (`fastmcp-tasks`,
   `io.modelcontextprotocol/tasks`) and Events extension (`fastmcp-events`),
   with event push delivery over Streamable HTTP at `:8000/mcp`.
 - `GET :8000/health` answers `200` with `{"status":"ok"}` once the server
@@ -59,7 +61,7 @@ only `contract` and `telemetry`.
 
 | Request | Response |
 |---|---|
-| `POST /tasks` with `{"text": "..."}` | `201` with `{"task_id": "...", "reply": "..."}`, where `reply` is `null` when the model's reply failed after the Task started. Blank text is `422`. A run that starts no task is `502`, including one whose every start the server rejected. An MCP server that cannot be reached before a Task starts is `503`. |
+| `POST /tasks` with `{"text": "..."}` | `201` with `{"task_id": "...", "reply": "..."}`, where `reply` is `null` when the model's reply failed after the Task started. Blank text is `422`. A run that starts no task is `502`, including one whose every start the server rejected. A model error before any start is `500`. An MCP server that cannot be reached before a Task starts is `503`. |
 | `GET /tasks/{task_id}` | `200` with a snapshot containing `task_id`, `status` (`working\|completed\|failed\|cancelled`) and, when available, `result` (a summary and three keywords) or `error` (the failure message). Unknown ID is `404` and an unavailable MCP server is `503`. |
 | `DELETE /tasks/{task_id}` | `204` for a known Task, including one that has already ended. Unknown ID is `404` and an unavailable MCP server is `503`. |
 | `GET /health` | `200` with `{"status":"ok"}` when the MCP server answers its own `GET /health` within a 2 s deadline with no retry. Otherwise `503` with `{"detail": "MCP server unavailable"}`. A health request leaves no span or log in Logfire. |
@@ -108,3 +110,8 @@ Clean up with `docker compose down --rmi local`.
 
 `make check` runs every offline check; `AGENTS.md` and `tests/AGENTS.md` cover
 development and the test tiers.
+
+[`REFERENCES.md`](REFERENCES.md) lists the sources the demo builds on.
+
+Non-goals: Code Mode, MCP Apps, OAuth deployment, webhook delivery, a database
+and multimodal content.
