@@ -32,10 +32,10 @@ from tests.support.client import (
     logged_task_ids,
     wait_for_logs,
 )
-from tests.support.following import post, serving_server
+from tests.support.following import FAILED_LOG, post, serving_server
 from tests.support.http_server import RestartableMcpServer
 from tests.support.server_agent import RESULT, RecordingModel, event_agent
-from tests.support.tasks import wait_created
+from tests.support.tasks import CREATED, wait_created
 
 pytestmark = pytest.mark.asyncio
 BOUND_SECONDS: Final = 60.0
@@ -43,10 +43,8 @@ BOUND_SECONDS: Final = 60.0
 
 EXPIRED: Final = f"no result within {BOUND_SECONDS:g}s"
 SUBSCRIBED: Final = "subscribed to {event_type}"
-CREATED: Final = "task created {task_id}"
 TIMED_OUT: Final = "task timed out {task_id}"
 WAIT: Final = "task wait {task_id}"
-FAILED: Final = "task result failed {task_id}"
 RECEIVED: Final = "event received {event_type} {task_id}"
 EVENT_TASK: Final = "event agent task {task_id}"
 REJECTED: Final = "hand-back rejected {task_id}"
@@ -79,7 +77,11 @@ class Deadlines:
         monkeypatch.setattr(asyncio, "timeout", recording)
 
     async def expire_oldest(self) -> None:
-        """Expire the oldest armed bound that has not expired yet."""
+        """Expire the oldest armed bound whose scope has not expired.
+
+        The scope of a Task that ended normally still counts as live, and
+        rescheduling it raises.
+        """
         async with self._arm(EVENT_TIMEOUT):
             while not (live := [scope for scope in self._armed if not scope.expired()]):
                 self._recorded.clear()
@@ -130,7 +132,7 @@ def assert_expired(capfire: CaptureLogfire, task_id: str) -> None:
     created = record(capfire, CREATED, task_id)
     timed_out = record(capfire, TIMED_OUT, task_id)
     wait = record(capfire, WAIT, task_id)
-    result = record(capfire, FAILED, task_id)
+    result = record(capfire, FAILED_LOG, task_id)
     assert [level(log) for log in (created, timed_out, result)] == [INFO, WARN, WARN]
     assert timed_out.parent == created.parent
     assert wait.parent is None
@@ -179,12 +181,12 @@ async def test_a_task_submitted_before_the_worker_subscribed_is_never_processed(
             first = await stream.next_event()
             waiting = await served.http.get(f"/tasks/{cold}")
             assert (first["event"], first["id"]) == ("task.completed", warm)
-            assert Snapshot.model_validate_json(waiting.content) == Snapshot(
-                task_id=cold, status="working"
-            )
             await deadlines.expire_oldest()
             second = await stream.next_event()
             await wait_for_logs(capfire, EVENT_TASK, 1)
+    assert Snapshot.model_validate_json(waiting.content) == Snapshot(
+        task_id=cold, status="working"
+    )
     assert (second["event"], second["id"]) == ("task.failed", cold)
     assert Snapshot.model_validate_json(second["data"]) == failed(cold)
     assert Snapshot.model_validate_json(first["data"]) == Snapshot(
