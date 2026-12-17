@@ -68,7 +68,7 @@ class Probe:
             return False
         body = b""
         async for chunk in response.aiter_raw():
-            body += chunk
-            if len(body) > len(HEALTH_BODY):
+            if len(body) + len(chunk) > len(HEALTH_BODY):
                 return False
+            body += chunk
         return body == HEALTH_BODY
