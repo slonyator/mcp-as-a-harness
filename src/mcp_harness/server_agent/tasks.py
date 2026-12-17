@@ -46,10 +46,12 @@ class Agent:
         self,
         model: str | Model[None],
         *,
+        server: str,
         hand_back_seconds: float = HAND_BACK_TIMEOUT_SECONDS,
     ) -> None:
         """Wrap a Pydantic AI agent that returns a task result."""
         self._agent = ModelAgent(model, output_type=TaskResult)
+        self._server = server
         self._hand_back_seconds = hand_back_seconds
 
     async def process[TransportT: ClientTransport](

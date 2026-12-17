@@ -96,8 +96,8 @@ def run_child(service: str, port: int) -> None:
                 await asyncio.Future()
                 raise RuntimeError("the held model resumed")
 
-            def held_agent(_model: str) -> TaskAgent:
-                return TaskAgent(FunctionModel(hold_model))
+            def held_agent(_model: str, *, server: str) -> TaskAgent:
+                return TaskAgent(FunctionModel(hold_model), server=server)
 
             patch.setattr(agent_entry, "Agent", held_agent)
             agent_entry.main()

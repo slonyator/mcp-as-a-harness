@@ -34,6 +34,7 @@ from tests.support.client import wait_for_logs
 from tests.support.hand_backs import HAND_BACK_TOOLS
 from tests.support.server_agent import (
     RESULT,
+    SERVER,
     RecordingModel,
     connect_agent,
 )
@@ -209,7 +210,7 @@ class TestRun:
                 Session(partial(connect_agent, server), attempts=1) as session,
                 connect_agent(server) as client,
             ):
-                listener = Listener(session, Agent(FunctionModel(hang)))
+                listener = Listener(session, Agent(FunctionModel(hang), server=SERVER))
                 task = asyncio.create_task(listener.run())
                 await wait_for_logs(capfire, SUBSCRIBED, 1)
                 held = await start_task(client, "Held.")

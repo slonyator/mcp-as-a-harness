@@ -40,6 +40,8 @@ async def connect_agent(server: FastMCP[None]) -> AsyncGenerator[InMemoryClient]
 
 POLL_SECONDS: Final = 0.05
 
+SERVER: Final = "http://configured.test:8000/mcp"
+
 RESULT = TaskResult(summary="A short summary.", keywords=["alpha", "beta", "gamma"])
 
 RESPONSE = TypeAdapter(ModelResponse)
@@ -85,13 +87,13 @@ class RecordingModel:
     def agent(self, hold: asyncio.Event | None = None) -> Agent:
         """An agent whose model is this recorder, answering once `hold` is set."""
         if hold is None:
-            return Agent(FunctionModel(self))
+            return Agent(FunctionModel(self), server=SERVER)
 
         async def held(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
             _ = await hold.wait()
             return self(messages, info)
 
-        return Agent(FunctionModel(held))
+        return Agent(FunctionModel(held), server=SERVER)
 
 
 def user_prompts(messages: Sequence[ModelMessage]) -> list[str]:

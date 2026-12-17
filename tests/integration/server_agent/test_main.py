@@ -22,6 +22,7 @@ from mcp_harness.contract import (
 from mcp_harness.mcp_server import Instance
 from mcp_harness.server_agent import __main__ as entry
 from mcp_harness.server_agent.events import Listener
+from mcp_harness.server_agent.tasks import Agent
 from mcp_harness.telemetry import Outcome, Service
 from tests.conftest import (
     InMemoryClient,
@@ -117,6 +118,13 @@ def test_main_configures_before_instrumenting_and_serving(
 ) -> None:
     steps = record(monkeypatch)
     monkeypatch.setenv("MCP_URL", "http://mcp-server:8000/mcp")
+    servers: list[str] = []
+
+    def agent(model: str, *, server: str) -> Agent:
+        servers.append(server)
+        return Agent(model, server=server)
+
+    monkeypatch.setattr(entry, "Agent", agent)
     entry.main()
     assert steps == [
         ("configure", "server-agent"),
@@ -126,6 +134,7 @@ def test_main_configures_before_instrumenting_and_serving(
         ("listen",),
         ("flush",),
     ]
+    assert servers == ["http://mcp-server:8000/mcp"]
 
 
 def test_missing_model_exits_with_message(monkeypatch: pytest.MonkeyPatch) -> None:
