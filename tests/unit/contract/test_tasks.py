@@ -34,6 +34,10 @@ from tests.support.tasks import ended, hand_back, outcome_of
 RESULT = TaskResult(summary="One sentence.", keywords=["a", "b", "c"])
 
 
+def skill_document(body: str) -> str:
+    return f"---\nname: {SKILL_NAME}\ndescription: Summarize.\n---\n{body}"
+
+
 class Unrelated(BaseModel):
     other: str
 
@@ -173,8 +177,25 @@ class TestParse:
 
 
 class TestRead:
-    def test_strips_the_frontmatter(self) -> None:
-        frontmatter = f"---\nname: {SKILL_NAME}\ndescription: Summarize.\n---\n"
-        skill = Skill.from_files({"SKILL.md": f"{frontmatter}\nDo it.\n"})
+    @pytest.mark.parametrize("newline", ["\n", "\r\n"], ids=["lf", "crlf"])
+    def test_strips_the_frontmatter(self, newline: str) -> None:
+        document = skill_document("\nDo it.\nThen stop.\n").replace("\n", newline)
+        skill = Skill.from_files({"SKILL.md": document})
 
-        assert Instructions.read(skill) == "Do it."
+        assert Instructions.read(skill) == "Do it.\nThen stop."
+
+    @pytest.mark.parametrize(
+        "separator", ["\f", "\u2028"], ids=["form-feed", "line-separator"]
+    )
+    def test_keeps_other_line_boundaries(self, separator: str) -> None:
+        body = f"Do it.{separator}Then stop."
+        skill = Skill.from_files({"SKILL.md": skill_document(body)})
+
+        assert Instructions.read(skill) == body
+
+    @pytest.mark.parametrize("body", ["", "\n \r\n\n"], ids=["none", "blank"])
+    def test_rejects_a_skill_without_instructions(self, body: str) -> None:
+        skill = Skill.from_files({"SKILL.md": skill_document(body)})
+
+        with pytest.raises(ValueError, match="'task-processing' has no instructions"):
+            _ = Instructions.read(skill)
