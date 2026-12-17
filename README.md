@@ -55,6 +55,25 @@ only `contract` and `telemetry`.
   `403`. Bound to `0.0.0.0`, as in Compose, it applies no such check.
 - All state lives in memory.
 
+## Startup and queueing
+
+- An event agent that starts receives only Tasks created from then on. Compose
+  does not wait for its subscription: submit the first Task once `server-agent`
+  has logged `subscribed to task.created`.
+- A restarted event agent also starts from "now". Tasks created while it was
+  down, and Tasks it was running or had queued, are not delivered again.
+- A Task the event agent never receives stays `working` until
+  `RESULT_TIMEOUT_SECONDS`, then ends as `failed`.
+- Ten Tasks can wait for a result at once, but one event agent processes them
+  one at a time, in order. A Task holds its slot for the whole wait, and its
+  timeout includes the time spent behind earlier Tasks. With all ten slots in
+  use and the default of 300 seconds, that leaves about 30 seconds per Task on
+  average.
+- An eleventh Task waits for a free slot, and its timeout starts only when it
+  gets one.
+- A Task that times out in the queue is still processed, and its hand-back is
+  rejected.
+
 ## Client agent API
 
 | Request | Response |
@@ -91,6 +110,7 @@ Copy `.env.example` to `.env` (git-ignored). Never commit keys.
 cp .env.example .env
 # Set MODEL and the matching provider key in .env
 docker compose up --build -d
+docker compose logs -f server-agent    # wait for "subscribed to task.created", then press Ctrl-C
 curl -N http://127.0.0.1:8001/events   # keep open to watch results
 # In another terminal:
 curl -s http://127.0.0.1:8001/tasks \
