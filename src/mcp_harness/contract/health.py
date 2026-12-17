@@ -29,8 +29,12 @@ class Probe:
         path, query and fragment of `url` are dropped, so no credentials from
         `url` are sent.
 
-        The request asks for the identity encoding, and an answer with any other
-        content encoding is unavailable, so the body compared is the wire body.
+        The request asks for the identity encoding. The answer is read as a
+        stream: a status other than 200 or any other content encoding is
+        unavailable before a byte of the body is read, and so is a body longer
+        than the health body as soon as it passes that length, so the body
+        compared is the wire body and the probe never holds more of it than
+        that.
 
         Raises:
             UnavailableError: `url` is malformed, the exchange failed or outlasted
@@ -44,16 +48,27 @@ class Probe:
             async with (
                 asyncio.timeout(timeout_seconds),
                 httpx2.AsyncClient(timeout=None) as client,
+                client.stream(
+                    "GET", health, headers={"Accept-Encoding": "identity"}
+                ) as response,
             ):
-                response = await client.get(
-                    health, headers={"Accept-Encoding": "identity"}
-                )
+                healthy = await Probe._is_healthy(response)
         except (httpx2.InvalidURL, httpx2.RequestError, TimeoutError) as error:
             raise UnavailableError from error
+        if not healthy:
+            raise UnavailableError
+
+    @staticmethod
+    async def _is_healthy(response: httpx2.Response) -> bool:
         encoding = response.headers.get("Content-Encoding", "identity")
         if (
             response.status_code != HTTPStatus.OK
             or encoding.strip().lower() != "identity"
-            or response.content != HEALTH_BODY
         ):
-            raise UnavailableError
+            return False
+        body = b""
+        async for chunk in response.aiter_raw():
+            body += chunk
+            if len(body) > len(HEALTH_BODY):
+                return False
+        return body == HEALTH_BODY

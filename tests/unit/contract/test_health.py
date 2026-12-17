@@ -38,6 +38,34 @@ async def trickle(_request: Request) -> Response:
     return StreamingResponse(body(), media_type="application/json")
 
 
+def streaming(
+    body: AsyncIterator[bytes],
+    status_code: int = 200,
+    headers: dict[str, str] | None = None,
+) -> Starlette:
+    async def answer(_request: Request) -> Response:
+        return StreamingResponse(
+            body,
+            status_code=status_code,
+            headers=headers,
+            media_type="application/json",
+        )
+
+    return Starlette(routes=[Route(HEALTH_PATH, answer)])
+
+
+async def endless_body() -> AsyncIterator[bytes]:
+    yield HEALTH_BODY
+    while True:
+        await asyncio.sleep(0.01)
+        yield b"x" * 1024
+
+
+async def stalled_body() -> AsyncIterator[bytes]:
+    yield b" "
+    await asyncio.sleep(BOUND_SECONDS * 100)
+
+
 async def answer_only_without_a_query(request: Request) -> Response:
     if request.url.query:
         return Response(status_code=400)
@@ -191,6 +219,33 @@ class TestCheck:
             with_credentials = mcp.url.replace("://", "://user:pw@", 1)
             async with asyncio.timeout(BOUND_SECONDS):
                 await Probe.check(with_credentials, TIMEOUT_SECONDS)
+
+    @pytest.mark.asyncio
+    async def test_raises_when_the_body_is_longer_than_the_health_body(
+        self,
+    ) -> None:
+        async with RestartableMcpServer() as mcp:
+            await mcp.stop()
+            await mcp.start(streaming(endless_body()))
+            with pytest.raises(UnavailableError):
+                async with asyncio.timeout(BOUND_SECONDS):
+                    await Probe.check(mcp.url, BOUND_SECONDS * 10)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("status_code", "headers"),
+        [(503, None), (200, {"content-encoding": "gzip"})],
+        ids=["status_not_200", "content_encoded"],
+    )
+    async def test_raises_before_reading_the_body_of_a_rejected_answer(
+        self, status_code: int, headers: dict[str, str] | None
+    ) -> None:
+        async with RestartableMcpServer() as mcp:
+            await mcp.stop()
+            await mcp.start(streaming(stalled_body(), status_code, headers))
+            with pytest.raises(UnavailableError):
+                async with asyncio.timeout(BOUND_SECONDS):
+                    await Probe.check(mcp.url, BOUND_SECONDS * 10)
 
     @pytest.mark.asyncio
     async def test_raises_when_the_url_is_malformed(self) -> None:
