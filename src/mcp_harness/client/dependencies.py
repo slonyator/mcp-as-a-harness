@@ -1,14 +1,17 @@
 """Per-application resources, set up by the lifespan and injected into routes."""
 
 from collections.abc import AsyncGenerator
-from typing import Annotated, TypedDict
+from typing import Annotated, Final, TypedDict
 
 from fastapi import Depends, Request
 
 from mcp_harness.client.broadcast import Waits
 from mcp_harness.client.gateway import Snapshot, TaskServer
 from mcp_harness.client.tasks import Agent, Source
-from mcp_harness.contract import UnavailableError
+from mcp_harness.contract import Probe, UnavailableError
+
+PROBE_TIMEOUT_SECONDS: Final = 2
+"""The deadline of one health probe, shorter than that of an MCP call."""
 
 
 class State(TypedDict):
@@ -45,6 +48,11 @@ class Provider:
         return url
 
     @staticmethod
+    async def health(address: Annotated[str, Depends(address)]) -> None:
+        """Probe the MCP server once; an unhealthy server is unavailable."""
+        await Probe.check(address, PROBE_TIMEOUT_SECONDS)
+
+    @staticmethod
     def task_server(request: StateRequest) -> TaskServer:
         """Return the task server over the connected client."""
         return request.state["server"]
@@ -63,7 +71,7 @@ class Provider:
 
 
 type AgentDep = Annotated[Agent, Depends(Provider.agent)]
-type AddressDep = Annotated[str, Depends(Provider.address)]
+type HealthDep = Annotated[None, Depends(Provider.health)]
 type TaskServerDep = Annotated[TaskServer, Depends(Provider.task_server)]
 type WaitsDep = Annotated[Waits, Depends(Provider.waits)]
 type StreamDep = Annotated[AsyncGenerator[Snapshot], Depends(Provider.stream)]

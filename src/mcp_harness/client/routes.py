@@ -1,7 +1,7 @@
 """HTTP routes of the client agent."""
 
 from collections.abc import AsyncIterable
-from typing import Annotated, ClassVar, Final, final
+from typing import Annotated, ClassVar, final
 
 from fastapi import APIRouter, HTTPException, status
 from fastapi.responses import JSONResponse, Response
@@ -9,18 +9,15 @@ from fastapi.sse import EventSourceResponse, ServerSentEvent
 from pydantic import BaseModel, StringConstraints
 
 from mcp_harness.client.dependencies import (
-    AddressDep,
     AgentDep,
+    HealthDep,
     StreamDep,
     TaskServerDep,
     WaitsDep,
 )
 from mcp_harness.client.gateway import NotFoundError, Snapshot
 from mcp_harness.client.tasks import NoTaskCreatedError, Receipt
-from mcp_harness.contract import HEALTH_BODY, HEALTH_PATH, Probe
-
-HEALTH_TIMEOUT_SECONDS: Final = 2
-"""The deadline of one health probe, shorter than that of an MCP call."""
+from mcp_harness.contract import HEALTH_BODY, HEALTH_PATH
 
 
 class NewTask(BaseModel):
@@ -100,7 +97,6 @@ class Health:
 
     @staticmethod
     @router.get(HEALTH_PATH, response_model=None)
-    async def check(address: AddressDep) -> Response:
-        """Probe the MCP server once; an unhealthy server raises as unavailable."""
-        await Probe.check(address, HEALTH_TIMEOUT_SECONDS)
+    async def check(_healthy: HealthDep) -> Response:
+        """Answer with the health body once the MCP server probes as healthy."""
         return Response(HEALTH_BODY, media_type="application/json")
