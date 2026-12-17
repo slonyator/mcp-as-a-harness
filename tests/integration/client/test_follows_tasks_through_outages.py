@@ -59,6 +59,7 @@ pytestmark = [
 
 LONG_TASK_POLLS: Final = 20
 SHORT_RESULT_TIMEOUT: Final = 0.5
+CLIENT_ATTEMPTS: Final = 2
 
 
 async def test_a_long_task_is_followed_quietly_until_a_poll_goes_unanswered(
@@ -156,7 +157,10 @@ async def test_an_error_response_to_a_poll_is_a_lost_connection(
 async def test_a_server_that_never_completes_a_handshake_ends_the_task_unreachable(
     capfire: CaptureLogfire,
 ) -> None:
-    async with rig(attempts=2) as r, r.served.events(graceful=True) as stream:
+    async with (
+        rig(attempts=CLIENT_ATTEMPTS) as r,
+        r.served.events(graceful=True) as stream,
+    ):
         task_id = await post_created(r, capfire)
         async with r.polls.between():
             await r.mcp.stop()
@@ -168,7 +172,11 @@ async def test_a_server_that_never_completes_a_handshake_ends_the_task_unreachab
         task_id=task_id, status="failed", error=UNREACHABLE
     )
     assert logged_task_ids(capfire, LOST_LOG) == [task_id]
-    assert len(logs(capfire, "connection attempt {attempt} of {attempts} failed")) == 2
+    assert [
+        (log.attributes or {}).get("attempt")
+        for log in logs(capfire, "connection attempt {attempt} of {attempts} failed")
+        if (log.attributes or {}).get("attempts") == CLIENT_ATTEMPTS
+    ] == [1, 2]
     assert error_records(capfire) == []
 
 
