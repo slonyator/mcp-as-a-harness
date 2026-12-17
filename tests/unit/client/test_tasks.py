@@ -8,6 +8,7 @@ from fastmcp.client.transports import ClientTransport
 from logfire.testing import CaptureLogfire
 from opentelemetry import trace
 from opentelemetry.trace import SpanContext
+from pydantic import JsonValue
 from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
@@ -32,7 +33,7 @@ from tests.support.client import (
 from tests.support.http_server import RestartableMcpServer
 from tests.support.sessions import session_on
 from tests.support.tasks import TEXT, ending_tasks, start_task
-from tests.support.unreachable import Rejecting
+from tests.support.unreachable import Refusing, Rejecting
 
 LIST: Final = "tools/list"
 WARNING_LEVEL: Final = 13
@@ -144,13 +145,49 @@ class TestCreate:
         assert scripted.returns[1] == [f"{ALREADY}: {task_id}"]
 
     @pytest.mark.asyncio
+    async def test_the_model_is_offered_no_argument(self) -> None:
+        schemas: list[dict[str, JsonValue]] = []
+
+        def record(_messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+            schemas.extend(tool.parameters_json_schema for tool in info.function_tools)
+            return reply()
+
+        server = held_server()
+        async with connect(server):
+            with pytest.raises(NoTaskCreatedError):
+                _ = await Agent(server, FunctionModel(record)).create(TEXT, Starts())
+
+        assert schemas == [{"type": "object", "properties": {}}]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "arguments",
+        [
+            pytest.param({}, id="none"),
+            pytest.param(Payload.process("Some."), id="shortened"),
+            pytest.param(Payload.process(""), id="empty"),
+        ],
+    )
+    async def test_the_submitted_text_is_started_whatever_the_model_sends(
+        self, capfire: CaptureLogfire, arguments: dict[str, JsonValue]
+    ) -> None:
+        server = held_server()
+        scripted = Scripted(tool_calls(PROCESS_TASK, [arguments]), reply())
+        starts = Starts()
+        async with connect(server), ending_tasks(server, capfire):
+            _ = await Agent(server, scripted.model).create(TEXT, starts)
+
+        assert starts.descriptions == [TEXT]
+
+    @pytest.mark.asyncio
     async def test_a_rejected_submission_does_not_use_up_the_start(
         self, capfire: CaptureLogfire
     ) -> None:
         server = held_server()
+        server.add_middleware(Refusing(times=1))
         scripted = Scripted(
-            tool_calls(PROCESS_TASK, [Payload.process("")]),
-            tool_calls(PROCESS_TASK, [Payload.process(TEXT)]),
+            tool_calls(PROCESS_TASK, [{}]),
+            tool_calls(PROCESS_TASK, [{}]),
             reply(),
         )
         agent = Agent(server, scripted.model)
@@ -163,25 +200,12 @@ class TestCreate:
         assert started == [f"task {receipt.task_id} started"]
 
     @pytest.mark.asyncio
-    async def test_a_call_without_a_description_is_a_rejected_submission(
-        self,
-    ) -> None:
-        server = held_server()
-        scripted = Scripted(tool_calls(PROCESS_TASK, [{}]), reply())
-        agent = Agent(server, scripted.model)
-        async with connect(server):
-            with pytest.raises(NoTaskCreatedError, match="did not start a task"):
-                _ = await agent.create(TEXT, Starts())
-
-        [_, [rejected]] = scripted.returns
-        assert NOT_A_TASK in rejected
-
-    @pytest.mark.asyncio
     async def test_a_run_whose_starts_are_all_rejected_is_no_task(self) -> None:
         server = held_server()
+        server.add_middleware(Refusing())
         scripted = Scripted(
-            tool_calls(PROCESS_TASK, [Payload.process("")]),
-            tool_calls(PROCESS_TASK, [Payload.process("")]),
+            tool_calls(PROCESS_TASK, [{}]),
+            tool_calls(PROCESS_TASK, [{}]),
             reply(),
         )
         agent = Agent(server, scripted.model)

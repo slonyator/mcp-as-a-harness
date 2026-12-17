@@ -8,6 +8,7 @@ from enum import Enum, auto
 from typing import Final, final, override
 
 from fastmcp import FastMCP
+from fastmcp.exceptions import ToolError
 from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
 from fastmcp.tools import ToolResult
 from mcp import MCPError
@@ -122,6 +123,27 @@ def error_responses(app: Starlette, method: str, *, count: int) -> Starlette:
     """
     app.add_middleware(ErrorResponses, method=method, count=count)
     return app
+
+
+@final
+class Refusing(Middleware):
+    """Refuse tool calls with a `ToolError`: all of them, or only the first `times`."""
+
+    def __init__(self, times: int | None = None) -> None:
+        self.times = times
+        self.refused = 0
+
+    @override
+    async def on_call_tool(
+        self,
+        context: MiddlewareContext[CallToolRequestParams],
+        call_next: CallNext[CallToolRequestParams, ToolResult],
+    ) -> ToolResult:
+        if self.times is None or self.refused < self.times:
+            self.refused += 1
+            msg = "refused"
+            raise ToolError(msg)
+        return await call_next(context)
 
 
 @final
