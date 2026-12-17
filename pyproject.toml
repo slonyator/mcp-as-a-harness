@@ -4,10 +4,10 @@ version = "0.1.0"
 description = "MCP harness"
 requires-python = ">=3.14"
 dependencies = [
-    "fastmcp==4.2.6",
-    "fastmcp-events==4.2.6",
-    "fastmcp-tasks==4.2.6",
-    "logfire==6.0.1",
+    "fastmcp==4.2.9",
+    "fastmcp-events==4.2.9",
+    "fastmcp-tasks==4.2.9",
+    "logfire==6.2.0",
     "mcp==2.3.0",
     "opentelemetry-api==1.45.2",
     "opentelemetry-sdk==1.45.2",
@@ -18,11 +18,11 @@ dependencies = [
 mcp-server = ["starlette==1.10.0"]
 client-agent = [
     "anyio==4.16.0",
-    "fastapi==0.165.0",
-    "httpx2==2.16.2",
-    "logfire[fastapi]==6.0.1",
+    "fastapi==0.165.2",
+    "httpx2==2.18.1",
+    "logfire[fastapi]==6.2.0",
     "pydantic-ai-slim[mcp,openai,anthropic]==2.77.0",
-    "uvicorn==0.55.0",
+    "uvicorn==0.57.0",
 ]
 server-agent = ["pydantic-ai-slim[mcp,openai,anthropic]==2.77.0"]
 
@@ -31,19 +31,19 @@ dev = [
     "bandit[toml]==1.9.4",
     "basedpyright==1.40.2",
     "deptry==0.25.1",
-    "httpx2==2.16.2",
-    "hypothesis==6.168.1",
-    "mypy==2.4.0",
-    "prek==0.5.3",
-    "pylint==4.0.9",
-    "pyrefly==1.4.0",
-    "pytest==9.1.1",
-    "pytest-asyncio==1.4.0",
+    "httpx2==2.18.1",
+    "hypothesis==6.174.1",
+    "mypy==2.4.1",
+    "prek==0.6.1",
+    "pylint==4.2.0",
+    "pyrefly==1.5.3",
+    "pytest==9.2.0",
+    "pytest-asyncio==1.5.0",
     "pytest-cov==7.1.0",
-    "pytest-mock==3.15.1",
-    "ruff==0.17.1",
+    "pytest-mock==3.17.0",
+    "ruff==0.17.7",
     "tach==0.35.3",
-    "ty==1.0.0",
+    "ty==1.4.0",
 ]
 
 [tool.ruff]
