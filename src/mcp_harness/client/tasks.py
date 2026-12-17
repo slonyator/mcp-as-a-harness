@@ -161,9 +161,7 @@ class Agent:
             client, include_instructions=False, process_tool_call=run.call
         )
         capability: MCP[None] = MCP(
-            local=toolset,
-            allowed_tools=[PROCESS_TASK],
-            include_instructions=False,
+            local=toolset, allowed_tools=[PROCESS_TASK], include_instructions=False
         )
         async with self._connected(toolset):
             await self._list(toolset, client)

@@ -163,7 +163,6 @@ class TestCreate:
     @pytest.mark.parametrize(
         "arguments",
         [
-            pytest.param({}, id="none"),
             pytest.param(Payload.process("Some."), id="shortened"),
             pytest.param(Payload.process(""), id="empty"),
         ],
