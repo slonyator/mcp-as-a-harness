@@ -7,10 +7,10 @@ Philipp Schmid's [Why I'm Bullish on MCP for 2027](https://www.philschmid.de/mcp
 ## Architecture
 
 ```mermaid
-flowchart TD
-    U[User] -->|HTTP| C[Client Agent — FastAPI + PydanticAI]
-    C -->|"process_task as an MCP Task; tasks/get, tasks/cancel"| M[MCP Server — FastMCP]
-    M -->|task.created| S[Server / Event Agent — PydanticAI]
+flowchart LR
+    U[User] -->|HTTP| C[Client Agent]
+    C -->|"process_task as an MCP Task; tasks/get, tasks/cancel"| M[MCP Server]
+    M -->|task.created| S[Server / Event Agent]
     S -->|complete_task / fail_task, skill discovery| M
 ```
 
@@ -40,13 +40,19 @@ only `contract` and `telemetry`.
   equals `task_id`, and the MCP Task ID is the only work ID.
 - Skill `task-processing` at `skill://task-processing/SKILL.md` asks for a
   one-sentence summary and exactly three keywords.
-- The server uses the experimental Tasks extension (`fastmcp-tasks 4.2.6`,
-  SEP-2663, `io.modelcontextprotocol/tasks`) and Events extension
-  (`fastmcp-events 4.2.6`, SEP-3415), with event push delivery over Streamable
-  HTTP at `:8000/mcp`.
+- The server uses the experimental Tasks extension (`fastmcp-tasks`,
+  `io.modelcontextprotocol/tasks`) and Events extension (`fastmcp-events`),
+  with event push delivery over Streamable HTTP at `:8000/mcp`.
 - `GET :8000/health` answers `200` with `{"status":"ok"}` once the server
   accepts requests. Compose probes it and starts both agents only when the
   server is healthy. Compose also probes the client agent's `GET /health`.
+- `task.created` takes no subscription arguments: an `events/poll` or
+  `events/stream` request for it with a non-empty `arguments` object is
+  rejected with `INVALID_PARAMS` ("task.created takes no arguments").
+- Bound to a loopback address, as by default, the MCP server answers a request
+  whose `Host` header is not a loopback name with `421 Misdirected Request`, on
+  `/mcp` and on `/health`, and a request with a non-loopback `Origin` with
+  `403`. Bound to `0.0.0.0`, as in Compose, it applies no such check.
 - All state lives in memory.
 
 ## Client agent API
