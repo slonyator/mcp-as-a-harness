@@ -42,6 +42,7 @@ from tests.support.server_agent import (
     connect_agent,
     created_occurrences,
     event_agent,
+    selection,
     started,
     stop_on_first_prompt,
     wait_for_completed,
@@ -70,6 +71,20 @@ EARLIER: Final = TaskResult(summary="Done earlier.", keywords=["x", "y", "z"])
 RUN_SPANS: Final = ("agent run {task_id}", "invoke_agent agent", "chat function:")
 COMPLETE: Final = "tools/call complete_task"
 SEND_COMPLETE: Final = "MCP send tools/call complete_task"
+
+
+def run_spans(capfire: CaptureLogfire) -> list[ReadableSpan]:
+    """The one span of each `RUN_SPANS` name that belongs to the processing run."""
+    [run] = finished(capfire, "agent run {task_id}")
+    spans: list[ReadableSpan] = []
+    for name in RUN_SPANS:
+        [span] = [
+            span
+            for span in finished(capfire, name)
+            if span is run or descends_from(capfire, span, run)
+        ]
+        spans.append(span)
+    return spans
 
 
 class UncaughtError(LookupError):
@@ -185,8 +200,7 @@ async def test_a_failed_run_is_handed_back_and_exports_one_error(
     assert descends_from(capfire, run, root)
     assert descends_from(capfire, failed, root)
     assert hand_back_records(capfire) == []
-    for name in RUN_SPANS:
-        [span] = finished(capfire, name)
+    for span in run_spans(capfire):
         assert_warning(span)
 
 
@@ -203,9 +217,55 @@ async def test_a_run_that_fails_with_an_uncaught_type_stays_an_error(
             [(occurrence, _)] = await created_occurrences(client, ["Will fail."])
             with pytest.raises(UncaughtError):
                 await model.agent().process(client, occurrence)
-    for name in RUN_SPANS:
-        [span] = finished(capfire, name)
+    for span in run_spans(capfire):
         assert is_error(span)
+
+
+@pytest.mark.usefixtures("instrumented")
+async def test_a_failed_selection_is_one_error_and_the_next_task_succeeds(
+    capfire: CaptureLogfire,
+) -> None:
+    model = RecordingModel()
+    failures = [RuntimeError("model unavailable")]
+
+    async def answer(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        if selection(info, model.skill) is not None and failures:
+            raise failures.pop()
+        return model(messages, info)
+
+    async with (
+        serving(capfire, Agent(FunctionModel(answer), server=SERVER)) as mcp,
+        Session.http(mcp.url) as client,
+    ):
+        task = await start_task(client, "First.")
+        outcome = outcome_of(await ended(task))
+        second = await started(mcp, "Second.")
+        await wait_for_completed(capfire, second)
+    assert outcome.is_error
+    assert outcome.text == "model unavailable"
+    assert model.prompts == ["Second."]
+    [failed] = error_records(capfire)
+    assert (failed.attributes or {}).get("logfire.msg_template") == (
+        "task failed {task_id}"
+    )
+    assert (failed.attributes or {}).get("task_id") == task.task_id
+    [selecting] = [
+        span
+        for span in finished(capfire, "skill selection {task_id}")
+        if (span.attributes or {}).get("task_id") == task.task_id
+    ]
+    [agent_span] = [
+        span
+        for span in finished(capfire, "invoke_agent skill_selector")
+        if descends_from(capfire, span, selecting)
+    ]
+    [chat] = [
+        span
+        for span in finished(capfire, "chat function:")
+        if descends_from(capfire, span, agent_span)
+    ]
+    for span in (selecting, agent_span, chat):
+        assert_warning(span)
 
 
 async def test_an_unreachable_server_is_a_warning_and_the_agent_continues(
@@ -292,7 +352,8 @@ async def test_a_rejected_hand_back_is_a_warning(capfire: CaptureLogfire) -> Non
     model = RecordingModel()
 
     async def held(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
-        _ = await gate.wait()
+        if selection(info, model.skill) is None:
+            _ = await gate.wait()
         return model(messages, info)
 
     async with (

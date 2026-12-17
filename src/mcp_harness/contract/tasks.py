@@ -19,8 +19,6 @@ COMPLETE_TASK: Final = "complete_task"
 PROCESS_TASK: Final = "process_task"
 FAIL_TASK: Final = "fail_task"
 
-SKILL_NAME: Final = "task-processing"
-SKILL_URI: Final = "skill://task-processing/SKILL.md"
 SKILL_FILE: Final = "SKILL.md"
 
 NonEmptyStr = Annotated[str, StringConstraints(min_length=1)]

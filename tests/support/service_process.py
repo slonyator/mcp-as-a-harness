@@ -27,6 +27,7 @@ from mcp_harness.mcp_server import __main__ as mcp_entry
 from mcp_harness.server_agent import __main__ as agent_entry
 from mcp_harness.server_agent.tasks import Agent as TaskAgent
 from tests.spans import is_error
+from tests.support.server_agent import TASK_SKILL, selection
 
 STOP_SECONDS: Final = 7.0
 READY_SECONDS: Final = 10.0
@@ -78,6 +79,14 @@ def configure_offline(service: telemetry.Service) -> None:
     )
 
 
+async def hold_model(_messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+    if (chosen := selection(info, TASK_SKILL)) is not None:
+        return chosen
+    emit("MODEL HELD")
+    await asyncio.Future()
+    raise RuntimeError("the held model resumed")
+
+
 def run_child(service: str, port: int) -> None:
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(models, "ALLOW_MODEL_REQUESTS", False)
@@ -88,13 +97,6 @@ def run_child(service: str, port: int) -> None:
         elif service == "client":
             client_entry.main()
         else:
-
-            async def hold_model(
-                _messages: list[ModelMessage], _info: AgentInfo
-            ) -> ModelResponse:
-                emit("MODEL HELD")
-                await asyncio.Future()
-                raise RuntimeError("the held model resumed")
 
             def held_agent(_model: str, *, server: str) -> TaskAgent:
                 return TaskAgent(FunctionModel(hold_model), server=server)

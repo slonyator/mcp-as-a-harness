@@ -1,7 +1,7 @@
 # server_agent
 
-The event agent. It subscribes to `task.created`, loads the `task-processing`
-skill over MCP for each task, runs a Pydantic AI agent on the event's
+The event agent. It subscribes to `task.created`, selects a skill
+and loads it over MCP for each task, runs a Pydantic AI agent on the event's
 description and hands the outcome back through the server's tools. It is an MCP
 client only.
 
@@ -12,6 +12,9 @@ client only.
 - **One failed task never stops the consumer.** Its failure is logged with its
   id and handed back to the server as a failure; the next event is processed.
 - **A hand-back the server rejects is a warning, not a failure.**
+- **The model selects one of the skills the server lists, from their metadata.**
+  A task whose selection fails, or whose skill is empty, fails; no other skill
+  is tried.
 - **The skill is read over MCP for every task**, never bundled into this
   package.
 - **Host policy outranks skill guidance, and skill guidance outranks the task

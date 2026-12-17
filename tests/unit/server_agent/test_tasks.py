@@ -12,7 +12,7 @@ from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.util.types import AttributeValue
 from pydantic import JsonValue
 
-from mcp_harness.contract import COMPLETE_TASK, SKILL_URI, TaskResult
+from mcp_harness.contract import COMPLETE_TASK, TaskResult
 from mcp_harness.mcp_server import Instance
 from mcp_harness.mcp_server.server import SKILLS_DIR
 from tests.conftest import EVENT_TIMEOUT
@@ -21,15 +21,17 @@ from tests.support.server_agent import (
     HOST_POLICY,
     RESULT,
     SERVER,
+    TASK_SKILL,
     RecordingModel,
     connect_agent,
     created_occurrences,
     guided,
+    skill_uri,
 )
 from tests.support.tasks import ended, outcome_of
 
 SHIPPED_BODY = (
-    (SKILLS_DIR / "task-processing" / "SKILL.md")
+    (SKILLS_DIR / TASK_SKILL / "SKILL.md")
     .read_text(encoding="utf-8")
     .split("\n---\n", 1)[1]
     .strip()
@@ -73,7 +75,14 @@ def templates(capfire: CaptureLogfire) -> list[str]:
         for span in capfire.exporter.exported_spans
         if attribute(span, "logfire.span_type") in {"log", "span"}
         and str(attribute(span, "logfire.msg_template")).startswith(
-            ("event received", "skill loaded", "agent run", "task ", "hand-back")
+            (
+                "event received",
+                "skill selection",
+                "skill loaded",
+                "agent run",
+                "task ",
+                "hand-back",
+            )
         )
     ]
 
@@ -97,6 +106,7 @@ class TestProcess:
         assert templates(capfire) == [
             "task created {task_id}",
             "event received {event_type} {task_id}",
+            "skill selection {task_id}",
             "skill loaded {skill_uri} for {task_id}",
             "agent run {task_id}",
             "task completed {task_id}",
@@ -105,7 +115,7 @@ class TestProcess:
         [loaded] = logs(capfire, "skill loaded {skill_uri} for {task_id}")
         assert (
             attribute(loaded, "logfire.msg")
-            == f"skill loaded {SKILL_URI} for {task_id}"
+            == f"skill loaded {skill_uri(TASK_SKILL)} for {task_id}"
         )
         assert attribute(loaded, "skill_server") == SERVER
         assert attribute(loaded, "task_id") == task_id
@@ -127,6 +137,22 @@ class TestProcess:
             _ = await ended(task)
         assert model.prompts == [description]
         assert model.instructions == [guided(SHIPPED_BODY)]
+
+    @pytest.mark.asyncio
+    async def test_an_unlisted_skill_fails_the_task_before_any_skill_is_read(
+        self, capfire: CaptureLogfire
+    ) -> None:
+        model = RecordingModel(skill="unlisted-skill")
+        async with connect_agent(server()) as client:
+            [(occurrence, task)] = await created_occurrences(client, ["Unlisted."])
+            await model.agent().process(client, occurrence)
+            outcome = outcome_of(await ended(task))
+        assert outcome.is_error
+        assert "exceeded max retries" in outcome.text
+        assert logs(capfire, "skill loaded {skill_uri} for {task_id}") == []
+        assert model.prompts == []
+        [failed] = logs(capfire, "task failed {task_id}")
+        assert attribute(failed, "task_id") == occurrence.event_id
 
     @pytest.mark.asyncio
     async def test_a_malformed_event_is_handed_back_as_a_failure(
