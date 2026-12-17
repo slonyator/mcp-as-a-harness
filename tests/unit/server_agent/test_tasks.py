@@ -16,7 +16,7 @@ from mcp_harness.contract import COMPLETE_TASK, TaskResult
 from mcp_harness.mcp_server import Instance
 from mcp_harness.mcp_server.server import SKILLS_DIR
 from tests.conftest import EVENT_TIMEOUT
-from tests.spans import ERROR_LEVEL, logs
+from tests.spans import ERROR_LEVEL, finished, logs
 from tests.support.server_agent import (
     HOST_POLICY,
     RESULT,
@@ -151,6 +151,8 @@ class TestProcess:
         assert "exceeded max retries" in outcome.text
         assert logs(capfire, "skill loaded {skill_uri} for {task_id}") == []
         assert model.prompts == []
+        assert finished(capfire, "skills/get") == []
+        assert finished(capfire, "MCP send skills/get") == []
         [failed] = logs(capfire, "task failed {task_id}")
         assert attribute(failed, "task_id") == occurrence.event_id
 

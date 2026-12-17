@@ -9,6 +9,7 @@ import pytest
 from fastmcp.skills import SkillsClientExtension
 from logfire.testing import CaptureLogfire
 from opentelemetry import trace
+from opentelemetry.trace import SpanKind
 
 from mcp_harness import telemetry
 from mcp_harness.contract import SKILL_FILE, Session
@@ -175,6 +176,20 @@ async def test_the_selected_skill_guides_the_model(
     assert [(link.context.trace_id, link.context.span_id) for link in served.links] == (
         [(ambient.trace_id, ambient.span_id)] if ambient.is_valid else []
     )
+    [read] = [
+        span
+        for span in finished(capfire, "skills/get")
+        if span.kind is SpanKind.CLIENT and descends_from(capfire, span, root)
+    ]
+    assert (read.attributes or {}).get("mcp.resource.uri") == skill_uri(skill)
+    [_] = [
+        span
+        for span in finished(capfire, "MCP send skills/get")
+        if descends_from(capfire, span, root)
+    ]
+    assert selected.end_time is not None
+    assert read.start_time is not None
+    assert read.start_time > selected.end_time
     assert (selected.attributes or {}).get("logfire.msg") == (
         f"skill selection {task.task_id}"
     )

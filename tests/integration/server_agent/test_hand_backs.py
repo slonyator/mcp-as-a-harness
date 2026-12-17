@@ -245,6 +245,16 @@ async def test_a_failed_selection_is_one_error_and_the_next_task_succeeds(
     assert outcome.text == "model unavailable"
     assert model.prompts == ["Second."]
     [failed] = error_records(capfire)
+    [root] = [
+        span
+        for span in finished(capfire, "event agent task {task_id}")
+        if descends_from(capfire, failed, span)
+    ]
+    assert [
+        span
+        for span in finished(capfire, "skills/get")
+        if span.kind is SpanKind.CLIENT and descends_from(capfire, span, root)
+    ] == []
     assert (failed.attributes or {}).get("logfire.msg_template") == (
         "task failed {task_id}"
     )
