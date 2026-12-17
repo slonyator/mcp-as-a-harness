@@ -119,8 +119,10 @@ def record(capfire: CaptureLogfire, template: str, task_id: str) -> ReadableSpan
     return span
 
 
-def level(span: ReadableSpan) -> object:
-    return (span.attributes or {}).get("logfire.level_num")
+def level(span: ReadableSpan) -> int | None:
+    number = (span.attributes or {}).get("logfire.level_num")
+    assert isinstance(number, int | None)
+    return number
 
 
 def assert_expired(capfire: CaptureLogfire, task_id: str) -> None:
