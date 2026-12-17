@@ -1,0 +1,162 @@
+"""Tasks submitted before the worker listens expire; the worker goes on."""
+
+import asyncio
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
+from functools import partial
+from typing import Final, final
+
+import pytest
+from logfire.testing import CaptureLogfire
+from opentelemetry.sdk.trace import ReadableSpan
+
+from mcp_harness.client.api import App
+from mcp_harness.client.gateway import Snapshot
+from mcp_harness.contract import Session
+from mcp_harness.mcp_server import Instance
+from tests.conftest import EVENT_TIMEOUT
+from tests.spans import descends_from, error_records, logs, span_context
+from tests.support.asgi import EventStream, Served, serving
+from tests.support.client import (
+    INFO,
+    WARN,
+    FastPolls,
+    StartTaskModel,
+    logged_task_ids,
+    wait_for_logs,
+)
+from tests.support.following import post, serving_server
+from tests.support.http_server import RestartableMcpServer
+from tests.support.server_agent import RESULT, RecordingModel, event_agent
+from tests.support.tasks import wait_created
+
+pytestmark = pytest.mark.asyncio
+BOUND_SECONDS: Final = 60.0
+"""The server's result bound here, a value no other wait in these tests uses."""
+
+EXPIRED: Final = f"no result within {BOUND_SECONDS:g}s"
+SUBSCRIBED: Final = "subscribed to {event_type}"
+CREATED: Final = "task created {task_id}"
+TIMED_OUT: Final = "task timed out {task_id}"
+WAIT: Final = "task wait {task_id}"
+FAILED: Final = "task result failed {task_id}"
+RECEIVED: Final = "event received {event_type} {task_id}"
+EVENT_TASK: Final = "event agent task {task_id}"
+
+
+@final
+class Deadlines:
+    """Expire the server's result bounds when a test says so.
+
+    This couples the tests to the server implementing its bound with
+    `asyncio.timeout` looked up on the module, and to scopes being armed in slot
+    order. A server that bounds the wait another way stops the recording, and the
+    bounded wait for a scope then fails the test.
+    """
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        arm = asyncio.timeout
+        self._arm = arm
+        self._armed: list[asyncio.Timeout] = []
+        self._recorded = asyncio.Event()
+
+        def recording(delay: float | None) -> asyncio.Timeout:
+            scope = arm(delay)
+            if delay == BOUND_SECONDS:
+                self._armed.append(scope)
+                self._recorded.set()
+            return scope
+
+        monkeypatch.setattr(asyncio, "timeout", recording)
+
+    async def expire_oldest(self) -> None:
+        """Expire the oldest armed bound that has not expired yet."""
+        async with self._arm(EVENT_TIMEOUT):
+            while not (live := [scope for scope in self._armed if not scope.expired()]):
+                self._recorded.clear()
+                _ = await self._recorded.wait()
+        live[0].reschedule(asyncio.get_running_loop().time())
+
+
+@asynccontextmanager
+async def client_and_server() -> AsyncGenerator[
+    tuple[RestartableMcpServer, Served, EventStream]
+]:
+    """Serve the MCP server and the client app, with `/events` open."""
+    server = Instance.create(result_timeout_seconds=BOUND_SECONDS)
+    async with serving_server(server.http_app(path="/mcp")) as mcp:
+        client = App(
+            partial(Session.http, mcp.url),
+            mcp.url,
+            StartTaskModel().model,
+            attempts=1,
+            sleep=FastPolls(),
+        ).build()
+        async with serving(client) as served, served.events(graceful=True) as stream:
+            yield mcp, served, stream
+
+
+def failed(task_id: str) -> Snapshot:
+    return Snapshot(task_id=task_id, status="failed", error=EXPIRED)
+
+
+def record(capfire: CaptureLogfire, template: str, task_id: str) -> ReadableSpan:
+    """The one finished span or log with `template` for `task_id`."""
+    [span] = [
+        span
+        for span in logs(capfire, template)
+        if (span.attributes or {}).get("task_id") == task_id
+    ]
+    return span
+
+
+def level(span: ReadableSpan) -> object:
+    return (span.attributes or {}).get("logfire.level_num")
+
+
+def assert_expired(capfire: CaptureLogfire, task_id: str) -> None:
+    """The server timed the Task out, and the client's own trace reports it."""
+    created = record(capfire, CREATED, task_id)
+    timed_out = record(capfire, TIMED_OUT, task_id)
+    wait = record(capfire, WAIT, task_id)
+    result = record(capfire, FAILED, task_id)
+    assert [level(log) for log in (created, timed_out, result)] == [INFO, WARN, WARN]
+    assert timed_out.parent == created.parent
+    assert wait.parent is None
+    [link] = wait.links
+    assert link.context.trace_id == span_context(created).trace_id
+    assert descends_from(capfire, result, wait)
+    times = [log.start_time or 0 for log in (created, timed_out, result)]
+    assert times == sorted(times)
+
+
+async def test_a_task_submitted_before_the_worker_subscribed_is_never_processed(
+    capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    deadlines = Deadlines(monkeypatch)
+    model = RecordingModel()
+    async with client_and_server() as (mcp, served, stream):
+        cold = await post(served, "Cold.")
+        await wait_created(capfire, cold)
+        async with event_agent(mcp, model.agent()):
+            await wait_for_logs(capfire, SUBSCRIBED, 1)
+            warm = await post(served, "Warm.")
+            first = await stream.next_event()
+            waiting = await served.http.get(f"/tasks/{cold}")
+            assert (first["event"], first["id"]) == ("task.completed", warm)
+            assert Snapshot.model_validate_json(waiting.content) == Snapshot(
+                task_id=cold, status="working"
+            )
+            await deadlines.expire_oldest()
+            second = await stream.next_event()
+            await wait_for_logs(capfire, EVENT_TASK, 1)
+    assert (second["event"], second["id"]) == ("task.failed", cold)
+    assert Snapshot.model_validate_json(second["data"]) == failed(cold)
+    assert Snapshot.model_validate_json(first["data"]) == Snapshot(
+        task_id=warm, status="completed", result=RESULT
+    )
+    assert model.prompts == ["Warm."]
+    assert logged_task_ids(capfire, RECEIVED) == [warm]
+    assert logged_task_ids(capfire, EVENT_TASK) == [warm]
+    assert_expired(capfire, cold)
+    assert error_records(capfire) == []
