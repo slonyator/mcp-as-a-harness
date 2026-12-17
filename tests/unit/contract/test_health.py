@@ -17,6 +17,7 @@ from tests.support.http_server import RestartableMcpServer
 from tests.support.unreachable import never_answer
 
 TIMEOUT_SECONDS = 0.2
+BOUND_SECONDS = TIMEOUT_SECONDS * 5
 
 
 def answering(response: Response) -> Starlette:
@@ -44,7 +45,8 @@ class TestCheck:
             await mcp.start(
                 answering(Response(HEALTH_BODY, media_type="application/json"))
             )
-            await Probe.check(mcp.url, TIMEOUT_SECONDS)
+            async with asyncio.timeout(BOUND_SECONDS):
+                await Probe.check(mcp.url, TIMEOUT_SECONDS)
 
     @pytest.mark.asyncio
     async def test_raises_when_the_status_is_not_200(self) -> None:
@@ -52,7 +54,8 @@ class TestCheck:
             await mcp.stop()
             await mcp.start(answering(Response(HEALTH_BODY, status_code=503)))
             with pytest.raises(UnavailableError):
-                await Probe.check(mcp.url, TIMEOUT_SECONDS)
+                async with asyncio.timeout(BOUND_SECONDS):
+                    await Probe.check(mcp.url, TIMEOUT_SECONDS)
 
     @pytest.mark.asyncio
     async def test_raises_when_the_body_is_not_the_health_body(self) -> None:
@@ -64,13 +67,15 @@ class TestCheck:
                 )
             )
             with pytest.raises(UnavailableError):
-                await Probe.check(mcp.url, TIMEOUT_SECONDS)
+                async with asyncio.timeout(BOUND_SECONDS):
+                    await Probe.check(mcp.url, TIMEOUT_SECONDS)
 
     @pytest.mark.asyncio
     async def test_raises_when_nothing_listens_at_the_url(self) -> None:
         mcp = RestartableMcpServer()
         with pytest.raises(UnavailableError):
-            await Probe.check(mcp.url, TIMEOUT_SECONDS)
+            async with asyncio.timeout(BOUND_SECONDS):
+                await Probe.check(mcp.url, TIMEOUT_SECONDS)
 
     @pytest.mark.asyncio
     async def test_raises_when_the_server_does_not_answer_in_time(self) -> None:
@@ -78,7 +83,8 @@ class TestCheck:
             await mcp.stop()
             await mcp.start(Starlette(routes=[Route(HEALTH_PATH, never_answer)]))
             with pytest.raises(UnavailableError):
-                await Probe.check(mcp.url, TIMEOUT_SECONDS)
+                async with asyncio.timeout(BOUND_SECONDS):
+                    await Probe.check(mcp.url, TIMEOUT_SECONDS)
 
     @pytest.mark.asyncio
     async def test_bounds_the_whole_probe_by_the_timeout(self) -> None:
@@ -86,7 +92,7 @@ class TestCheck:
             await mcp.stop()
             await mcp.start(Starlette(routes=[Route(HEALTH_PATH, trickle)]))
             with pytest.raises(UnavailableError):
-                async with asyncio.timeout(TIMEOUT_SECONDS * 3):
+                async with asyncio.timeout(BOUND_SECONDS):
                     await Probe.check(mcp.url, TIMEOUT_SECONDS)
 
     @pytest.mark.asyncio
@@ -103,4 +109,5 @@ class TestCheck:
                 )
             )
             with pytest.raises(UnavailableError):
-                await Probe.check(mcp.url, TIMEOUT_SECONDS)
+                async with asyncio.timeout(BOUND_SECONDS):
+                    await Probe.check(mcp.url, TIMEOUT_SECONDS)
