@@ -1,8 +1,5 @@
 """The client agent: turns user input into one started MCP Task."""
 
-import contextlib
-from collections.abc import AsyncGenerator
-from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from typing import Final, Protocol, final
 
@@ -21,8 +18,12 @@ from pydantic_ai.models import Model
 from pydantic_ai.tools import ToolDefinition
 
 from mcp_harness.client import gateway
-from mcp_harness.contract import PROCESS_TASK, PROTOCOL_ERROR, Session, UnavailableError
-from mcp_harness.contract.connection import LOST_ERRORS
+from mcp_harness.contract import (
+    PROCESS_TASK,
+    PROTOCOL_ERROR,
+    RequestPolicy,
+    Session,
+)
 
 INSTRUCTIONS = (
     "You are the client of a task harness. For every user message, call the "
@@ -163,7 +164,7 @@ class Agent:
         capability: MCP[None] = MCP(
             local=toolset, allowed_tools=[PROCESS_TASK], include_instructions=False
         )
-        async with self._connected(toolset):
+        async with Session.connected(toolset):
             await self._list(toolset, client)
             reply = await self._run(run, text, capability)
         if run.task_id is None:
@@ -197,31 +198,8 @@ class Agent:
         toolset: MCPToolset[None], client: Client[TransportT]
     ) -> None:
         try:
-            _ = await toolset.list_tools()
-        except LOST_ERRORS as error:
-            answered = isinstance(error, PROTOCOL_ERROR) and not (
-                Session.lost(error) or not client.is_connected()
-            )
-            if answered:
-                msg = "The server answered the tool listing with an error"
-                raise NoTaskCreatedError(msg) from error
-            raise UnavailableError from error
-
-    @staticmethod
-    @asynccontextmanager
-    async def _connected(toolset: MCPToolset[None]) -> AsyncGenerator[None]:
-        """Hold `toolset` open for one run.
-
-        A connect or handshake that fails because the server is gone is
-        `UnavailableError`. Leaving a connection the server cut raises too, and by
-        then the run's outcome is decided, so a loss on exit is dropped.
-        """
-        try:
-            _ = await toolset.__aenter__()
-        except LOST_ERRORS as error:
-            raise UnavailableError from error
-        try:
-            yield
-        finally:
-            with contextlib.suppress(*LOST_ERRORS):
-                _ = await toolset.__aexit__(None, None, None)
+            with Session.request(client, RequestPolicy.PROTOCOL_ANSWERS_ONLY):
+                _ = await toolset.list_tools()
+        except PROTOCOL_ERROR as error:
+            msg = "The server answered the tool listing with an error"
+            raise NoTaskCreatedError(msg) from error

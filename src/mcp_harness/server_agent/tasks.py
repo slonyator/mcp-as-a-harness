@@ -23,8 +23,8 @@ from mcp_harness.contract import (
     Session,
     TaskCreated,
     TaskResult,
+    UnavailableError,
 )
-from mcp_harness.contract.connection import LOST_ERRORS
 
 TASK_ERRORS: Final = (RuntimeError, ValueError, FastMCPError)
 """Failures of one task.
@@ -105,17 +105,18 @@ class Agent:
         task_id = occurrence.event_id
         tool, arguments = await self._run(client, occurrence, task_id)
         try:
-            result = await client.call_tool(
-                tool,
-                arguments,
-                timeout=self._hand_back_seconds,
-                raise_on_error=False,
-            )
-        except LOST_ERRORS as error:
-            if client.is_connected() and not Session.lost(error):
-                raise
+            with Session.request(client):
+                result = await client.call_tool(
+                    tool,
+                    arguments,
+                    timeout=self._hand_back_seconds,
+                    raise_on_error=False,
+                )
+        except UnavailableError as loss:
             logfire.warning(
-                "hand-back failed {task_id}", task_id=task_id, reason=str(error)
+                "hand-back failed {task_id}",
+                task_id=task_id,
+                reason=str(loss.__cause__),
             )
             return
         if not result.is_error:
