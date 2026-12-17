@@ -9,13 +9,12 @@ from starlette.responses import Response
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from mcp_harness import telemetry
+from mcp_harness.contract import HEALTH_BODY, HEALTH_PATH
 from mcp_harness.mcp_server import Instance
 from mcp_harness.mcp_server.settings import Settings
 
 PORT = 8000
 PATH = "/mcp"
-HEALTH_PATH: Final = "/health"
-HEALTH_BODY: Final = b'{"status":"ok"}'
 EXPECTED_OUTCOMES: Final = (
     *(
         telemetry.Outcome(method=method, code="-32602", message=r"Task .+ not found")

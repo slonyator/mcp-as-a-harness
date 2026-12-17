@@ -5,7 +5,7 @@ and its rules. Read it before you edit the package.
 
 | Path | What it does | Guide |
 |---|---|---|
-| `contract/` | The shared MCP contract: the result schema, event payloads, tool, event and skill names, and the helpers both sides use to build and validate them | `src/mcp_harness/contract/AGENTS.md` |
+| `contract/` | The shared MCP contract: the result schema, event payloads, tool, event, skill and health names, the health probe, and the helpers both sides use to build and validate them | `src/mcp_harness/contract/AGENTS.md` |
 | `contract/upstream/` | Typed entry points to third-party APIs whose own signatures carry unknown types; the only place basedpyright allows them | `src/mcp_harness/contract/upstream/AGENTS.md` |
 | `telemetry.py` | Logfire configuration and the expected-outcome span processor shared by every service entry point | this file |
 | `client/` | HTTP service: turns posted text into MCP Tasks, follows them to their end and streams their outcomes | `src/mcp_harness/client/AGENTS.md` |

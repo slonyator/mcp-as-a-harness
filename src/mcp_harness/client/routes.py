@@ -10,12 +10,14 @@ from pydantic import BaseModel, StringConstraints
 
 from mcp_harness.client.dependencies import (
     AgentDep,
+    HealthDep,
     StreamDep,
     TaskServerDep,
     WaitsDep,
 )
 from mcp_harness.client.gateway import NotFoundError, Snapshot
 from mcp_harness.client.tasks import NoTaskCreatedError, Receipt
+from mcp_harness.contract import HEALTH_BODY, HEALTH_PATH
 
 
 class NewTask(BaseModel):
@@ -85,3 +87,16 @@ class Events:
                 event=f"task.{snapshot.status}",
                 id=snapshot.task_id,
             )
+
+
+@final
+class Health:
+    """The health route: report whether the MCP server answers its health probe."""
+
+    router: ClassVar[APIRouter] = APIRouter(tags=["health"])
+
+    @staticmethod
+    @router.get(HEALTH_PATH, response_model=None)
+    async def check(_healthy: HealthDep) -> Response:
+        """Answer with the health body once the MCP server probes as healthy."""
+        return Response(HEALTH_BODY, media_type="application/json")

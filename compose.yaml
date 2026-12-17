@@ -35,6 +35,17 @@ services:
     ports:
       # Loopback only: the API has no authentication and calls the model.
       - "127.0.0.1:8001:8001"
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - import urllib.request; urllib.request.urlopen("http://127.0.0.1:8001/health", timeout=3)
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+      start_interval: 1s
     depends_on:
       mcp-server:
         condition: service_healthy

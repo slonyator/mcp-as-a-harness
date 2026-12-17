@@ -62,7 +62,8 @@ def record_app(monkeypatch: pytest.MonkeyPatch, calls: list[Call]) -> None:
         built.append(build(self))
         return built[0]
 
-    def instrument_fastapi(target: FastAPI) -> None:
+    def instrument_fastapi(target: FastAPI, *, excluded_urls: str) -> None:
+        assert excluded_urls
         assert target is built[0]
         calls.append(("instrument fastapi",))
 

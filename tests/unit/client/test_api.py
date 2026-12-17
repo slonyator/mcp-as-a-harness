@@ -117,7 +117,12 @@ class TestBuild:
             response = await served.http.get("/openapi.json")
         assert response.status_code == 200
         document = DOCUMENT.validate_json(response.content)
-        assert set(document.paths) == {"/tasks", "/tasks/{task_id}", "/events"}
+        assert set(document.paths) == {
+            "/tasks",
+            "/tasks/{task_id}",
+            "/events",
+            "/health",
+        }
         operations = {
             (path, method): summary(operation)
             for path, methods in document.paths.items()
@@ -139,6 +144,10 @@ class TestBuild:
             ("/events", "get"): (
                 ["events"],
                 {"200": EVENT_STREAM},
+            ),
+            ("/health", "get"): (
+                ["health"],
+                {"200": JSON},
             ),
         }
         assert set(document.components.schemas) == {

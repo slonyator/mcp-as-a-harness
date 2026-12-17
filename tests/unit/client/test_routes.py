@@ -241,3 +241,13 @@ class TestStream:
         assert Snapshot.model_validate_json(
             event["data"]
         ) == Snapshot.model_validate_json(read)
+
+
+class TestCheck:
+    @pytest.mark.asyncio
+    async def test_a_server_without_an_http_address_is_unavailable(self) -> None:
+        app = app_on(held_server())
+        async with serving(app) as served:
+            response = await served.http.get("/health")
+        assert response.status_code == 503
+        assert response.content == b'{"detail":"MCP server unavailable"}'
