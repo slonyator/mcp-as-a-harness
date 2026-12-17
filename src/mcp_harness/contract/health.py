@@ -29,18 +29,18 @@ class Probe:
         query and fragment of `url` are dropped.
 
         Raises:
-            UnavailableError: The exchange failed or outlasted
+            UnavailableError: `url` is malformed, the exchange failed or outlasted
                 `timeout_seconds`, or the answer is not a 200 with the health
                 body.
         """
-        health = httpx2.URL(url).copy_with(path=HEALTH_PATH, query=None)
         try:
+            health = httpx2.URL(url).copy_with(path=HEALTH_PATH, query=None)
             async with (
                 asyncio.timeout(timeout_seconds),
                 httpx2.AsyncClient(timeout=None) as client,
             ):
                 response = await client.get(health)
-        except (httpx2.RequestError, TimeoutError) as error:
+        except (httpx2.InvalidURL, httpx2.RequestError, TimeoutError) as error:
             raise UnavailableError from error
         if response.status_code != HTTPStatus.OK or response.content != HEALTH_BODY:
             raise UnavailableError

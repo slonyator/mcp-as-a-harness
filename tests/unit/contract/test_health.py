@@ -129,3 +129,8 @@ class TestCheck:
             )
             async with asyncio.timeout(BOUND_SECONDS):
                 await Probe.check(f"{mcp.url}?token=abc", TIMEOUT_SECONDS)
+
+    @pytest.mark.asyncio
+    async def test_raises_when_the_url_is_malformed(self) -> None:
+        with pytest.raises(UnavailableError):
+            await Probe.check("http://[::1", TIMEOUT_SECONDS)
