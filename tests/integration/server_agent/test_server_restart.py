@@ -40,6 +40,7 @@ pytestmark = [
 
 EVENT_TASK: Final = "event agent task {task_id}"
 STREAM: Final = "MCP send events/stream task.created"
+GAP: Final = "event stream has a gap {event_type}"
 
 
 def stream_spans(capfire: CaptureLogfire, name: str) -> list[ReadableSpan]:
@@ -70,6 +71,7 @@ async def test_a_server_restart_under_the_event_agent_is_a_warning(
             await mcp.stop()
             await mcp.start()
             await wait_for_pending(capfire, STREAM, 2)
+            await wait_for_logs(capfire, GAP, 1)
             task_id = await started(mcp, "After the restart.")
             await wait_for_completed(capfire, task_id)
             await wait_for_logs(capfire, EVENT_TASK, 2)
@@ -78,6 +80,9 @@ async def test_a_server_restart_under_the_event_agent_is_a_warning(
         for span in stream_spans(capfire, STREAM)
         if (span.attributes or {}).get("rpc.response.status_code") == "-32000"
     ]
+    [gap] = logs(capfire, GAP)
+    assert (gap.attributes or {}).get("event_type") == "task.created"
+    assert (gap.attributes or {}).get("logfire.level_num") == WARN
     assert error_records(capfire) == []
     assert (lost.attributes or {}).get("logfire.level_num") == WARN
     assert lost.status.status_code is StatusCode.UNSET
