@@ -1,4 +1,4 @@
-"""Process one created task with the skill and hand its outcome back."""
+"""Process one created task with a selected skill and hand its outcome back."""
 
 from typing import Final, final
 
