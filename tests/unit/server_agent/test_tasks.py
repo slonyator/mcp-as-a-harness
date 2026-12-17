@@ -139,6 +139,22 @@ class TestProcess:
         assert model.instructions == [guided(SHIPPED_BODY)]
 
     @pytest.mark.asyncio
+    async def test_an_unlisted_skill_fails_the_task_before_any_skill_is_read(
+        self, capfire: CaptureLogfire
+    ) -> None:
+        model = RecordingModel(skill="unlisted-skill")
+        async with connect_agent(server()) as client:
+            [(occurrence, task)] = await created_occurrences(client, ["Unlisted."])
+            await model.agent().process(client, occurrence)
+            outcome = outcome_of(await ended(task))
+        assert outcome.is_error
+        assert "exceeded max retries" in outcome.text
+        assert logs(capfire, "skill loaded {skill_uri} for {task_id}") == []
+        assert model.prompts == []
+        [failed] = logs(capfire, "task failed {task_id}")
+        assert attribute(failed, "task_id") == occurrence.event_id
+
+    @pytest.mark.asyncio
     async def test_a_malformed_event_is_handed_back_as_a_failure(
         self, capfire: CaptureLogfire
     ) -> None:
