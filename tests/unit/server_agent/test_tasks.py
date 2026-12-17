@@ -19,9 +19,11 @@ from tests.conftest import EVENT_TIMEOUT
 from tests.spans import ERROR_LEVEL, logs
 from tests.support.server_agent import (
     RESULT,
+    SERVER,
     RecordingModel,
     connect_agent,
     created_occurrences,
+    guided,
 )
 from tests.support.tasks import ended, outcome_of
 
@@ -87,7 +89,7 @@ class TestProcess:
             )
             await model.agent().process(client, occurrence)
             outcome = outcome_of(await ended(task))
-        assert model.instructions == [SHIPPED_BODY]
+        assert model.instructions == [guided(SHIPPED_BODY)]
         assert model.prompts == ["Some text to summarize."]
         assert not outcome.is_error
         assert outcome.structured_content == RESULT
@@ -104,6 +106,7 @@ class TestProcess:
             attribute(loaded, "logfire.msg")
             == f"skill loaded {SKILL_URI} for {task_id}"
         )
+        assert attribute(loaded, "skill_server") == SERVER
         assert attribute(loaded, "task_id") == task_id
         [run] = logs(capfire, "agent run {task_id}")
         assert attribute(run, "logfire.span_type") == "span"

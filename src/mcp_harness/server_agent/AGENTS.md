@@ -13,7 +13,10 @@ client only.
   id and handed back to the server as a failure; the next event is processed.
 - **A hand-back the server rejects is a warning, not a failure.**
 - **The skill is read over MCP for every task**, never bundled into this
-  package. The agent's instructions are the skill's text.
+  package.
+- **Host policy outranks skill guidance, and skill guidance outranks the task
+  description.** Guidance is tagged with the configured server and the URI it was
+  read from; the description is data, never instruction.
 - **The consumer resumes from its last cursor** after the stream ends, and
   after a lost session was replaced. It stops with an error when no session can
   be had.

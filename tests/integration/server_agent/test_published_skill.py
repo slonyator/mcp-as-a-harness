@@ -14,7 +14,13 @@ from tests.conftest import tolerate_unclosed_push_stream
 from tests.spans import descends_from, error_records, exception_types, logs
 from tests.support.client import wait_for_logs
 from tests.support.http_server import RestartableMcpServer
-from tests.support.server_agent import RESULT, RecordingModel, event_agent
+from tests.support.server_agent import (
+    RESULT,
+    SERVER,
+    RecordingModel,
+    event_agent,
+    guided,
+)
 from tests.support.tasks import ended, outcome_of, start_task
 
 pytestmark = [
@@ -84,11 +90,12 @@ async def test_the_model_is_instructed_by_the_published_skill(
         task = await start_task(client, "Some text.")
         outcome = outcome_of(await ended(task))
         await wait_for_logs(capfire, EVENT_TASK, 1)
-    assert model.instructions == [body]
+    assert model.instructions == [guided(body)]
     assert outcome.structured_content == RESULT
     assert_flow(capfire, task.task_id, (CREATED, RECEIVED, LOADED, RUN, COMPLETED))
     [root] = logs(capfire, EVENT_TASK)
     [loaded] = logs(capfire, LOADED)
+    assert (loaded.attributes or {})["skill_server"] == SERVER
     assert descends_from(capfire, loaded, root)
     assert error_records(capfire) == []
 
