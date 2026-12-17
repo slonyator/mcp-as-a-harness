@@ -31,7 +31,14 @@ async def test_slow():
     monkeypatch.setenv("TMPDIR", str(pytester.path))
     monkeypatch.setenv("PYTEST_ADDOPTS", "")
     result = pytester.runpytest_subprocess(
-        "-q", "-p", "tests.watchdog", "-o", "filterwarnings=error", timeout=15
+        "-q",
+        "-p",
+        "tests.watchdog",
+        "-o",
+        "filterwarnings=error",
+        "-o",
+        "asyncio_default_fixture_loop_scope=function",
+        timeout=15,
     )
     result.assert_outcomes(passed=2)
     path = next(pytester.path.glob("pytest-watchdog-*.txt"))
