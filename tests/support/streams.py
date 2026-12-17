@@ -7,7 +7,7 @@ from typing import Final, final, override
 
 from fastmcp import Client
 from fastmcp.client.transports import ClientTransport
-from fastmcp_events import EventOccurrence
+from fastmcp_events import EventOccurrence, EventSubscription
 from mcp import MCPError
 from mcp.types import INTERNAL_ERROR, INVALID_REQUEST
 
@@ -29,6 +29,7 @@ class Ending[TransportT: ClientTransport]:
     ) -> None:
         self.name: str = event_type
         self.cursor: str | None = cursor
+        self.truncated: bool = False
 
     async def __aiter__(self) -> AsyncGenerator[EventOccurrence]:
         for occurrence in tuple[EventOccurrence, ...]():
@@ -70,6 +71,41 @@ class ErrorResponding[TransportT: ClientTransport](Ending[TransportT]):
 
 
 @final
+class Gapped[TransportT: ClientTransport](Ending[TransportT]):
+    """A stream that signals a gap and ends at once."""
+
+    @override
+    async def __aiter__(self) -> AsyncGenerator[EventOccurrence]:
+        for occurrence in tuple[EventOccurrence, ...]():
+            yield occurrence
+        self.truncated = True
+
+
+@final
+class Gapping[TransportT: ClientTransport](Ending[TransportT]):
+    """A stream that signals a gap, another when `again` is set, and never yields."""
+
+    def __init__(
+        self,
+        client: Client[TransportT],
+        event_type: str,
+        *,
+        cursor: str | None,
+    ) -> None:
+        super().__init__(client, event_type, cursor=cursor)
+        self.again = asyncio.Event()
+
+    @override
+    async def __aiter__(self) -> AsyncGenerator[EventOccurrence]:
+        for occurrence in tuple[EventOccurrence, ...]():
+            yield occurrence
+        self.truncated = True
+        _ = await self.again.wait()
+        self.truncated = True
+        _ = await asyncio.Event().wait()
+
+
+@final
 class Gated[TransportT: ClientTransport](Ending[TransportT]):
     """A stream the server activates when `gate` is set and closes when `end` is."""
 
@@ -96,7 +132,6 @@ class Gated[TransportT: ClientTransport](Ending[TransportT]):
         _ = await self.end.wait()
 
 
-@final
 class Tracked[TransportT: ClientTransport]:
     """A real subscription that records when its iteration is closed."""
 
@@ -107,13 +142,23 @@ class Tracked[TransportT: ClientTransport]:
         *,
         cursor: str | None,
     ) -> None:
-        self._subscription = OPEN_SUBSCRIPTION(client, event_type, cursor=cursor)
+        self._subscription: EventSubscription = OPEN_SUBSCRIPTION(
+            client, event_type, cursor=cursor
+        )
         self.name: str = event_type
-        self.released = False
+        self.released: bool = False
 
     @property
     def cursor(self) -> str | None:
         return self._subscription.cursor
+
+    @property
+    def truncated(self) -> bool:
+        return self._subscription.truncated
+
+    @truncated.setter
+    def truncated(self, value: bool) -> None:
+        self._subscription.truncated = value
 
     async def __aiter__(self) -> AsyncGenerator[EventOccurrence]:
         try:
@@ -122,3 +167,29 @@ class Tracked[TransportT: ClientTransport]:
                     yield occurrence
         finally:
             self.released = True
+
+
+@final
+class Interrupted[TransportT: ClientTransport](Tracked[TransportT]):
+    """A real subscription, read once `gate` is set, that ends after two events."""
+
+    def __init__(
+        self,
+        client: Client[TransportT],
+        event_type: str,
+        *,
+        cursor: str | None,
+    ) -> None:
+        super().__init__(client, event_type, cursor=cursor)
+        self.gate = asyncio.Event()
+
+    @override
+    async def __aiter__(self) -> AsyncGenerator[EventOccurrence]:
+        _ = await self.gate.wait()
+        remaining = 2
+        async with aclosing(super().__aiter__()) as occurrences:
+            async for occurrence in occurrences:
+                yield occurrence
+                remaining -= 1
+                if not remaining:
+                    return

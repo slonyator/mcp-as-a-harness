@@ -30,3 +30,5 @@ client only.
   environment stops the process with a message naming the variable.
 - **Events missed while disconnected are not replayed** after a fresh
   subscription.
+- **A repeated event is processed once** for the life of the process.
+- **A gap in the event stream is logged, not repaired.**

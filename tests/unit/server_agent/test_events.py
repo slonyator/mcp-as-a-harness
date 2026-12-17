@@ -43,6 +43,7 @@ from tests.support.streams import (
     Ending,
     Failing,
     Gated,
+    Interrupted,
     Rejecting,
     Tracked,
 )
@@ -253,6 +254,53 @@ class TestRun:
         assert (
             len(logs(capfire, "event stream failed {event_type}")) == expected_failures
         )
+
+    @pytest.mark.asyncio
+    async def test_a_replayed_event_is_processed_once(
+        self, capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        interrupted: list[Interrupted[FastMCPTransport]] = []
+        opened = asyncio.Event()
+
+        def interrupt_first(
+            client: InMemoryClient, event_type: str, *, cursor: str | None
+        ) -> EventSubscription | Interrupted[FastMCPTransport]:
+            if interrupted:
+                return OPEN_SUBSCRIPTION(client, event_type, cursor=cursor)
+            interrupted.append(Interrupted(client, event_type, cursor=cursor))
+            opened.set()
+            return interrupted[0]
+
+        monkeypatch.setattr(Subscription, "open", interrupt_first)
+        monkeypatch.setattr(connection, "RETRY_INTERVAL_SECONDS", 0)
+        model = RecordingModel()
+        server = Instance.create()
+        session = Session(partial(connect_agent, server), attempts=1)
+        with tolerate_unclosed_push_stream():
+            async with session, connect_agent(server) as client:
+                listening = asyncio.create_task(Listener(session, model.agent()).run())
+                async with asyncio.timeout(EVENT_TIMEOUT):
+                    _ = await opened.wait()
+                tasks = [
+                    await start_task(client, description)
+                    for description in ("One.", "Two.", "Three.")
+                ]
+                await wait_for_logs(capfire, "task created {task_id}", 3)
+                interrupted[0].gate.set()
+                for task in tasks:
+                    _ = await ended(task)
+                _ = listening.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await listening
+        ids = [task.task_id for task in tasks]
+        repeats = logs(capfire, "event repeated {event_type} {task_id}")
+        runs = logs(capfire, "event agent task {task_id}")
+        assert model.prompts == ["One.", "Two.", "Three."]
+        assert [attribute(log, "task_id") for log in repeats] == ids[:2]
+        assert [attribute(log, "event_type") for log in repeats] == ["task.created"] * 2
+        assert [attribute(log, "logfire.level_num") for log in repeats] == [9, 9]
+        assert [attribute(span, "task_id") for span in runs] == ids
+        assert logs(capfire, "hand-back rejected {task_id}") == []
 
     @pytest.mark.asyncio
     async def test_a_protocol_error_answering_a_hand_back_stops_the_listener(
