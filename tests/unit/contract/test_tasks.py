@@ -34,6 +34,10 @@ from tests.support.tasks import ended, hand_back, outcome_of
 RESULT = TaskResult(summary="One sentence.", keywords=["a", "b", "c"])
 
 
+def skill_document(body: str) -> str:
+    return f"---\nname: {SKILL_NAME}\ndescription: Summarize.\n---\n{body}"
+
+
 class Unrelated(BaseModel):
     other: str
 
@@ -173,8 +177,9 @@ class TestParse:
 
 
 class TestRead:
-    def test_strips_the_frontmatter(self) -> None:
-        frontmatter = f"---\nname: {SKILL_NAME}\ndescription: Summarize.\n---\n"
-        skill = Skill.from_files({"SKILL.md": f"{frontmatter}\nDo it.\n"})
+    @pytest.mark.parametrize("newline", ["\n", "\r\n"], ids=["lf", "crlf"])
+    def test_strips_the_frontmatter(self, newline: str) -> None:
+        document = skill_document("\nDo it.\nThen stop.\n").replace("\n", newline)
+        skill = Skill.from_files({"SKILL.md": document})
 
-        assert Instructions.read(skill) == "Do it."
+        assert Instructions.read(skill) == "Do it.\nThen stop."

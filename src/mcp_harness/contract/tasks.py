@@ -114,5 +114,6 @@ class Instructions:
     @staticmethod
     def read(skill: Skill) -> str:
         """Decode a skill's SKILL.md and return the body after its frontmatter."""
-        _, _, body = skill.files[SKILL_FILE].decode().partition("\n---\n")
+        document = "\n".join(skill.files[SKILL_FILE].decode().splitlines())
+        _, _, body = document.partition("\n---\n")
         return body.strip()
