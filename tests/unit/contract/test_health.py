@@ -43,6 +43,12 @@ async def answer_only_without_a_query(request: Request) -> Response:
     return Response(HEALTH_BODY, media_type="application/json")
 
 
+async def answer_only_to_identity_encoding(request: Request) -> Response:
+    if request.headers.get("accept-encoding") != "identity":
+        return Response(status_code=400)
+    return Response(HEALTH_BODY, media_type="application/json")
+
+
 class TestCheck:
     @pytest.mark.asyncio
     async def test_returns_when_the_server_answers_the_health_body(self) -> None:
@@ -129,6 +135,16 @@ class TestCheck:
             )
             async with asyncio.timeout(BOUND_SECONDS):
                 await Probe.check(f"{mcp.url}?token=abc", TIMEOUT_SECONDS)
+
+    @pytest.mark.asyncio
+    async def test_asks_for_the_identity_encoding(self) -> None:
+        async with RestartableMcpServer() as mcp:
+            await mcp.stop()
+            await mcp.start(
+                Starlette(routes=[Route(HEALTH_PATH, answer_only_to_identity_encoding)])
+            )
+            async with asyncio.timeout(BOUND_SECONDS):
+                await Probe.check(mcp.url, TIMEOUT_SECONDS)
 
     @pytest.mark.asyncio
     async def test_raises_when_the_url_is_malformed(self) -> None:

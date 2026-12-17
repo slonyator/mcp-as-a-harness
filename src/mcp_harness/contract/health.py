@@ -39,7 +39,9 @@ class Probe:
                 asyncio.timeout(timeout_seconds),
                 httpx2.AsyncClient(timeout=None) as client,
             ):
-                response = await client.get(health)
+                response = await client.get(
+                    health, headers={"Accept-Encoding": "identity"}
+                )
         except (httpx2.InvalidURL, httpx2.RequestError, TimeoutError) as error:
             raise UnavailableError from error
         if response.status_code != HTTPStatus.OK or response.content != HEALTH_BODY:
