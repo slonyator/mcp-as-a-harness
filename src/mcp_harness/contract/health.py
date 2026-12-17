@@ -25,8 +25,12 @@ class Probe:
 
         It opens no span, writes no log and does not use an MCP session.
 
-        The probed URL is the origin of `url` plus the health path; the path,
-        query and fragment of `url` are dropped.
+        The probed URL is the origin of `url` plus the health path; the userinfo,
+        path, query and fragment of `url` are dropped, so no credentials from
+        `url` are sent.
+
+        The request asks for the identity encoding, and an answer with any other
+        content encoding is unavailable, so the body compared is the wire body.
 
         Raises:
             UnavailableError: `url` is malformed, the exchange failed or outlasted
@@ -34,13 +38,22 @@ class Probe:
                 body.
         """
         try:
-            health = httpx2.URL(url).copy_with(path=HEALTH_PATH, query=None)
+            health = httpx2.URL(url).copy_with(
+                path=HEALTH_PATH, query=None, username=None, password=None
+            )
             async with (
                 asyncio.timeout(timeout_seconds),
                 httpx2.AsyncClient(timeout=None) as client,
             ):
-                response = await client.get(health)
+                response = await client.get(
+                    health, headers={"Accept-Encoding": "identity"}
+                )
         except (httpx2.InvalidURL, httpx2.RequestError, TimeoutError) as error:
             raise UnavailableError from error
-        if response.status_code != HTTPStatus.OK or response.content != HEALTH_BODY:
+        encoding = response.headers.get("Content-Encoding", "identity")
+        if (
+            response.status_code != HTTPStatus.OK
+            or encoding.strip().lower() != "identity"
+            or response.content != HEALTH_BODY
+        ):
             raise UnavailableError
