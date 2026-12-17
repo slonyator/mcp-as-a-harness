@@ -152,6 +152,7 @@ class Feed[TransportT: ClientTransport]:
                         yield occurrence
             finally:
                 self._subscription = None
+                self._report_gap(subscription)
         except Exception as error:
             if await self._lost(client, error):
                 return
@@ -162,6 +163,16 @@ class Feed[TransportT: ClientTransport]:
             )
         finally:
             self._cursor = subscription.cursor or self._cursor
+
+    @staticmethod
+    def _report_gap(subscription: EventSubscription) -> None:
+        """Log a gap the server signalled, once: the SDK leaves the flag set."""
+        if not subscription.truncated:
+            return
+        subscription.truncated = False
+        logfire.warning(
+            "event stream has a gap {event_type}", event_type=subscription.name
+        )
 
     async def _resubscribe(self, subscription: EventSubscription) -> None:
         """Pause, then let the loop subscribe again from the cursor."""

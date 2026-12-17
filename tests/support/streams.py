@@ -29,6 +29,7 @@ class Ending[TransportT: ClientTransport]:
     ) -> None:
         self.name: str = event_type
         self.cursor: str | None = cursor
+        self.truncated: bool = False
 
     async def __aiter__(self) -> AsyncGenerator[EventOccurrence]:
         for occurrence in tuple[EventOccurrence, ...]():
@@ -67,6 +68,17 @@ class ErrorResponding[TransportT: ClientTransport](Ending[TransportT]):
         for occurrence in tuple[EventOccurrence, ...]():
             yield occurrence
         raise MCPError(INTERNAL_ERROR, "Server returned an error response")
+
+
+@final
+class Gapped[TransportT: ClientTransport](Ending[TransportT]):
+    """A stream that signals a gap and ends at once."""
+
+    @override
+    async def __aiter__(self) -> AsyncGenerator[EventOccurrence]:
+        for occurrence in tuple[EventOccurrence, ...]():
+            yield occurrence
+        self.truncated = True
 
 
 @final
@@ -115,6 +127,14 @@ class Tracked[TransportT: ClientTransport]:
     @property
     def cursor(self) -> str | None:
         return self._subscription.cursor
+
+    @property
+    def truncated(self) -> bool:
+        return self._subscription.truncated
+
+    @truncated.setter
+    def truncated(self, value: bool) -> None:
+        self._subscription.truncated = value
 
     async def __aiter__(self) -> AsyncGenerator[EventOccurrence]:
         try:

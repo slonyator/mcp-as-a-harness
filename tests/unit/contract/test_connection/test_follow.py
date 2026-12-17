@@ -47,8 +47,11 @@ from tests.support.streams import (
     Ending,
     ErrorResponding,
     Failing,
+    Gapped,
     Rejecting,
 )
+
+GAP = "event stream has a gap {event_type}"
 
 pytestmark = [
     pytest.mark.filterwarnings(
@@ -170,6 +173,33 @@ class TestFollow:
         assert resubscribed.attributes["cursor"] == dropped[0].cursor
         assert resubscribed.attributes["event_type"] == TASK_CREATED
         assert len(failures) == (1 if stream is Failing else 0)
+
+    @pytest.mark.asyncio
+    async def test_reports_a_gap_of_a_stream_that_ends_at_once(
+        self, monkeypatch: pytest.MonkeyPatch, capfire: CaptureLogfire
+    ) -> None:
+        monkeypatch.setattr(Subscription, "open", Gapped)
+        paused = asyncio.Event()
+
+        async def hold(_seconds: float) -> None:
+            paused.set()
+            _ = await asyncio.Event().wait()
+
+        async with (
+            RestartableMcpServer() as mcp,
+            session_on(mcp, sleep=hold) as session,
+        ):
+            feed = await session.follow(TASK_CREATED)
+            waiting = asyncio.create_task(next_id(aiter(feed)))
+            async with asyncio.timeout(EVENT_TIMEOUT):
+                _ = await paused.wait()
+            _ = waiting.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                _ = await waiting
+        [gap] = logs(capfire, GAP)
+        assert gap.attributes is not None
+        assert gap.attributes["event_type"] == TASK_CREATED
+        assert gap.attributes["logfire.level_num"] == WARN
 
     @pytest.mark.asyncio
     async def test_raises_a_protocol_error_of_its_stream_on_a_connected_client(
