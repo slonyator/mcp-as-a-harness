@@ -27,9 +27,11 @@ and its rules. Read it before you edit the package.
 
 ## Shared modules
 
-- **The contract is the only place that names a tool, event or skill.** Both
+- **The contract is the only place that names a tool or event.** Both
   sides build arguments and validate results through it, so a wire change is
   one change.
+- **A skill is named by the frontmatter the server publishes it with**, under
+  `src/mcp_harness/mcp_server/skills/`; no package names one.
 - **Task and event payload schemas live in the contract**, strictly typed.
 - **Every entry point configures telemetry first**, through `telemetry.py`, and
   sends to Logfire only when a token is present.
