@@ -52,6 +52,8 @@ from tests.support.tasks import (
     start_task,
 )
 
+CONVERSATION_NAME = "conversation-processing"
+CONVERSATION_URI = f"skill://{CONVERSATION_NAME}/{SKILL_FILE}"
 RESULT_ONE = TaskResult(summary="One sentence.", keywords=["x", "y", "z"])
 RESULT_TWO = TaskResult(summary="Another one.", keywords=["p", "q", "r"])
 CREATED_LOG = "task created {task_id}"
@@ -521,21 +523,49 @@ class TestCreate:
         assert error_logs(caplog) == ["Error calling tool 'complete_task'"]
 
     @pytest.mark.asyncio
-    async def test_lists_the_task_processing_skill(self) -> None:
+    async def test_lists_both_skills_with_distinct_metadata(self) -> None:
         client = skills_client()
         async with client:
             skills = await client.list_skills()
 
-        matching = [skill for skill in skills if skill.uri == SKILL_URI]
-        assert len(matching) == 1
-        assert matching[0].frontmatter.name == SKILL_NAME
-        assert matching[0].frontmatter.description
+        listed = {skill.uri: skill.frontmatter for skill in skills}
+        assert {uri: frontmatter.name for uri, frontmatter in listed.items()} == {
+            SKILL_URI: SKILL_NAME,
+            CONVERSATION_URI: CONVERSATION_NAME,
+        }
+        descriptions = [frontmatter.description for frontmatter in listed.values()]
+        assert all(descriptions)
+        assert len(set(descriptions)) == len(descriptions)
 
     @pytest.mark.asyncio
-    async def test_serves_the_shipped_skill_file(self) -> None:
+    @pytest.mark.parametrize(
+        ("name", "uri"),
+        [(SKILL_NAME, SKILL_URI), (CONVERSATION_NAME, CONVERSATION_URI)],
+        ids=[SKILL_NAME, CONVERSATION_NAME],
+    )
+    async def test_serves_the_shipped_skill_file(self, name: str, uri: str) -> None:
         client = skills_client()
         async with client:
-            skill = await client.read_skill(SKILL_URI)
+            skill = await client.read_skill(uri)
 
-        shipped = (SKILLS_DIR / SKILL_NAME / SKILL_FILE).read_bytes()
+        shipped = (SKILLS_DIR / name / SKILL_FILE).read_bytes()
         assert skill.files[SKILL_FILE] == shipped
+
+    @pytest.mark.asyncio
+    async def test_each_skill_names_the_tools_it_sits_beside(self) -> None:
+        client = skills_client()
+        async with client:
+            tools = await client.list_tools()
+            bodies = {
+                skill.uri: (await client.read_skill(skill.uri)).files[SKILL_FILE]
+                for skill in await client.list_skills()
+            }
+
+        unnamed = [
+            (uri, tool.name)
+            for uri, body in bodies.items()
+            for tool in tools
+            if f"`{tool.name}`".encode() not in body
+        ]
+        assert bodies
+        assert unnamed == []

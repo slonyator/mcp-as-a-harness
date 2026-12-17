@@ -2,8 +2,9 @@
 
 The MCP server over Streamable HTTP. It runs the processing tool as an MCP
 Task, takes results back through the hand-back tools, emits `task.created`,
-serves the `task-processing` skill and answers a health probe over plain HTTP;
-waiting tasks live in memory. The tool,
+serves the skills
+under `src/mcp_harness/mcp_server/skills/` and answers a health probe over
+plain HTTP; waiting tasks live in memory. The tool,
 event and skill contract is in `README.md` and `src/mcp_harness/contract/`.
 
 ## Rules
@@ -24,4 +25,5 @@ event and skill contract is in `README.md` and `src/mcp_harness/contract/`.
 - **The skill is a directory the server serves as it is.** Its text is the
   contract with the event agent: a one-sentence summary and exactly three
   keywords.
+- **Every skill names the tools it sits beside.**
 - **The server listens on loopback unless Compose says otherwise.**

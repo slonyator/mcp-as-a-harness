@@ -1,7 +1,7 @@
 # MCP Harness
 
 A minimal demo of MCP-native agent collaboration: the MCP server exposes tools,
-events and a skill, and two agents use it as MCP clients only. `README.md`
+events and skills, and two agents use it as MCP clients only. `README.md`
 describes the architecture, the contract and how to run the stack.
 
 This file is the index. The table says where to look, and the sections below
@@ -13,7 +13,7 @@ about to edit.
 | `src/mcp_harness/` | The package map, the shared modules and the dependency rule | `src/mcp_harness/AGENTS.md` |
 | `src/mcp_harness/contract/` | The shared MCP contract: schemas, names and the helpers both sides use | `src/mcp_harness/contract/AGENTS.md` |
 | `src/mcp_harness/client/` | The HTTP service that turns user text into tasks and streams results | `src/mcp_harness/client/AGENTS.md` |
-| `src/mcp_harness/mcp_server/` | MCP server task tools, the created event and the skill | `src/mcp_harness/mcp_server/AGENTS.md` |
+| `src/mcp_harness/mcp_server/` | MCP server task tools, the created event and the skills | `src/mcp_harness/mcp_server/AGENTS.md` |
 | `src/mcp_harness/server_agent/` | The event agent that processes created tasks | `src/mcp_harness/server_agent/AGENTS.md` |
 | `tests/` | Rules shared by every test tier, and the tier index (unit, repo-wide lint gates in `tests/lint/`, integration, e2e) | `tests/AGENTS.md` |
 | `.agents/skills/` | Agent skills: specs, tasks, review, TDD, test audits | the skill itself |
