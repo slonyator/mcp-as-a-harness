@@ -82,6 +82,30 @@ class Gapped[TransportT: ClientTransport](Ending[TransportT]):
 
 
 @final
+class Gapping[TransportT: ClientTransport](Ending[TransportT]):
+    """A stream that signals a gap, another when `again` is set, and never yields."""
+
+    def __init__(
+        self,
+        client: Client[TransportT],
+        event_type: str,
+        *,
+        cursor: str | None,
+    ) -> None:
+        super().__init__(client, event_type, cursor=cursor)
+        self.again = asyncio.Event()
+
+    @override
+    async def __aiter__(self) -> AsyncGenerator[EventOccurrence]:
+        for occurrence in tuple[EventOccurrence, ...]():
+            yield occurrence
+        self.truncated = True
+        _ = await self.again.wait()
+        self.truncated = True
+        _ = await asyncio.Event().wait()
+
+
+@final
 class Gated[TransportT: ClientTransport](Ending[TransportT]):
     """A stream the server activates when `gate` is set and closes when `end` is."""
 

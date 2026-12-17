@@ -48,6 +48,7 @@ from tests.support.streams import (
     ErrorResponding,
     Failing,
     Gapped,
+    Gapping,
     Rejecting,
 )
 
@@ -200,6 +201,41 @@ class TestFollow:
         assert gap.attributes is not None
         assert gap.attributes["event_type"] == TASK_CREATED
         assert gap.attributes["logfire.level_num"] == WARN
+
+    @pytest.mark.asyncio
+    async def test_reports_each_gap_once_without_an_event(
+        self, monkeypatch: pytest.MonkeyPatch, capfire: CaptureLogfire
+    ) -> None:
+        opened: list[Gapping[StreamableHttpTransport]] = []
+
+        def gapping(
+            client: HttpClient, event_type: str, *, cursor: str | None
+        ) -> Gapping[StreamableHttpTransport]:
+            opened.append(Gapping(client, event_type, cursor=cursor))
+            return opened[-1]
+
+        monkeypatch.setattr(Subscription, "open", gapping)
+        monkeypatch.setattr(connection, "GAP_POLL_SECONDS", 0)
+        async with RestartableMcpServer() as mcp, session_on(mcp) as session:
+            feed = await session.follow(TASK_CREATED)
+            waiting = asyncio.create_task(next_id(aiter(feed)))
+            await wait_for_logs(capfire, GAP, 1)
+            await asyncio.sleep(POLL_SECONDS)
+            first = len(logs(capfire, GAP))
+            opened[0].again.set()
+            await wait_for_logs(capfire, GAP, 2)
+            await asyncio.sleep(POLL_SECONDS)
+            _ = waiting.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                _ = await waiting
+        gaps = logs(capfire, GAP)
+        assert first == 1
+        assert [(gap.attributes or {}).get("event_type") for gap in gaps] == [
+            TASK_CREATED
+        ] * 2
+        assert [(gap.attributes or {}).get("logfire.level_num") for gap in gaps] == [
+            WARN
+        ] * 2
 
     @pytest.mark.asyncio
     async def test_raises_a_protocol_error_of_its_stream_on_a_connected_client(

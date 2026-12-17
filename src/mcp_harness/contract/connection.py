@@ -32,6 +32,7 @@ from mcp_harness.contract.tasks import Subscription, Unconfirmed
 
 RETRY_INTERVAL_SECONDS: Final = 1.0
 ACTIVATION_POLL_SECONDS: Final = 0.01
+GAP_POLL_SECONDS: Final = 1.0
 
 PROTOCOL_ERROR: Final[type[Exception]] = MCPError
 """What a request raises for an error response, a timeout or a closed connection.
@@ -145,6 +146,7 @@ class Feed[TransportT: ClientTransport]:
         the iteration with it.
         """
         self._subscription = subscription
+        watching = asyncio.create_task(self._watch_gaps(subscription))
         try:
             try:
                 async with aclosing(aiter(subscription)) as occurrences:
@@ -152,6 +154,7 @@ class Feed[TransportT: ClientTransport]:
                         yield occurrence
             finally:
                 self._subscription = None
+                _ = watching.cancel()
                 self._report_gap(subscription)
         except Exception as error:
             if await self._lost(client, error):
@@ -163,6 +166,12 @@ class Feed[TransportT: ClientTransport]:
             )
         finally:
             self._cursor = subscription.cursor or self._cursor
+
+    async def _watch_gaps(self, subscription: EventSubscription) -> None:
+        """Report gaps while the stream is open, which may yield no event."""
+        while True:
+            await asyncio.sleep(GAP_POLL_SECONDS)
+            self._report_gap(subscription)
 
     @staticmethod
     def _report_gap(subscription: EventSubscription) -> None:
