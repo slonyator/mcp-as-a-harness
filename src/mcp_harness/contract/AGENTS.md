@@ -5,7 +5,7 @@ event and health names, and the helpers that build, validate and probe them.
 
 ## Rules
 
-- **Only this package names a tool, event or skill**, and it validates what
+- **Only this package names a tool or event**, and it validates what
   crosses the wire, so a wire change is one change.
 - **Replacing a lost MCP session, resuming an event from its cursor and
   following a Task through an outage live here once.** A service supplies only
