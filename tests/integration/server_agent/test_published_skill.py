@@ -14,7 +14,7 @@ from tests.conftest import tolerate_unclosed_push_stream
 from tests.spans import descends_from, error_records, exception_types, logs
 from tests.support.client import wait_for_logs
 from tests.support.http_server import RestartableMcpServer
-from tests.support.server_agent import RecordingModel, event_agent
+from tests.support.server_agent import RESULT, RecordingModel, event_agent
 from tests.support.tasks import ended, outcome_of, start_task
 
 pytestmark = [
@@ -70,6 +70,27 @@ def assert_flow(
     assert [(template, logged) for _, template, logged in records] == [
         (template, task_id) for template in templates
     ]
+
+
+async def test_the_model_is_instructed_by_the_published_skill(
+    capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    body = "Answer as a pirate.\n\nPick keywords a parrot would repeat."
+    model = RecordingModel()
+    async with (
+        publishing(capfire, monkeypatch, tmp_path, f"\n{body}\n", model.agent()) as mcp,
+        Session.http(mcp.url) as client,
+    ):
+        task = await start_task(client, "Some text.")
+        outcome = outcome_of(await ended(task))
+        await wait_for_logs(capfire, EVENT_TASK, 1)
+    assert model.instructions == [body]
+    assert outcome.structured_content == RESULT
+    assert_flow(capfire, task.task_id, (CREATED, RECEIVED, LOADED, RUN, COMPLETED))
+    [root] = logs(capfire, EVENT_TASK)
+    [loaded] = logs(capfire, LOADED)
+    assert descends_from(capfire, loaded, root)
+    assert error_records(capfire) == []
 
 
 async def test_a_skill_without_instructions_fails_the_task_before_the_model(
