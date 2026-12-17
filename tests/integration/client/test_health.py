@@ -15,7 +15,7 @@ from fastapi import FastAPI
 from fastmcp.client.transports import StreamableHttpTransport
 from logfire.testing import CaptureLogfire
 
-from mcp_harness.client import routes
+from mcp_harness.client import dependencies
 from mcp_harness.client.api import App
 from mcp_harness.contract import HEALTH_BODY, HEALTH_PATH, Session
 from tests.integration.client.responses import assert_unavailable
@@ -124,7 +124,7 @@ async def test_a_stopped_server_gets_503_and_no_telemetry(
 async def test_a_server_that_never_answers_gets_503_at_the_deadline(
     capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(routes, "HEALTH_TIMEOUT_SECONDS", 0.3)
+    monkeypatch.setattr(dependencies, "PROBE_TIMEOUT_SECONDS", 0.3)
     async with RestartableMcpServer() as mcp:
         await mcp.stop()
         await mcp.start(entry_point_app(monkeypatch))

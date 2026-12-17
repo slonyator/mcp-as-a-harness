@@ -2,7 +2,12 @@ import asyncio
 
 import pytest
 from logfire.testing import CaptureLogfire
+from starlette.applications import Starlette
+from starlette.requests import Request
+from starlette.responses import Response
+from starlette.routing import Route
 
+from mcp_harness.client import dependencies
 from mcp_harness.client.broadcast import Waits
 from mcp_harness.client.dependencies import (
     Provider,
@@ -11,11 +16,13 @@ from mcp_harness.client.dependencies import (
 )
 from mcp_harness.client.gateway import Snapshot, TaskServer
 from mcp_harness.client.tasks import Agent, Source
-from mcp_harness.contract import Session, UnavailableError
+from mcp_harness.contract import HEALTH_BODY, HEALTH_PATH, Session, UnavailableError
 from mcp_harness.mcp_server import Instance
 from tests.conftest import EVENT_TIMEOUT, connect
 from tests.support.client import FastPolls, request_link
+from tests.support.http_server import RestartableMcpServer
 from tests.support.tasks import RESULT, TEXT, hand_back_when_waiting
+from tests.support.unreachable import silent_health_app
 
 
 def app_state(url: Source | None = None) -> State:
@@ -50,6 +57,31 @@ class TestAddress:
 
         with pytest.raises(UnavailableError):
             _ = Provider.address(request_of(state))
+
+
+async def healthy(_request: Request) -> Response:
+    return Response(HEALTH_BODY, media_type="application/json")
+
+
+class TestHealth:
+    @pytest.mark.asyncio
+    async def test_returns_when_the_server_is_healthy(self) -> None:
+        async with RestartableMcpServer() as mcp:
+            await mcp.stop()
+            await mcp.start(Starlette(routes=[Route(HEALTH_PATH, healthy)]))
+            await Provider.health(mcp.url)
+
+    @pytest.mark.asyncio
+    async def test_a_server_that_does_not_answer_in_time_is_unavailable(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(dependencies, "PROBE_TIMEOUT_SECONDS", 0.1)
+        async with RestartableMcpServer() as mcp:
+            await mcp.stop()
+            await mcp.start(silent_health_app())
+            with pytest.raises(UnavailableError):
+                async with asyncio.timeout(EVENT_TIMEOUT):
+                    await Provider.health(mcp.url)
 
 
 class TestTaskServer:
