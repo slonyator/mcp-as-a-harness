@@ -3,13 +3,14 @@
 import asyncio
 import json
 from collections.abc import AsyncGenerator
-from contextlib import asynccontextmanager
+from contextlib import aclosing, asynccontextmanager
 from typing import ClassVar, Final, final, override
 
 from fastmcp import Client, FastMCP
 from fastmcp.client.client import CallToolResult
 from fastmcp.client.transports import ClientTransport
 from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
+from fastmcp_events import EventOccurrence, EventSubscription
 from fastmcp_tasks.client import ToolTask
 from fastmcp_tasks.client_models import ClientCreateTaskResult, ClientGetTaskResult
 from logfire.testing import CaptureLogfire
@@ -21,12 +22,21 @@ from mcp_harness.contract import (
     COMPLETE_TASK,
     FAIL_TASK,
     PROCESS_TASK,
+    REVISE_TASK,
+    TASK_CREATED,
     Payload,
+    TaskCreated,
     TaskResult,
 )
 from mcp_harness.contract.upstream.tasks import ToolCall
-from tests.conftest import EVENT_TIMEOUT, connect
+from tests.conftest import (
+    EVENT_TIMEOUT,
+    connect,
+    tolerate_unclosed_push_stream,
+    wait_until_active,
+)
 from tests.support.client import LOG_POLL_SECONDS, logged_task_ids
+from tests.support.streams import OPEN_SUBSCRIPTION
 
 RESULT = TaskResult(summary="One sentence.", keywords=["a", "b", "c"])
 TEXT = "Some text."
@@ -70,6 +80,53 @@ async def start_task[TransportT: ClientTransport](
 ) -> ToolTask:
     """Start process_task as an MCP Task and return its handle."""
     return await ToolCall.start(client, PROCESS_TASK, Payload.process(description))
+
+
+async def start_revision[TransportT: ClientTransport](
+    client: Client[TransportT], task_id: str, feedback: str = "Make it shorter."
+) -> ToolTask:
+    """Start revise_task as an MCP Task and return its handle."""
+    return await ToolCall.start(client, REVISE_TASK, Payload.revise(task_id, feedback))
+
+
+SENTINEL: Final = "Sentinel."
+
+
+async def collect_through_sentinel(
+    subscription: EventSubscription,
+) -> list[EventOccurrence]:
+    """Receive created occurrences up to and including the sentinel's."""
+    received: list[EventOccurrence] = []
+    with tolerate_unclosed_push_stream():
+        async with aclosing(aiter(subscription)) as occurrences:
+            while True:
+                received.append(await anext(occurrences))
+                if TaskCreated.parse(received[-1]).description == SENTINEL:
+                    return received
+
+
+async def listen_through_sentinel[TransportT: ClientTransport](
+    client: Client[TransportT],
+) -> asyncio.Task[list[EventOccurrence]]:
+    """Subscribe to task.created and collect until a sentinel Task is announced."""
+    opened = OPEN_SUBSCRIPTION(client, TASK_CREATED)
+    received = asyncio.create_task(collect_through_sentinel(opened))
+    await wait_until_active(opened)
+    return received
+
+
+async def drain_with_sentinel[TransportT: ClientTransport](
+    client: Client[TransportT],
+    capfire: CaptureLogfire,
+    received: asyncio.Task[list[EventOccurrence]],
+) -> list[str]:
+    """Start a sentinel Task and return the created ids announced before it."""
+    sentinel = await start_task(client, SENTINEL)
+    await hand_back_when_waiting(client, capfire, sentinel.task_id)
+    async with asyncio.timeout(EVENT_TIMEOUT):
+        occurrences = await received
+    assert occurrences[-1].event_id == sentinel.task_id
+    return [occurrence.event_id for occurrence in occurrences[:-1]]
 
 
 async def hand_back[TransportT: ClientTransport](
