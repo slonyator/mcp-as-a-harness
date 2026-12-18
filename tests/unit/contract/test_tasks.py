@@ -171,6 +171,16 @@ class TestComplete:
         assert outcome_of(final).structured_content == RESULT
 
 
+class TestIsAbsent:
+    def test_is_true_only_without_a_revision(self) -> None:
+        revision = Revision(
+            original_task_id="t1", original_result=RESULT, feedback="Shorter."
+        )
+
+        assert Revision.is_absent(None) is True
+        assert Revision.is_absent(revision) is False
+
+
 class TestRevise:
     def test_builds_the_revise_task_arguments(self) -> None:
         assert Payload.revise("t1", "Name the release.") == {

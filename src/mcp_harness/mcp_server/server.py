@@ -16,7 +16,7 @@ from fastmcp_events import EventsExtension
 from fastmcp_tasks import TasksExtension
 from fastmcp_tasks.context import get_task_context
 from fastmcp_tasks.handlers import tasks_get
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field
 
 from mcp_harness.contract import (
     PROCESS_TASK,
@@ -173,12 +173,9 @@ class Ledger:
             read = await tasks_get(self._mcp, task_id)
         except PROTOCOL_ERROR:
             return None
-        try:
-            committed = _Committed.model_validate_json(
-                read.model_dump_json(include={"status", "result"})
-            )
-        except ValidationError:
-            return None
+        committed = _Committed.model_validate_json(
+            read.model_dump_json(include={"status", "result"})
+        )
         outcome = committed.result
         if committed.status != "completed" or outcome is None or outcome.is_error:
             return None
