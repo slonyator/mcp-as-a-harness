@@ -11,11 +11,17 @@ from mcp_harness.contract import (
     COMPLETE_TASK,
     FAIL_TASK,
     PROCESS_TASK,
+    TASK_CANCELLED,
+    TASK_COMPLETED,
     TASK_CREATED,
+    TASK_FAILED,
     Instructions,
     Payload,
     Subscription,
+    TaskCancelled,
+    TaskCompleted,
     TaskCreated,
+    TaskFailed,
     TaskResult,
 )
 from mcp_harness.contract.upstream.tasks import ToolCall
@@ -40,6 +46,14 @@ def skill_document(body: str) -> str:
 
 class Unrelated(BaseModel):
     other: str
+
+
+Ending = TaskCompleted | TaskFailed | TaskCancelled
+ENDINGS = [
+    (TASK_COMPLETED, TaskCompleted),
+    (TASK_FAILED, TaskFailed),
+    (TASK_CANCELLED, TaskCancelled),
+]
 
 
 class EmptyDescription(BaseModel):
@@ -174,6 +188,26 @@ class TestParse:
 
         with pytest.raises(ValidationError):
             _ = TaskCreated.parse(occurrence)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("event_type", "payload_type"), ENDINGS)
+    async def test_reads_the_task_of_an_ending_occurrence(
+        self, event_type: str, payload_type: type[Ending]
+    ) -> None:
+        payload = payload_type(task_id="t")
+        occurrence = await emit_and_receive(payload, event_type)
+
+        assert payload_type.parse(occurrence) == payload
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("event_type", "payload_type"), ENDINGS)
+    async def test_rejects_an_ending_without_a_task(
+        self, event_type: str, payload_type: type[Ending]
+    ) -> None:
+        occurrence = await emit_and_receive(Unrelated(other="x"), event_type)
+
+        with pytest.raises(ValidationError):
+            _ = payload_type.parse(occurrence)
 
 
 class TestRead:
