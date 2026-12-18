@@ -23,7 +23,7 @@ from fastmcp_tasks.context import get_task_context, get_task_scope
 from fastmcp_tasks.handlers import tasks_get
 from fastmcp_tasks.keys import build_task_key
 from fastmcp_tasks.models import CreateTaskResult
-from mcp.types import CallToolRequestParams
+from mcp.types import INVALID_PARAMS, CallToolRequestParams
 from pydantic import BaseModel, ConfigDict, Field
 
 from mcp_harness.contract import (
@@ -38,6 +38,7 @@ from mcp_harness.contract import (
     TaskFailed,
     TaskResult,
 )
+from mcp_harness.contract.connection import MCP_ERROR
 
 SKILLS_DIR: Final = Path(__file__).parent / "skills"
 DEFAULT_RESULT_TIMEOUT_SECONDS: Final = 300.0
@@ -199,7 +200,12 @@ class Endings:
                     return
 
     async def _announce(self, task_id: str) -> None:
-        got = await tasks_get(self._mcp, task_id)
+        try:
+            got = await tasks_get(self._mcp, task_id)
+        except MCP_ERROR as error:
+            if error.error.code != INVALID_PARAMS:
+                raise
+            return
         read = _Read.model_validate_json(got.model_dump_json())
         payload: TaskCompleted | TaskFailed | TaskCancelled
         if read.status == "cancelled":
