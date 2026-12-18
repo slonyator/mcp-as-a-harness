@@ -7,6 +7,7 @@ from mcp_harness.contract import (
     COMPLETE_TASK,
     FAIL_TASK,
     PROCESS_TASK,
+    REVISE_TASK,
 )
 from mcp_harness.contract.connection import (
     PROTOCOL_ERROR,
@@ -38,7 +39,7 @@ class TestHttp:
             connected = client.is_connected()
             names = await tool_names(client)
         assert connected
-        assert names == {COMPLETE_TASK, PROCESS_TASK, FAIL_TASK}
+        assert names == {COMPLETE_TASK, PROCESS_TASK, REVISE_TASK, FAIL_TASK}
         assert not client.is_connected()
 
     @pytest.mark.asyncio
@@ -54,7 +55,7 @@ class TestHttp:
                 held.release()
                 async with asyncio.timeout(EVENT_TIMEOUT):
                     names = await listing
-        assert names == {COMPLETE_TASK, PROCESS_TASK, FAIL_TASK}
+        assert names == {COMPLETE_TASK, PROCESS_TASK, REVISE_TASK, FAIL_TASK}
 
     @pytest.mark.asyncio
     async def test_ends_an_unanswered_request_with_a_request_timeout(self) -> None:
