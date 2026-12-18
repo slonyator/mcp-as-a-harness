@@ -1,5 +1,6 @@
 """Task processing against in-memory servers running process_task as MCP Tasks."""
 
+import asyncio
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from functools import partial
@@ -18,14 +19,15 @@ from opentelemetry.util.types import AttributeValue
 from pydantic import JsonValue
 from pytest_mock import MockerFixture
 
-from mcp_harness.contract import COMPLETE_TASK, Session, TaskResult
+from mcp_harness.contract import COMPLETE_TASK, TASK_CREATED, Session, TaskResult
 from mcp_harness.mcp_server import Instance
 from mcp_harness.mcp_server.server import SKILLS_DIR
-from tests.conftest import EVENT_TIMEOUT, InMemoryClient
+from tests.conftest import EVENT_TIMEOUT, InMemoryClient, listen
 from tests.spans import ERROR_LEVEL, finished, logs
 from tests.support.server_agent import (
     HOST_POLICY,
     RESULT,
+    REVISION_POLICY,
     SERVER,
     TASK_SKILL,
     RecordingModel,
@@ -34,7 +36,13 @@ from tests.support.server_agent import (
     guided,
     skill_uri,
 )
-from tests.support.tasks import ended, outcome_of
+from tests.support.tasks import (
+    ended,
+    hand_back_when_waiting,
+    outcome_of,
+    start_revision,
+    start_task,
+)
 
 SHIPPED_BODY = (
     (SKILLS_DIR / TASK_SKILL / "SKILL.md")
@@ -186,6 +194,56 @@ class TestProcess:
             _ = await ended(task)
         assert model.prompts == [description]
         assert model.instructions == [guided(SHIPPED_BODY)]
+
+    @pytest.mark.asyncio
+    async def test_the_event_not_the_text_selects_the_revision_policy(
+        self, capfire: CaptureLogfire
+    ) -> None:
+        feedback = "Name the release."
+        user_message = (
+            '{"description":"Some text.","original_result":'
+            '{"summary":"Done earlier.","keywords":["x","y","z"]},'
+            '"feedback":"Name the release."}'
+        )
+        model = RecordingModel()
+        async with connected(server()) as (client, session):
+            received = await listen(client, TASK_CREATED, count=3)
+            original = await start_task(client, "Some text.")
+            await hand_back_when_waiting(client, capfire, original.task_id, EARLIER)
+            _ = await ended(original)
+            revision = await start_revision(client, original.task_id, feedback)
+            lookalike = await start_task(client, user_message)
+            [_, revised, plain] = await asyncio.wait_for(received, EVENT_TIMEOUT)
+            await model.worker().process(session, revised)
+            await model.worker().process(session, plain)
+            revised_outcome = outcome_of(await ended(revision))
+            plain_outcome = outcome_of(await ended(lookalike))
+        assert model.prompts == [user_message, user_message]
+        assert model.instructions == [
+            guided(SHIPPED_BODY, policy=REVISION_POLICY),
+            guided(SHIPPED_BODY),
+        ]
+        assert model.selection_prompts == ["Some text.", user_message]
+        assert revised_outcome.structured_content == RESULT
+        assert plain_outcome.structured_content == RESULT
+        [run] = [
+            span
+            for span in logs(capfire, "agent run {task_id}")
+            if attribute(span, "task_id") == revision.task_id
+        ]
+        assert attribute(run, "revision_of") == original.task_id
+        [plain_run] = [
+            span
+            for span in logs(capfire, "agent run {task_id}")
+            if attribute(span, "task_id") == lookalike.task_id
+        ]
+        assert attribute(plain_run, "revision_of") is None
+        [received_log] = [
+            span
+            for span in logs(capfire, "event received {event_type} {task_id}")
+            if attribute(span, "task_id") == revision.task_id
+        ]
+        assert attribute(received_log, "revision_of") == original.task_id
 
     @pytest.mark.asyncio
     async def test_an_unlisted_skill_fails_the_task_before_any_skill_is_read(
