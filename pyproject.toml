@@ -15,7 +15,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-mcp-server = ["starlette==1.10.0"]
+mcp-server = ["pydocket==0.33.2", "starlette==1.10.0"]
 client-agent = [
     "anyio==4.16.0",
     "fastapi==0.165.2",
