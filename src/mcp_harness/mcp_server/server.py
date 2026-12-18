@@ -4,6 +4,7 @@ import asyncio
 import contextvars
 import functools
 import secrets
+from contextlib import aclosing
 from datetime import timedelta
 from pathlib import Path
 from typing import Annotated, ClassVar, Final, NamedTuple, final, override
@@ -191,10 +192,11 @@ class Endings:
 
     async def _watch(self, docket: Docket, key: str, task_id: str) -> None:
         [execution] = [e for e in [await docket.get_execution(key)] if e is not None]
-        async for event in execution.subscribe():
-            if event["type"] == "state" and event["state"] in self.ENDED:
-                await self._announce(task_id)
-                return
+        async with aclosing(execution.subscribe()) as events:
+            async for event in events:
+                if event["type"] == "state" and event["state"] in self.ENDED:
+                    await self._announce(task_id)
+                    return
 
     async def _announce(self, task_id: str) -> None:
         got = await tasks_get(self._mcp, task_id)

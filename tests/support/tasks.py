@@ -8,6 +8,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import ClassVar, Final, final, override
 
+import pytest
 from fastmcp import Client, FastMCP
 from fastmcp.client.client import CallToolResult
 from fastmcp.client.transports import ClientTransport
@@ -35,6 +36,7 @@ from mcp_harness.contract import (
     TaskResult,
 )
 from mcp_harness.contract.upstream.tasks import ToolCall
+from mcp_harness.mcp_server import Instance
 from tests.conftest import EVENT_TIMEOUT, connect
 from tests.support.client import LOG_POLL_SECONDS, logged_task_ids
 
@@ -317,3 +319,16 @@ class EndingRecorder:
                     lambda: all(self.records[task_id] for task_id in wanted)
                 )
             )
+
+
+def recording_server(
+    monkeypatch: pytest.MonkeyPatch, result_timeout_seconds: float = EVENT_TIMEOUT
+) -> tuple[EndingRecorder, FastMCP[None]]:
+    """Build a server whose events extension records every ending it emits."""
+    recorder = EndingRecorder()
+    monkeypatch.setattr(
+        "mcp_harness.mcp_server.server.EventsExtension", recorder.extension()
+    )
+    server = Instance.create(result_timeout_seconds=result_timeout_seconds)
+    recorder.bind(server)
+    return recorder, server

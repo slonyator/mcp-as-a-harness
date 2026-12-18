@@ -9,7 +9,7 @@ from typing import final, override
 import logfire as server_logfire
 import pytest
 from docket import Docket, Execution
-from fastmcp import Client, FastMCP
+from fastmcp import Client
 from fastmcp.client.transports import FastMCPTransport
 from fastmcp.exceptions import ToolError
 from fastmcp.skills import SkillsClientExtension
@@ -58,6 +58,7 @@ from tests.support.tasks import (
     hand_back,
     hand_back_failure,
     outcome_of,
+    recording_server,
     settled,
     start_task,
 )
@@ -155,18 +156,6 @@ def conflicting_docket_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FASTMCP_DOCKET_EXECUTION_TTL", "PT1S")
     monkeypatch.setenv("FASTMCP_DOCKET_REDELIVERY_TIMEOUT", "PT1S")
     monkeypatch.setenv("FASTMCP_DOCKET_PARENT_TASK_SPANS", "false")
-
-
-def recording_server(
-    monkeypatch: pytest.MonkeyPatch, result_timeout_seconds: float = EVENT_TIMEOUT
-) -> tuple[EndingRecorder, FastMCP[None]]:
-    recorder = EndingRecorder()
-    monkeypatch.setattr(
-        "mcp_harness.mcp_server.server.EventsExtension", recorder.extension()
-    )
-    server = Instance.create(result_timeout_seconds=result_timeout_seconds)
-    recorder.bind(server)
-    return recorder, server
 
 
 def only_ending(recorder: EndingRecorder, task_id: str) -> RecordedEnding:
@@ -460,12 +449,7 @@ class TestCreate:
     async def test_a_handed_back_result_is_announced_as_completed_once(
         self, capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        recorder = EndingRecorder()
-        monkeypatch.setattr(
-            "mcp_harness.mcp_server.server.EventsExtension", recorder.extension()
-        )
-        server = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
-        recorder.bind(server)
+        recorder, server = recording_server(monkeypatch)
         async with connect(server) as client:
             received = await listen(client, TASK_CREATED)
             task = await start_task(client)
