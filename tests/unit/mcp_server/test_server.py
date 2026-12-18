@@ -1,10 +1,10 @@
 import asyncio
 import logging
 import threading
-from collections.abc import Awaitable, Callable
 from datetime import datetime
 from typing import final, override
 
+import docket
 import logfire as server_logfire
 import pytest
 from fastmcp import Client
@@ -17,6 +17,8 @@ from fastmcp_events import (
     models,
 )
 from fastmcp_tasks.client import ToolTask
+from fastmcp_tasks.input_store import mark_cancelled
+from fastmcp_tasks.keys import build_task_key, parse_task_key
 from logfire.testing import CaptureLogfire
 from opentelemetry.sdk.trace import ReadableSpan
 from pydantic import BaseModel, JsonValue
@@ -37,6 +39,7 @@ from mcp_harness.contract import (
 from mcp_harness.mcp_server import Instance
 from mcp_harness.mcp_server.server import (
     SKILLS_DIR,
+    TASK_SLOTS,
     Waiters,
 )
 from tests.conftest import EVENT_TIMEOUT, connect, listen
@@ -47,6 +50,21 @@ from tests.spans import (
     server_span,
     span_context,
 )
+from tests.support.held_commit import HeldCommit
+from tests.support.revisions import (
+    NO_RESULT,
+    REFUSAL_LOG,
+    Arrange,
+    cancelled_target,
+    claimed_target,
+    completed_original,
+    failed_target,
+    refusal_of,
+    refusal_or_none,
+    revision_target,
+    unknown_target,
+    waiting_target,
+)
 from tests.support.server_agent import CONVERSATION_SKILL, TASK_SKILL, skill_uri
 from tests.support.tasks import (
     RESULT,
@@ -55,7 +73,6 @@ from tests.support.tasks import (
     ended,
     hand_back,
     hand_back_failure,
-    hand_back_failure_when_waiting,
     hand_back_when_waiting,
     listen_through_sentinel,
     outcome_of,
@@ -145,88 +162,6 @@ def error_logs(caplog: pytest.LogCaptureFixture) -> list[str]:
         for record in caplog.records
         if record.levelno >= logging.ERROR
     ]
-
-
-REFUSAL_LOG = "revision refused {task_id}"
-NO_RESULT = "has no result to revise"
-
-
-async def completed_original(
-    client: Client[FastMCPTransport], capfire: CaptureLogfire
-) -> ToolTask:
-    task = await start_task(client)
-    await hand_back_when_waiting(client, capfire, task.task_id)
-    _ = await ended(task)
-    return task
-
-
-async def refusal_of(task: ToolTask) -> str:
-    final = await ended(task)
-    assert final.status == "completed"
-    assert outcome_of(final).is_error is True
-    return outcome_of(final).text
-
-
-type Arrange = Callable[
-    [Client[FastMCPTransport], CaptureLogfire], Awaitable[tuple[str, list[str]]]
-]
-
-
-async def unknown_target(
-    _client: Client[FastMCPTransport], _capfire: CaptureLogfire
-) -> tuple[str, list[str]]:
-    return "no-such-task", []
-
-
-async def waiting_target(
-    client: Client[FastMCPTransport], capfire: CaptureLogfire
-) -> tuple[str, list[str]]:
-    waiting = await start_task(client)
-    await wait_created(capfire, waiting.task_id)
-    return waiting.task_id, [waiting.task_id]
-
-
-async def failed_target(
-    client: Client[FastMCPTransport], capfire: CaptureLogfire
-) -> tuple[str, list[str]]:
-    failed = await start_task(client)
-    await hand_back_failure_when_waiting(client, capfire, failed.task_id, "no")
-    _ = await ended(failed)
-    return failed.task_id, [failed.task_id]
-
-
-async def cancelled_target(
-    client: Client[FastMCPTransport], capfire: CaptureLogfire
-) -> tuple[str, list[str]]:
-    cancelled = await start_task(client)
-    await wait_created(capfire, cancelled.task_id)
-    await cancelled.cancel()
-    return cancelled.task_id, [cancelled.task_id]
-
-
-async def revised(
-    client: Client[FastMCPTransport], capfire: CaptureLogfire
-) -> tuple[ToolTask, ToolTask]:
-    original = await completed_original(client, capfire)
-    revision = await start_revision(client, original.task_id)
-    await wait_created(capfire, revision.task_id)
-    _ = await hand_back(client, revision.task_id, RESULT_TWO)
-    _ = await ended(revision)
-    return original, revision
-
-
-async def revision_target(
-    client: Client[FastMCPTransport], capfire: CaptureLogfire
-) -> tuple[str, list[str]]:
-    original, revision = await revised(client, capfire)
-    return revision.task_id, [original.task_id, revision.task_id]
-
-
-async def claimed_target(
-    client: Client[FastMCPTransport], capfire: CaptureLogfire
-) -> tuple[str, list[str]]:
-    original, revision = await revised(client, capfire)
-    return original.task_id, [original.task_id, revision.task_id]
 
 
 class TestCreate:
@@ -398,6 +333,219 @@ class TestCreate:
         assert warning.attributes["reason"] == message
         assert warning.attributes["logfire.level_num"] == WARN
         assert error_records(capfire) == []
+
+    @pytest.mark.asyncio
+    async def test_a_revision_waits_for_the_committed_result(
+        self, capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        hold = HeldCommit(monkeypatch)
+        async with connect(
+            Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
+        ) as client:
+            received = await listen_through_sentinel(client)
+            original = await start_task(client)
+            hold.task_id = original.task_id
+            await hand_back_when_waiting(client, capfire, original.task_id)
+            try:
+                async with asyncio.timeout(EVENT_TIMEOUT):
+                    _ = await hold.entered.wait()
+                early = await start_revision(client, original.task_id)
+                message = await refusal_of(early)
+            finally:
+                hold.released.set()
+            _ = await ended(original)
+            later = await start_revision(client, original.task_id)
+            await wait_created(capfire, later.task_id)
+            _ = await hand_back(client, later.task_id, RESULT_TWO)
+            _ = await ended(later)
+            announced = await drain_with_sentinel(client, capfire, received)
+
+        assert message == f"task {original.task_id} {NO_RESULT}"
+        assert announced == [original.task_id, later.task_id]
+        [warning] = log_spans(capfire, REFUSAL_LOG)
+        assert warning.attributes is not None
+        assert warning.attributes["revision_id"] == early.task_id
+
+    @pytest.mark.asyncio
+    async def test_a_cancellation_after_the_hand_back_refuses_a_revision(
+        self, capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        states: list[docket.ExecutionState] = []
+        accepted: list[bool] = []
+        server = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
+
+        async def hand_back_then_wait(
+            store: docket.Docket, task_scope: str | None, task_id: str, ttl_seconds: int
+        ) -> None:
+            await mark_cancelled(store, task_scope, task_id, ttl_seconds)
+            tool = await server.get_tool(PROCESS_TASK)
+            assert tool is not None
+            key = build_task_key(task_scope, task_id, "tool", tool.key)
+            result = await hand_back(client, task_id)
+            accepted.append(not result.is_error)
+            async with asyncio.timeout(EVENT_TIMEOUT):
+                while True:
+                    execution = await store.get_execution(key)
+                    assert execution is not None
+                    await execution.sync()
+                    if execution.state in {
+                        docket.ExecutionState.COMPLETED,
+                        docket.ExecutionState.FAILED,
+                    }:
+                        states.append(execution.state)
+                        return
+                    await asyncio.sleep(0.01)
+
+        monkeypatch.setattr(
+            "fastmcp_tasks.handlers.mark_cancelled", hand_back_then_wait
+        )
+        async with connect(server) as client:
+            received = await listen_through_sentinel(client)
+            original = await start_task(client)
+            await wait_created(capfire, original.task_id)
+            await original.cancel()
+            status = await original.status()
+            refused = await start_revision(client, original.task_id)
+            message = await refusal_of(refused)
+            announced = await drain_with_sentinel(client, capfire, received)
+
+        assert accepted == [True]
+        assert states == [docket.ExecutionState.COMPLETED]
+        assert status.status == "cancelled"
+        assert message == f"task {original.task_id} {NO_RESULT}"
+        assert announced == [original.task_id]
+        assert len(log_spans(capfire, REFUSAL_LOG)) == 1
+
+    @pytest.mark.asyncio
+    async def test_a_revision_right_after_a_completed_read_is_admitted(
+        self, capfire: CaptureLogfire
+    ) -> None:
+        async with connect(
+            Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
+        ) as client:
+            received = await listen_through_sentinel(client)
+            original = await start_task(client)
+            await hand_back_when_waiting(client, capfire, original.task_id)
+            final = await ended(original)
+            revision = await start_revision(client, original.task_id)
+            await wait_created(capfire, revision.task_id)
+            _ = await hand_back(client, revision.task_id, RESULT_TWO)
+            _ = await ended(revision)
+            announced = await drain_with_sentinel(client, capfire, received)
+
+        assert final.status == "completed"
+        assert announced == [original.task_id, revision.task_id]
+
+    @pytest.mark.asyncio
+    async def test_a_revision_of_an_expired_original_is_refused(
+        self, capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        expired: list[str] = []
+        lookup = docket.Docket.get_execution
+
+        async def lost(store: docket.Docket, key: str) -> docket.Execution | None:
+            if parse_task_key(key)["client_task_id"] in expired:
+                return None
+            return await lookup(store, key)
+
+        async with connect(
+            Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
+        ) as client:
+            received = await listen_through_sentinel(client)
+            original = await completed_original(client, capfire)
+            monkeypatch.setattr(docket.Docket, "get_execution", lost)
+            expired.append(original.task_id)
+            refused = await start_revision(client, original.task_id)
+            message = await refusal_of(refused)
+            announced = await drain_with_sentinel(client, capfire, received)
+
+        assert message == f"task {original.task_id} {NO_RESULT}"
+        assert announced == [original.task_id]
+        [warning] = log_spans(capfire, REFUSAL_LOG)
+        assert warning.attributes is not None
+        assert warning.attributes["task_id"] == original.task_id
+        assert warning.attributes["revision_id"] == refused.task_id
+        assert error_records(capfire) == []
+
+    @pytest.mark.asyncio
+    async def test_concurrent_revisions_of_one_task_admit_exactly_one(
+        self, capfire: CaptureLogfire
+    ) -> None:
+        async with connect(
+            Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
+        ) as client:
+            received = await listen_through_sentinel(client)
+            original = await completed_original(client, capfire)
+            first, second = await asyncio.gather(
+                start_revision(client, original.task_id),
+                start_revision(client, original.task_id),
+            )
+            tasks = [first, second]
+            outcomes = [await refusal_or_none(task, client, capfire) for task in tasks]
+            announced = await drain_with_sentinel(client, capfire, received)
+
+        refused = [message for message in outcomes if message is not None]
+        assert refused == [f"task {original.task_id} was already revised"]
+        assert len(announced) == 2
+        assert announced[0] == original.task_id
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("ending", ["failed", "timed-out", "cancelled"])
+    async def test_an_ended_attempt_keeps_the_original_claimed(
+        self, capfire: CaptureLogfire, ending: str
+    ) -> None:
+        timeout = 0.3 if ending == "timed-out" else EVENT_TIMEOUT
+        async with connect(Instance.create(result_timeout_seconds=timeout)) as client:
+            received = await listen_through_sentinel(client)
+            original = await start_task(client)
+            await hand_back_when_waiting(client, capfire, original.task_id)
+            _ = await ended(original)
+            attempt = await start_revision(client, original.task_id)
+            await wait_created(capfire, attempt.task_id)
+            if ending == "failed":
+                _ = await hand_back_failure(client, attempt.task_id, "no")
+            if ending == "cancelled":
+                await attempt.cancel()
+            else:
+                _ = await ended(attempt)
+            again = await start_revision(client, original.task_id)
+            message = await refusal_of(again)
+            announced = await drain_with_sentinel(client, capfire, received)
+
+        assert message == f"task {original.task_id} was already revised"
+        assert announced == [original.task_id, attempt.task_id]
+
+    @pytest.mark.asyncio
+    async def test_a_revision_cancelled_while_queued_claims_nothing(
+        self, capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        conflicting_docket_environment(monkeypatch)
+        async with connect(
+            Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
+        ) as client:
+            received = await listen_through_sentinel(client)
+            original = await completed_original(client, capfire)
+            fillers = [await start_task(client) for _ in range(TASK_SLOTS)]
+            for filler in fillers:
+                await wait_created(capfire, filler.task_id)
+            queued = await start_revision(client, original.task_id)
+            await asyncio.sleep(SLOT_SETTLE_SECONDS)
+            await queued.cancel()
+            for filler in fillers:
+                _ = await hand_back(client, filler.task_id)
+                _ = await ended(filler)
+            retry = await start_revision(client, original.task_id)
+            await wait_created(capfire, retry.task_id)
+            _ = await hand_back(client, retry.task_id, RESULT_TWO)
+            _ = await ended(retry)
+            announced = await drain_with_sentinel(client, capfire, received)
+
+        assert queued.task_id not in announced
+        assert announced == [
+            original.task_id,
+            *[filler.task_id for filler in fillers],
+            retry.task_id,
+        ]
 
     @pytest.mark.asyncio
     async def test_offers_only_the_created_event(self) -> None:
