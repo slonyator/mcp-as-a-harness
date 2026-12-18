@@ -20,7 +20,6 @@ from mcp_harness.contract import (
     TASK_CREATED,
     Instructions,
     Payload,
-    Revision,
     Session,
     TaskCreated,
     TaskResult,
@@ -166,12 +165,19 @@ class Worker:
     ) -> _HandBack:
         try:
             created = TaskCreated.parse(occurrence)
-            logfire.info(
-                "event received {event_type} {task_id}",
-                event_type=TASK_CREATED,
-                task_id=task_id,
-                revision_of=self._origin(created.revision),
-            )
+            if created.revision is None:
+                logfire.info(
+                    "event received {event_type} {task_id}",
+                    event_type=TASK_CREATED,
+                    task_id=task_id,
+                )
+            else:
+                logfire.info(
+                    "event received {event_type} {task_id}",
+                    event_type=TASK_CREATED,
+                    task_id=task_id,
+                    revision_of=created.revision.original_task_id,
+                )
             uri = await self._select(client, created.description, task_id)
             body = Instructions.read(await client.read_skill(uri))
             logfire.info(
@@ -181,11 +187,9 @@ class Worker:
                 task_id=task_id,
             )
             agent, prompt = self._plan(created)
-            with logfire.span(
-                "agent run {task_id}",
-                task_id=task_id,
-                revision_of=self._origin(created.revision),
-            ):
+            with logfire.span("agent run {task_id}", task_id=task_id) as span:
+                if created.revision is not None:
+                    span.set_attribute("revision_of", created.revision.original_task_id)
                 run = await agent.run(
                     prompt,
                     instructions=f"Server: {self._server}\nURI: {uri}\n\n{body}",
@@ -206,10 +210,6 @@ class Worker:
             feedback=revision.feedback,
         )
         return self._reviser, prompt.model_dump_json()
-
-    @staticmethod
-    def _origin(revision: Revision | None) -> str | None:
-        return None if revision is None else revision.original_task_id
 
     async def _select[TransportT: ClientTransport](
         self, client: Client[TransportT], description: str, task_id: str
