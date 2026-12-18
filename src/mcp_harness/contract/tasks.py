@@ -14,6 +14,9 @@ from pydantic import (
 )
 
 TASK_CREATED: Final = "task.created"
+TASK_COMPLETED: Final = "task.completed"
+TASK_FAILED: Final = "task.failed"
+TASK_CANCELLED: Final = "task.cancelled"
 
 COMPLETE_TASK: Final = "complete_task"
 PROCESS_TASK: Final = "process_task"
@@ -47,6 +50,35 @@ class TaskCreated(BaseModel):
 
 class _TaskCreatedOccurrence(BaseModel):
     data: TaskCreated
+
+
+class _TaskEnded(BaseModel):
+    """A task ended; the payload names it and nothing more."""
+
+    task_id: str
+
+    @classmethod
+    def parse(cls, occurrence: EventOccurrence) -> Self:
+        """Validate an ending occurrence's data as the task it names."""
+        raw = occurrence.model_dump_json(include={"data"})
+        data = _TaskEndedOccurrence.model_validate_json(raw).data
+        return cls.model_validate(data, from_attributes=True)
+
+
+class _TaskEndedOccurrence(BaseModel):
+    data: _TaskEnded
+
+
+class TaskCompleted(_TaskEnded):
+    """A task ended with a result."""
+
+
+class TaskFailed(_TaskEnded):
+    """A task ended with an error."""
+
+
+class TaskCancelled(_TaskEnded):
+    """A task ended because it was cancelled."""
 
 
 @final
