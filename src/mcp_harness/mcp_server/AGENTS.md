@@ -1,7 +1,7 @@
 # mcp_server
 
-The MCP server over Streamable HTTP. It runs the processing tool as an MCP
-Task, takes results back through the hand-back tools, emits `task.created`,
+The MCP server over Streamable HTTP. It runs the processing and revision tools as MCP
+Tasks, takes results back through the hand-back tools, emits `task.created`,
 serves the skills under `src/mcp_harness/mcp_server/skills/` and answers a
 health probe over plain HTTP; waiting tasks live in memory. The tool, event and
 skill contract is in `README.md` and `src/mcp_harness/contract/`.
@@ -12,6 +12,8 @@ skill contract is in `README.md` and `src/mcp_harness/contract/`.
   tool that invokes an agent.
 - **Task state is in memory and isolated per server instance.** Nothing is
   persisted, and one factory call builds one independent server.
+- **A completed result can be revised once, by a separate Task linked to it; a
+  revision is never revised.**
 - **The processing tool runs only as an MCP Task.** A client that cannot run
   tasks gets an error, never a blocking call.
 - **A waiting task takes the first hand-back.** A later or unknown hand-back is
