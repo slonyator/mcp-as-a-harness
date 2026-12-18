@@ -24,7 +24,7 @@ from fastmcp_tasks.handlers import tasks_get
 from fastmcp_tasks.keys import build_task_key
 from fastmcp_tasks.models import CreateTaskResult
 from mcp.types import INVALID_PARAMS, CallToolRequestParams
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field
 
 from mcp_harness.contract import (
     PROCESS_TASK,
@@ -319,12 +319,9 @@ class Ledger:
             read = await tasks_get(self._mcp, task_id)
         except PROTOCOL_ERROR:
             return None
-        try:
-            committed = _Committed.model_validate_json(
-                read.model_dump_json(include={"status", "result"})
-            )
-        except ValidationError:
-            return None
+        committed = _Committed.model_validate_json(
+            read.model_dump_json(include={"status", "result"})
+        )
         outcome = committed.result
         if committed.status != "completed" or outcome is None or outcome.is_error:
             return None

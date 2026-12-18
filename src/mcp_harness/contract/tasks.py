@@ -42,9 +42,10 @@ class Revision(BaseModel):
     original_result: TaskResult
     feedback: NonEmptyStr
 
-
-def _is_absent(revision: Revision | None) -> bool:
-    return revision is None
+    @staticmethod
+    def is_absent(revision: Revision | None) -> bool:
+        """Whether there is no revision, so a payload leaves the field out."""
+        return revision is None
 
 
 class TaskCreated(BaseModel):
@@ -52,7 +53,7 @@ class TaskCreated(BaseModel):
 
     task_id: str
     description: NonEmptyStr
-    revision: Annotated[Revision | None, Field(exclude_if=_is_absent)] = None
+    revision: Annotated[Revision | None, Field(exclude_if=Revision.is_absent)] = None
 
     @classmethod
     def parse(cls, occurrence: EventOccurrence) -> Self:
