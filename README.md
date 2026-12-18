@@ -34,11 +34,13 @@ only `contract` and `telemetry`.
 | Tool | Input | Behavior |
 |---|---|---|
 | `process_task` | `description` | Task mode is `required`. The result is a `TaskResult`. The body waits for a hand-back for at most `RESULT_TIMEOUT_SECONDS`. |
+| `revise_task` | `task_id`, `feedback` | Task mode is `required`. The result is a `TaskResult`. Revises one completed `process_task` Task once, as a new Task linked to it. A Task that cannot be revised ends with a tool error. |
 | `complete_task` | `task_id`, `result` | The first hand-back for a waiting Task wins. Any hand-back without a waiter returns the tool error `task {task_id} is not waiting`. |
 | `fail_task` | `task_id`, `message` | Acknowledges the hand-back and ends the waiting MCP Task as `completed` with an error result. The client reports `failed` with the message as `error`. The same first-hand-back rule applies. |
 
-- The MCP event `task.created` carries `{task_id, description}`. Its `event_id`
-  equals `task_id`, and the MCP Task ID is the only work ID.
+- The MCP event `task.created` carries `{task_id, description}` and, for a
+  revision, `revision` with `original_task_id`, `original_result` and
+  `feedback`. Its `event_id` equals `task_id`, and the MCP Task ID is the only work ID.
 - A Task gets at most one ending event, once its final state is saved:
   `task.completed`, `task.failed` or `task.cancelled`, with payload `{task_id}`
   and `event_id` `{task_id}:ended`. A Task still running when the server stops
