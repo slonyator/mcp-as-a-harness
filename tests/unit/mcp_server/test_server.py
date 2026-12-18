@@ -2,6 +2,7 @@ import asyncio
 import logging
 import threading
 from collections import defaultdict
+from collections.abc import Awaitable, Callable
 from datetime import datetime
 from functools import partial
 from typing import final, override
@@ -13,7 +14,11 @@ from fastmcp import Client, FastMCP
 from fastmcp.client.transports import FastMCPTransport
 from fastmcp.exceptions import ToolError
 from fastmcp.skills import SkillsClientExtension
-from fastmcp_events import EventsClientExtension, EventsExtension, models
+from fastmcp_events import (
+    EventsClientExtension,
+    EventsExtension,
+    models,
+)
 from fastmcp_tasks.client import ToolTask
 from fastmcp_tasks.models import GetTaskResult
 from logfire.testing import CaptureLogfire
@@ -27,12 +32,14 @@ from mcp_harness.contract import (
     FAIL_TASK,
     PROCESS_TASK,
     PROTOCOL_ERROR,
+    REVISE_TASK,
     SKILL_FILE,
     TASK_CANCELLED,
     TASK_COMPLETED,
     TASK_CREATED,
     TASK_FAILED,
     Payload,
+    Revision,
     TaskCreated,
     TaskResult,
 )
@@ -57,13 +64,19 @@ from tests.support.tasks import (
     TEXT,
     EndingRecorder,
     RecordedEnding,
+    drain_with_sentinel,
     ended,
     hand_back,
     hand_back_failure,
+    hand_back_failure_when_waiting,
+    hand_back_when_waiting,
+    listen_through_sentinel,
     outcome_of,
     recording_server,
     settled,
+    start_revision,
     start_task,
+    wait_created,
 )
 
 RESULT_ONE = TaskResult(summary="One sentence.", keywords=["x", "y", "z"])
@@ -156,6 +169,17 @@ class OutputSchema(BaseModel):
     properties: dict[str, JsonValue]
 
 
+class RevisionInput(BaseModel):
+    required: list[str]
+    properties: dict[str, JsonValue]
+
+
+class RevisionListing(BaseModel):
+    description: str
+    input_schema: RevisionInput
+    output_schema: OutputSchema
+
+
 class Listing(BaseModel):
     description: str
     input_schema: dict[str, JsonValue]
@@ -227,6 +251,88 @@ def error_logs(caplog: pytest.LogCaptureFixture) -> list[str]:
     ]
 
 
+REFUSAL_LOG = "revision refused {task_id}"
+NO_RESULT = "has no result to revise"
+
+
+async def completed_original(
+    client: Client[FastMCPTransport], capfire: CaptureLogfire
+) -> ToolTask:
+    task = await start_task(client)
+    await hand_back_when_waiting(client, capfire, task.task_id)
+    _ = await ended(task)
+    return task
+
+
+async def refusal_of(task: ToolTask) -> str:
+    final = await ended(task)
+    assert final.status == "completed"
+    assert outcome_of(final).is_error is True
+    return outcome_of(final).text
+
+
+type Arrange = Callable[
+    [Client[FastMCPTransport], CaptureLogfire], Awaitable[tuple[str, list[str]]]
+]
+
+
+async def unknown_target(
+    _client: Client[FastMCPTransport], _capfire: CaptureLogfire
+) -> tuple[str, list[str]]:
+    return "no-such-task", []
+
+
+async def waiting_target(
+    client: Client[FastMCPTransport], capfire: CaptureLogfire
+) -> tuple[str, list[str]]:
+    waiting = await start_task(client)
+    await wait_created(capfire, waiting.task_id)
+    return waiting.task_id, [waiting.task_id]
+
+
+async def failed_target(
+    client: Client[FastMCPTransport], capfire: CaptureLogfire
+) -> tuple[str, list[str]]:
+    failed = await start_task(client)
+    await hand_back_failure_when_waiting(client, capfire, failed.task_id, "no")
+    _ = await ended(failed)
+    return failed.task_id, [failed.task_id]
+
+
+async def cancelled_target(
+    client: Client[FastMCPTransport], capfire: CaptureLogfire
+) -> tuple[str, list[str]]:
+    cancelled = await start_task(client)
+    await wait_created(capfire, cancelled.task_id)
+    await cancelled.cancel()
+    return cancelled.task_id, [cancelled.task_id]
+
+
+async def revised(
+    client: Client[FastMCPTransport], capfire: CaptureLogfire
+) -> tuple[ToolTask, ToolTask]:
+    original = await completed_original(client, capfire)
+    revision = await start_revision(client, original.task_id)
+    await wait_created(capfire, revision.task_id)
+    _ = await hand_back(client, revision.task_id, RESULT_TWO)
+    _ = await ended(revision)
+    return original, revision
+
+
+async def revision_target(
+    client: Client[FastMCPTransport], capfire: CaptureLogfire
+) -> tuple[str, list[str]]:
+    original, revision = await revised(client, capfire)
+    return revision.task_id, [original.task_id, revision.task_id]
+
+
+async def claimed_target(
+    client: Client[FastMCPTransport], capfire: CaptureLogfire
+) -> tuple[str, list[str]]:
+    original, revision = await revised(client, capfire)
+    return original.task_id, [original.task_id, revision.task_id]
+
+
 class TestCreate:
     @pytest.mark.asyncio
     async def test_exposes_exactly_the_task_tools(self) -> None:
@@ -236,6 +342,7 @@ class TestCreate:
         assert {tool.name for tool in tools} == {
             COMPLETE_TASK,
             PROCESS_TASK,
+            REVISE_TASK,
             FAIL_TASK,
         }
 
@@ -271,6 +378,130 @@ class TestCreate:
                 "maxItems": 3,
             },
         }
+
+    @pytest.mark.asyncio
+    async def test_revise_task_listing_says_what_it_takes_and_returns(self) -> None:
+        async with connect(Instance.create()) as client:
+            tools = await client.list_tools()
+
+        [listed] = [tool for tool in tools if tool.name == REVISE_TASK]
+        listing = RevisionListing.model_validate(listed, from_attributes=True)
+        assert listing.description == (
+            "Revise the result of one completed process_task Task once, "
+            "with feedback.\n\n"
+            "A worker does the work asynchronously as an MCP Task."
+        )
+        assert listing.input_schema.required == ["task_id", "feedback"]
+        assert listing.input_schema.properties == {
+            "task_id": {"type": "string", "description": "The original Task's id."},
+            "feedback": {
+                "type": "string",
+                "minLength": 1,
+                "description": "What the revision must fix in the earlier result.",
+            },
+        }
+        assert listing.output_schema.required == {"summary", "keywords"}
+
+    @pytest.mark.asyncio
+    async def test_revise_task_refuses_empty_feedback_before_creating_a_task(
+        self, capfire: CaptureLogfire
+    ) -> None:
+        async with connect(Instance.create()) as client:
+            with pytest.raises(ToolError):
+                _ = await start_revision(client, "t1", "")
+
+        assert log_spans(capfire, CREATED_LOG) == []
+        assert log_spans(capfire, "revision refused {task_id}") == []
+
+    @pytest.mark.asyncio
+    async def test_revise_task_runs_only_as_an_mcp_task(self) -> None:
+        server = Instance.create()
+        legacy = Client(FastMCPTransport(server), mode="legacy")
+
+        async with legacy:
+            with pytest.raises(PROTOCOL_ERROR) as refused:
+                _ = await legacy.call_tool(REVISE_TASK, Payload.revise("t1", "Fix."))
+        tool = await server.get_tool(REVISE_TASK)
+        assert tool is not None
+        with pytest.raises(ToolError) as direct:
+            _ = await tool.run(Payload.revise("t1", "Fix."))
+
+        assert "-32021" in repr(refused.value)
+        assert str(direct.value) == "revise_task runs only as an MCP Task"
+
+    @pytest.mark.asyncio
+    async def test_a_revision_is_a_new_task_announced_with_its_link(
+        self, capfire: CaptureLogfire, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        async with connect(
+            Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
+        ) as client:
+            received = await listen(client, TASK_CREATED, count=2)
+            original = await completed_original(client, capfire)
+            revision = await start_revision(client, original.task_id, "Shorter.")
+            occurrences = await asyncio.wait_for(received, EVENT_TIMEOUT)
+            _ = await hand_back(client, revision.task_id, RESULT_TWO)
+            final = await ended(revision)
+            reread = await ended(original)
+
+        announced = TaskCreated.parse(occurrences[1])
+        assert occurrences[1].event_id == revision.task_id
+        assert announced == TaskCreated(
+            task_id=revision.task_id,
+            description=TEXT,
+            revision=Revision(
+                original_task_id=original.task_id,
+                original_result=RESULT,
+                feedback="Shorter.",
+            ),
+        )
+        assert outcome_of(final).structured_content == RESULT_TWO
+        assert outcome_of(reread).structured_content == RESULT
+        [log] = [
+            span
+            for span in log_spans(capfire, CREATED_LOG)
+            if span.attributes is not None
+            and span.attributes["task_id"] == revision.task_id
+        ]
+        assert log.attributes is not None
+        assert log.attributes["revision_of"] == original.task_id
+        assert error_records(capfire) == []
+        assert error_logs(caplog) == []
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("arrange", "reason"),
+        [
+            (unknown_target, NO_RESULT),
+            (waiting_target, NO_RESULT),
+            (failed_target, NO_RESULT),
+            (cancelled_target, NO_RESULT),
+            (revision_target, "is a revision"),
+            (claimed_target, "was already revised"),
+        ],
+        ids=["unknown", "waiting", "failed", "cancelled", "revision", "claimed"],
+    )
+    async def test_a_revision_is_refused_when_the_original_cannot_be_revised(
+        self, capfire: CaptureLogfire, arrange: Arrange, reason: str
+    ) -> None:
+        async with connect(
+            Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
+        ) as client:
+            received = await listen_through_sentinel(client)
+            target, before = await arrange(client, capfire)
+            refused = await start_revision(client, target)
+            message = await refusal_of(refused)
+            announced = await drain_with_sentinel(client, capfire, received)
+
+        [warning] = log_spans(capfire, REFUSAL_LOG)
+        assert announced == before
+        assert message == f"task {target} {reason}"
+        assert warning.attributes is not None
+        assert warning.attributes["task_id"] == target
+        assert warning.attributes["revision_id"] == refused.task_id
+        assert warning.attributes["reason"] == message
+        assert warning.attributes["logfire.level_num"] == WARN
+        assert error_records(capfire) == []
 
     @pytest.mark.asyncio
     async def test_offers_the_created_and_the_ending_events(self) -> None:
