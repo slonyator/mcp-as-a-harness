@@ -17,6 +17,7 @@ TASK_CREATED: Final = "task.created"
 
 COMPLETE_TASK: Final = "complete_task"
 PROCESS_TASK: Final = "process_task"
+REVISE_TASK: Final = "revise_task"
 FAIL_TASK: Final = "fail_task"
 
 SKILL_FILE: Final = "SKILL.md"
@@ -31,11 +32,24 @@ class TaskResult(BaseModel):
     keywords: list[NonEmptyStr] = Field(min_length=3, max_length=3)
 
 
+class Revision(BaseModel):
+    """The link from a revision to the completed task it revises."""
+
+    original_task_id: str
+    original_result: TaskResult
+    feedback: NonEmptyStr
+
+
+def _is_absent(revision: Revision | None) -> bool:
+    return revision is None
+
+
 class TaskCreated(BaseModel):
     """A task was created; it carries what the event agent needs to process it."""
 
     task_id: str
     description: NonEmptyStr
+    revision: Annotated[Revision | None, Field(exclude_if=_is_absent)] = None
 
     @classmethod
     def parse(cls, occurrence: EventOccurrence) -> Self:
@@ -89,6 +103,11 @@ class Payload:
     def process(description: str) -> dict[str, JsonValue]:
         """Build process_task arguments."""
         return {"description": description}
+
+    @staticmethod
+    def revise(task_id: str, feedback: str) -> dict[str, JsonValue]:
+        """Build revise_task arguments."""
+        return {"task_id": task_id, "feedback": feedback}
 
     @staticmethod
     def fail(task_id: str, message: str) -> dict[str, JsonValue]:
