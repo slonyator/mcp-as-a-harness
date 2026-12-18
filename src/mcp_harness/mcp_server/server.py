@@ -42,7 +42,7 @@ SOURCE_TEXT: Final = (
 
 @final
 class Waiters:
-    """The process_task bodies waiting for a hand-back, one per server instance."""
+    """The task bodies waiting for a hand-back, one per server instance."""
 
     def __init__(self, events: EventsExtension, timeout_seconds: float) -> None:
         """Bind the waiters to the server's events extension and the wait bound."""
