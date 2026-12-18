@@ -162,7 +162,7 @@ async def failing_run(
     scripted = StartTaskModel()
     async with (
         serving_server(server.http_app(path="/mcp")) as mcp,
-        event_agent(mcp, model.agent()),
+        event_agent(mcp, model.worker()),
         serving(client_app(mcp, scripted)) as served,
         served.events(graceful=True) as stream,
     ):
@@ -365,7 +365,7 @@ async def test_a_dropped_acknowledgement_gets_503_and_the_task_still_completes(
     )
     async with (
         started(app, StartTaskModel().model, monkeypatch) as (mcp, served),
-        event_agent(mcp, RecordingModel().agent()),
+        event_agent(mcp, RecordingModel().worker()),
     ):
         response, _ = await timed_post(served)
         await wait_for_logs(capfire, COMPLETED, 1)
@@ -482,7 +482,7 @@ async def test_a_model_that_fails_after_the_start_still_gets_201(
     app = Instance.create(result_timeout_seconds=EVENT_TIMEOUT).http_app(path="/mcp")
     async with (
         started(app, scripted.model, monkeypatch) as (mcp, served),
-        event_agent(mcp, RecordingModel().agent()),
+        event_agent(mcp, RecordingModel().worker()),
         served.events(graceful=True) as stream,
     ):
         await wait_for_logs(capfire, "subscribed to {event_type}", 1)

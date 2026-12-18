@@ -9,8 +9,8 @@ from fastapi.sse import EventSourceResponse, ServerSentEvent
 from pydantic import BaseModel, StringConstraints
 
 from mcp_harness.client.dependencies import (
-    AgentDep,
     HealthDep,
+    LauncherDep,
     StreamDep,
     TaskServerDep,
     WaitsDep,
@@ -34,10 +34,12 @@ class Tasks:
 
     @staticmethod
     @router.post("", status_code=status.HTTP_201_CREATED)
-    async def create(new_task: NewTask, agent: AgentDep, waits: WaitsDep) -> Receipt:
-        """Run the agent once on the text and report the task it started."""
+    async def create(
+        new_task: NewTask, launcher: LauncherDep, waits: WaitsDep
+    ) -> Receipt:
+        """Run the launcher once on the text and report the task it started."""
         try:
-            return await agent.create(new_task.text, waits.start)
+            return await launcher.create(new_task.text, waits.start)
         except NoTaskCreatedError as error:
             raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(error)) from error
 

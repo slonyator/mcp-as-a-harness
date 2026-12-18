@@ -102,7 +102,7 @@ async def event_agent(
 ) -> AsyncGenerator[None]:
     """Run the event agent against `server`, its model held until `hold` is set."""
     async with Session(partial(connect_agent, server), attempts=1) as session:
-        listener = Listener(session, model.agent(hold))
+        listener = Listener(session, model.worker(hold))
         token = attach(Context())
         try:
             with logfire.span("unrelated listener context"):
@@ -238,7 +238,7 @@ async def test_a_model_that_drops_a_clause_still_submits_the_whole_text(
         async with (
             serving_server(server.http_app(path="/mcp")) as mcp,
             Session.http(mcp.url, EventsClientExtension()) as subscriber,
-            served_agent(mcp, model.agent()),
+            served_agent(mcp, model.worker()),
         ):
             client = App(
                 functools.partial(Session.http, mcp.url),

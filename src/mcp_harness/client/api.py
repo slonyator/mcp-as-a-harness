@@ -22,7 +22,7 @@ from mcp_harness.client.broadcast import Waits
 from mcp_harness.client.dependencies import State
 from mcp_harness.client.gateway import TaskServer
 from mcp_harness.client.routes import Events, Health, Tasks
-from mcp_harness.client.tasks import Agent, Source
+from mcp_harness.client.tasks import Launcher, Source
 from mcp_harness.contract import (
     HEALTH_PATH,
     PROCESS_TASK,
@@ -134,13 +134,13 @@ class App[TransportT: ClientTransport]:
         """
         self.connect = connect
         self.url = url
-        self.agent: Callable[[], Agent] = lambda: Agent(url, model)
+        self.launcher: Callable[[], Launcher] = lambda: Launcher(url, model)
         self.attempts = attempts
         self.sleep = sleep
         self.waits = Waits()
 
     def build(self) -> FastAPI:
-        """Build the app; its lifespan connects the client, then enters the agent."""
+        """Build the app; its lifespan connects the client, then builds the launcher."""
         app = FastAPI(title="MCP Harness client agent", lifespan=self._lifespan)
         app.add_exception_handler(UnavailableError, self._mcp_unavailable)
         app.include_router(Tasks.router)
@@ -172,7 +172,7 @@ class App[TransportT: ClientTransport]:
                 task_server = TaskServer(session, sleep=self.sleep)
                 async with self.waits.running(task_server):
                     yield {
-                        "agent": self.agent(),
+                        "launcher": self.launcher(),
                         "server": task_server,
                         "url": self.url,
                         "waits": self.waits,

@@ -13,7 +13,7 @@ from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from mcp_harness.client.gateway import TaskServer
-from mcp_harness.client.tasks import Agent, NoTaskCreatedError
+from mcp_harness.client.tasks import Launcher, NoTaskCreatedError
 from mcp_harness.contract import (
     PROCESS_TASK,
     PROTOCOL_ERROR,
@@ -114,11 +114,11 @@ class TestCreate:
         server = held_server()
         scripted = StartTaskModel()
         starts = Starts()
-        agent = Agent(server, scripted.model)
+        launcher = Launcher(server, scripted.model)
         async with connect(server), ending_tasks(server, capfire):
             with logfire.span("request"):
                 link = trace.get_current_span().get_span_context()
-                receipt = await agent.create(TEXT, starts)
+                receipt = await launcher.create(TEXT, starts)
 
         assert receipt.reply == REPLY
         assert logged_task_ids(capfire, CREATED) == [receipt.task_id]
@@ -133,9 +133,9 @@ class TestCreate:
     ) -> None:
         server = held_server()
         scripted = StartTaskModel(calls_per_response=(2, 1))
-        agent = Agent(server, scripted.model)
+        launcher = Launcher(server, scripted.model)
         async with connect(server), ending_tasks(server, capfire):
-            receipt = await agent.create(TEXT, Starts())
+            receipt = await launcher.create(TEXT, Starts())
 
         task_id = receipt.task_id
         assert logged_task_ids(capfire, CREATED) == [task_id]
@@ -155,7 +155,7 @@ class TestCreate:
         server = held_server()
         async with connect(server):
             with pytest.raises(NoTaskCreatedError):
-                _ = await Agent(server, FunctionModel(record)).create(TEXT, Starts())
+                _ = await Launcher(server, FunctionModel(record)).create(TEXT, Starts())
 
         assert schemas == [{"type": "object", "properties": {}}]
 
@@ -174,7 +174,7 @@ class TestCreate:
         scripted = Scripted(tool_calls(PROCESS_TASK, [arguments]), reply())
         starts = Starts()
         async with connect(server), ending_tasks(server, capfire):
-            _ = await Agent(server, scripted.model).create(TEXT, starts)
+            _ = await Launcher(server, scripted.model).create(TEXT, starts)
 
         assert starts.descriptions == [TEXT]
 
@@ -189,9 +189,9 @@ class TestCreate:
             tool_calls(PROCESS_TASK, [{}]),
             reply(),
         )
-        agent = Agent(server, scripted.model)
+        launcher = Launcher(server, scripted.model)
         async with connect(server), ending_tasks(server, capfire):
-            receipt = await agent.create(TEXT, Starts())
+            receipt = await launcher.create(TEXT, Starts())
 
         [_, [rejected], started] = scripted.returns
         assert logged_task_ids(capfire, CREATED) == [receipt.task_id]
@@ -207,19 +207,19 @@ class TestCreate:
             tool_calls(PROCESS_TASK, [{}]),
             reply(),
         )
-        agent = Agent(server, scripted.model)
+        launcher = Launcher(server, scripted.model)
         async with connect(server):
             with pytest.raises(NoTaskCreatedError, match="did not start a task"):
-                _ = await agent.create(TEXT, Starts())
+                _ = await launcher.create(TEXT, Starts())
 
     @pytest.mark.asyncio
     async def test_raises_when_the_model_starts_no_task(self) -> None:
         server = held_server()
-        agent = Agent(server, FunctionModel(only_talks))
+        launcher = Launcher(server, FunctionModel(only_talks))
 
         async with connect(server):
             with pytest.raises(NoTaskCreatedError, match="did not start a task"):
-                _ = await agent.create(TEXT, Starts())
+                _ = await launcher.create(TEXT, Starts())
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -236,9 +236,9 @@ class TestCreate:
     async def test_does_not_map_a_failure_of_the_model_run(
         self, error: Exception
     ) -> None:
-        agent = Agent(Instance.create(), fails_with(error))
+        launcher = Launcher(Instance.create(), fails_with(error))
         with pytest.raises(type(error)) as raised:
-            _ = await agent.create(TEXT, Starts())
+            _ = await launcher.create(TEXT, Starts())
         assert raised.value is error
 
     @pytest.mark.asyncio
@@ -248,7 +248,7 @@ class TestCreate:
         server = held_server()
         model = StartTaskModel(reply_error=RuntimeError("model down")).model
         async with connect(server), ending_tasks(server, capfire):
-            receipt = await Agent(server, model).create(TEXT, Starts())
+            receipt = await Launcher(server, model).create(TEXT, Starts())
 
         assert receipt.reply is None
         [warning] = logs(capfire, "reply failed {task_id}")
@@ -265,7 +265,7 @@ class TestCreate:
         server.add_middleware(Rejecting(LIST))
         async with connect(server):
             with pytest.raises(NoTaskCreatedError) as raised:
-                _ = await Agent(server, scripted.model).create(TEXT, Starts())
+                _ = await Launcher(server, scripted.model).create(TEXT, Starts())
 
         assert isinstance(raised.value.__cause__, MCP_ERROR)
         assert scripted.prompts == []
@@ -279,7 +279,7 @@ class TestCreate:
             await mcp.start(server.http_app(path="/mcp"))
             async with session_on(mcp) as session:
                 with pytest.raises(NoTaskCreatedError) as raised:
-                    _ = await Agent(mcp.url, StartTaskModel().model).create(
+                    _ = await Launcher(mcp.url, StartTaskModel().model).create(
                         TEXT, ServerStarts(TaskServer(session))
                     )
 

@@ -15,7 +15,7 @@ from mcp_harness.client.dependencies import (
     StateRequest,
 )
 from mcp_harness.client.gateway import Snapshot, TaskServer
-from mcp_harness.client.tasks import Agent, Source
+from mcp_harness.client.tasks import Launcher, Source
 from mcp_harness.contract import HEALTH_BODY, HEALTH_PATH, Session, UnavailableError
 from mcp_harness.mcp_server import Instance
 from tests.conftest import EVENT_TIMEOUT, connect
@@ -28,7 +28,7 @@ from tests.support.unreachable import silent_health_app
 def app_state(url: Source | None = None) -> State:
     return {
         "url": url or "http://mcp-server:8000/mcp",
-        "agent": Agent(Instance.create(), "test"),
+        "launcher": Launcher(Instance.create(), "test"),
         "server": TaskServer(Session(lambda: connect(Instance.create()), attempts=1)),
         "waits": Waits(),
     }
@@ -39,11 +39,11 @@ def request_of(state: State) -> StateRequest:
     return StateRequest(scope)
 
 
-class TestAgent:
-    def test_returns_the_agent_the_lifespan_entered(self) -> None:
+class TestLauncher:
+    def test_returns_the_launcher_the_lifespan_built(self) -> None:
         state = app_state()
 
-        assert Provider.agent(request_of(state)) is state["agent"]
+        assert Provider.launcher(request_of(state)) is state["launcher"]
 
 
 class TestAddress:

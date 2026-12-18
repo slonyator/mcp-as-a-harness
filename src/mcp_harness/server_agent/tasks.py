@@ -11,8 +11,7 @@ from fastmcp.skills import MCPSkill
 from fastmcp_events import EventOccurrence
 from mcp.types import TextContent
 from pydantic import JsonValue
-from pydantic_ai import Agent as ModelAgent
-from pydantic_ai import AgentRunResult, ToolOutput
+from pydantic_ai import Agent, AgentRunResult, ToolOutput
 from pydantic_ai.models import Model
 
 from mcp_harness.contract import (
@@ -63,7 +62,7 @@ type _HandBack = tuple[str, dict[str, JsonValue]]
 
 
 @final
-class Agent:
+class Worker:
     """Runs a model over a task under a fixed host policy.
 
     The model selects the skill of each run from the metadata the server lists,
@@ -78,12 +77,10 @@ class Agent:
         hand_back_seconds: float = HAND_BACK_TIMEOUT_SECONDS,
     ) -> None:
         """Wrap the agent that selects a skill and the one that returns a result."""
-        self._selector = ModelAgent(
+        self._selector = Agent(
             model, name="skill_selector", instructions=_SELECTION_POLICY
         )
-        self._agent = ModelAgent(
-            model, output_type=TaskResult, instructions=_HOST_POLICY
-        )
+        self._agent = Agent(model, output_type=TaskResult, instructions=_HOST_POLICY)
         self._server = server
         self._hand_back_seconds = hand_back_seconds
 

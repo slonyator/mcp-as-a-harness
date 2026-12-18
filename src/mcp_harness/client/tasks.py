@@ -106,7 +106,7 @@ class _Run[TransportT: ClientTransport]:
 
 
 @final
-class Agent:
+class Launcher:
     """The client agent: a model that can only start the processing Task."""
 
     def __init__[ClientT](self, source: Source, model: Model[ClientT] | str) -> None:
