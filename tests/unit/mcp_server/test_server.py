@@ -674,6 +674,17 @@ class TestCreate:
         assert task.task_id not in recorder.records
 
     @pytest.mark.asyncio
+    async def test_a_stopping_server_records_nothing_for_the_tasks_it_ends(
+        self, capfire: CaptureLogfire
+    ) -> None:
+        async with connect(Instance.create(result_timeout_seconds=0.05)) as client:
+            tasks = [await start_task(client) for _ in range(12)]
+
+        assert len(tasks) == 12
+        assert logs(capfire, "task ending unwatched {task_id}") == []
+        assert error_records(capfire) == []
+
+    @pytest.mark.asyncio
     async def test_a_task_that_ended_before_its_watcher_started_is_announced(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:

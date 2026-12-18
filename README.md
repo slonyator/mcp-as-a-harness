@@ -42,7 +42,7 @@ only `contract` and `telemetry`.
 - A Task gets at most one ending event, once its final state is saved:
   `task.completed`, `task.failed` or `task.cancelled`, with payload `{task_id}`
   and `event_id` `{task_id}:ended`. A Task still running when the server stops
-  gets none. It is a wake-up only; `tasks/get` is authoritative.
+  may get none. It is a wake-up only; `tasks/get` is authoritative.
 - Skills `task-processing` and `conversation-processing`, at
   `skill://{name}/SKILL.md`, each ask for a one-sentence summary and exactly
   three keywords.
