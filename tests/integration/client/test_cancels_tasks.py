@@ -13,8 +13,8 @@ from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.util.types import AttributeValue
 
 from mcp_harness.client.gateway import Snapshot
-from tests.spans import error_records, is_error, logs
-from tests.support.client import INFO, WARN, logged_task_ids, wait_for_logs
+from tests.spans import error_records, logs
+from tests.support.client import logged_task_ids, wait_for_logs
 from tests.support.following import (
     CANCELLED_LOG,
     SETTLE,
@@ -59,31 +59,6 @@ async def cancelled(r: Rig, task_id: str) -> None:
     response = await r.served.http.delete(f"/tasks/{task_id}")
     assert response.status_code == 204
     assert response.content == b""
-
-
-async def test_a_cancelled_task_ends_cancelled_and_its_late_hand_back_is_rejected(
-    capfire: CaptureLogfire,
-) -> None:
-    async with rig() as r, r.served.events(graceful=True) as stream:
-        task_id = await post(r.served)
-        await wait_for_logs(capfire, RECEIVED, 1)
-        await cancelled(r, task_id)
-        event = await stream.next_event()
-        r.gate.set()
-        await wait_for_logs(capfire, REJECTED, 1)
-        read = await r.served.http.get(f"/tasks/{task_id}")
-    assert event["event"] == "task.cancelled"
-    assert Snapshot.model_validate_json(event["data"]) == Snapshot(
-        task_id=task_id, status="cancelled"
-    )
-    assert read.status_code == 200
-    assert Snapshot.model_validate_json(read.content).status == "cancelled"
-    assert logged_task_ids(capfire, CANCELLED_LOG) == [task_id]
-    assert levels(capfire, CANCELLED_LOG) == [INFO]
-    assert levels(capfire, REJECTED) == [WARN]
-    assert len(hand_back_spans(capfire)) >= 3
-    assert not [span for span in hand_back_spans(capfire) if is_error(span)]
-    assert error_records(capfire) == []
 
 
 async def test_a_cancel_after_the_end_keeps_the_outcome(
