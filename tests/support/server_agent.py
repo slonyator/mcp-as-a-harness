@@ -1,14 +1,15 @@
 """Shared fakes for the event-agent tests."""
 
 import asyncio
+from collections import Counter
 from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
-from contextlib import asynccontextmanager
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from functools import partial
-from typing import Final, final
+from typing import Final, Literal, final
 
 import pytest
 from fastmcp import Client, FastMCP
-from fastmcp.client.transports import FastMCPTransport
+from fastmcp.client.transports import FastMCPTransport, StreamableHttpTransport
 from fastmcp.skills import SkillsClientExtension
 from fastmcp_events import EventOccurrence, EventsClientExtension
 from fastmcp_tasks.client import ToolTask
@@ -174,6 +175,39 @@ class RecordingModel:
         return Worker(FunctionModel(held), server=SERVER)
 
 
+@final
+class HeldModel:
+    """A model that records each request at entry and holds one stage until released.
+
+    `selections` and `runs` count the requests per task description. `entered` is
+    set when a request of the held stage arrives, before it waits for `release`.
+    """
+
+    def __init__(self, stage: Literal["selection", "run"] = "run") -> None:
+        self.stage = stage
+        self.recording = RecordingModel()
+        self.selections: Counter[str] = Counter()
+        self.runs: Counter[str] = Counter()
+        self.entered = asyncio.Event()
+        self.release = asyncio.Event()
+
+    async def __call__(
+        self, messages: list[ModelMessage], info: AgentInfo
+    ) -> ModelResponse:
+        """Record the request; wait for `release` if its stage is the held one."""
+        stage = "run" if selection(info, self.recording.skill) is None else "selection"
+        counts = self.runs if stage == "run" else self.selections
+        counts.update(user_prompts(messages))
+        if stage == self.stage:
+            self.entered.set()
+            _ = await self.release.wait()
+        return self.recording(messages, info)
+
+    def worker(self) -> Worker:
+        """A worker whose model is this one."""
+        return Worker(FunctionModel(self), server=SERVER)
+
+
 def user_prompts(messages: Sequence[ModelMessage]) -> list[str]:
     return [
         part.content
@@ -194,13 +228,46 @@ async def created_occurrences(
     return list(zip(occurrences, tasks, strict=True))
 
 
+type WorkerConnect = Callable[
+    [str], AbstractAsyncContextManager[Client[StreamableHttpTransport]]
+]
+
+
+@final
+class WorkerConnections:
+    """Connect like the event agent does, and remember each client it was given."""
+
+    def __init__(self) -> None:
+        self.clients: list[Client[StreamableHttpTransport]] = []
+
+    @asynccontextmanager
+    async def __call__(
+        self, url: str
+    ) -> AsyncGenerator[Client[StreamableHttpTransport]]:
+        extensions = [EventsClientExtension(), SkillsClientExtension()]
+        async with Session.http(url, *extensions) as client:
+            self.clients.append(client)
+            yield client
+
+
 @asynccontextmanager
 async def event_agent(
-    mcp: RestartableMcpServer, worker: Worker
+    mcp: RestartableMcpServer,
+    worker: Worker,
+    connect: WorkerConnect | None = None,
 ) -> AsyncGenerator[None]:
-    """Run the event agent against `mcp` as its entry point wires it."""
+    """Run the event agent against `mcp` as its entry point wires it.
+
+    `connect` replaces the connection the session opens, so a test can count and
+    recognise the worker's clients.
+    """
     extensions = [EventsClientExtension(), SkillsClientExtension()]
-    session = Session(partial(Session.http, mcp.url, *extensions), attempts=100)
+    session = Session(
+        partial(connect, mcp.url)
+        if connect
+        else partial(Session.http, mcp.url, *extensions),
+        attempts=100,
+    )
 
     async def listen() -> None:
         async with session:
@@ -212,7 +279,8 @@ async def event_agent(
     finally:
         _ = running_listener.cancel()
         with pytest.raises(asyncio.CancelledError):
-            await running_listener
+            async with asyncio.timeout(EVENT_TIMEOUT):
+                await running_listener
 
 
 async def started(mcp: RestartableMcpServer, description: str) -> str:

@@ -1,8 +1,9 @@
 """Event streams that end or fail at once, standing in for a subscription."""
 
 import asyncio
+from collections import Counter
 from collections.abc import AsyncGenerator
-from contextlib import aclosing
+from contextlib import aclosing, suppress
 from typing import Final, final, override
 
 from fastmcp import Client
@@ -193,3 +194,87 @@ class Interrupted[TransportT: ClientTransport](Tracked[TransportT]):
                 remaining -= 1
                 if not remaining:
                     return
+
+
+@final
+class Relayed[TransportT: ClientTransport](Tracked[TransportT]):
+    """A real subscription that a test can hold, repeat, end or fail.
+
+    Everything passes through until a control is used. `start` holds the
+    subscribing until it is set (`started` is set once the iteration waits on
+    it). `release` holds each occurrence after activation (`holding` is set when
+    one waits). `repeat` yields the occurrence of an id twice. `end` ends the
+    stream and `fail` raises an error from it. `delivered` waits until the
+    reader asked for the occurrence after an id's yield.
+    """
+
+    def __init__(
+        self,
+        client: Client[TransportT],
+        event_type: str,
+        *,
+        cursor: str | None,
+    ) -> None:
+        super().__init__(client, event_type, cursor=cursor)
+        self.start = asyncio.Event()
+        self.start.set()
+        self.started = asyncio.Event()
+        self.release = asyncio.Event()
+        self.release.set()
+        self.holding = asyncio.Event()
+        self._arrivals = asyncio.Queue[EventOccurrence | None]()
+        self._error: Exception | None = None
+        self._repeated: str | None = None
+        self._resumed: Counter[str] = Counter()
+        self._progress = asyncio.Event()
+
+    def repeat(self, event_id: str) -> None:
+        """Yield the occurrence of `event_id` twice."""
+        self._repeated = event_id
+
+    def end(self) -> None:
+        """End the stream, as a server close does."""
+        self._arrivals.put_nowait(None)
+
+    def fail(self, error: Exception) -> None:
+        """Raise `error` from the stream."""
+        self._error = error
+        self._arrivals.put_nowait(None)
+
+    async def delivered(self, event_id: str, times: int = 1) -> None:
+        """Wait until the reader asked for the next occurrence after `times` yields."""
+        while self._resumed[event_id] < times:
+            self._progress.clear()
+            _ = await self._progress.wait()
+
+    async def _pump(self) -> None:
+        async with aclosing(super().__aiter__()) as occurrences:
+            async for occurrence in occurrences:
+                await self._arrivals.put(occurrence)
+        await self._arrivals.put(None)
+
+    @override
+    async def __aiter__(self) -> AsyncGenerator[EventOccurrence]:
+        if not self.start.is_set():
+            self.started.set()
+            _ = await self.start.wait()
+        pumping = asyncio.create_task(self._pump())
+        try:
+            while (occurrence := await self._arrivals.get()) is not None:
+                for _copy in range(await self._copies(occurrence)):
+                    yield occurrence
+                    self._resumed[occurrence.event_id] += 1
+                    self._progress.set()
+        finally:
+            _ = pumping.cancel()
+            with suppress(asyncio.CancelledError):
+                await pumping
+            self.released = True
+        if self._error is not None:
+            raise self._error
+
+    async def _copies(self, occurrence: EventOccurrence) -> int:
+        if not self.release.is_set():
+            self.holding.set()
+            _ = await self.release.wait()
+        return 2 if occurrence.event_id == self._repeated else 1
