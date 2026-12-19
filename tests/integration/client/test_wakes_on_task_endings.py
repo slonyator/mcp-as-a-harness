@@ -7,11 +7,13 @@ ends while its barrier is closed was ended by a wake, not by a poll.
 import asyncio
 
 import pytest
+from fastmcp.client.transports import StreamableHttpTransport
 from logfire.testing import CaptureLogfire
 from opentelemetry.sdk.trace import ReadableSpan
 
 from mcp_harness.client.gateway import Snapshot
-from mcp_harness.contract import Session, TaskCompleted
+from mcp_harness.contract import TASK_COMPLETED, Session, TaskCompleted
+from tests.conftest import EVENT_TIMEOUT
 from tests.integration.client.responses import WAIT_SPAN, frame_of
 from tests.spans import descends_from, error_records, finished, logs
 from tests.support.client import wait_for_logs
@@ -25,6 +27,7 @@ from tests.support.following import (
     rig,
 )
 from tests.support.server_agent import wait_for_completed
+from tests.support.streams import Relayed, relaying
 from tests.support.tasks import hand_back_failure_when_waiting
 
 pytestmark = [
@@ -39,6 +42,7 @@ SUBSCRIBED = "subscribed to {event_type}"
 WOKEN = "task woken {task_id}"
 RESULT = "task result {task_id}"
 SEND_GET = "MCP send tasks/get"
+GET = "tasks/get"
 ENDINGS = 3
 
 
@@ -187,4 +191,40 @@ async def test_an_early_signal_leaves_the_task_followed(
     assert wakes_of(capfire, task_id) == ["task.completed", "task.completed"]
     assert len(reads_of(capfire, wait)) == 3
     assert len(logs(capfire, RESULT)) == 1
+    assert error_records(capfire) == []
+
+
+async def test_a_repeated_signal_gives_one_frame_per_stream(
+    capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    relays: list[Relayed[StreamableHttpTransport]] = relaying(
+        monkeypatch, TASK_COMPLETED
+    )
+    async with (
+        rig(request_timeout=EVENT_TIMEOUT) as r,
+        r.served.events() as first,
+        r.served.events(graceful=True) as second,
+    ):
+        await ready(capfire)
+        r.polls.arm()
+        task_id = await post(r.served)
+        await r.polls.entered()
+        relays[0].repeat.add(f"{task_id}:ended")
+        r.held.hold(GET, 1)
+        r.polls.release()
+        async with asyncio.timeout(EVENT_TIMEOUT):
+            _ = await r.held.held.wait()
+        r.gate.set()
+        await relays[0].delivered(f"{task_id}:ended", EVENT_TIMEOUT, times=2)
+        r.held.release()
+        frames = [await first.next_event(), await second.next_event()]
+        with pytest.raises(TimeoutError):
+            async with asyncio.timeout(SETTLE):
+                _ = await second.next_event()
+    assert [frame["event"] for frame in frames] == ["task.completed"] * 2
+    assert [frame["id"] for frame in frames] == [task_id] * 2
+    assert wakes_of(capfire, task_id) == []
+    assert [
+        (span.attributes or {}).get("task_id") for span in logs(capfire, RESULT)
+    ] == [task_id]
     assert error_records(capfire) == []
