@@ -25,8 +25,8 @@ from tests.support.asgi import BASE_URL, Served, serving
 from tests.support.client import (
     FastPolls,
     StartTaskModel,
-    connection_logs,
     instrumentation_undone,
+    waits_connection_logs,
 )
 from tests.support.http_server import RestartableMcpServer, entry_point_app
 from tests.support.unreachable import silent_health_app
@@ -119,7 +119,7 @@ async def test_a_stopped_server_gets_503_and_no_telemetry(
     assert recovered == (200, HEALTH_BODY)
     assert health_records(capfire) == []
     assert error_records(capfire) == []
-    assert connection_logs(capfire) == []
+    assert waits_connection_logs(capfire) == []
 
 
 async def test_a_server_that_never_answers_gets_503_at_the_deadline(

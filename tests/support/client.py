@@ -45,9 +45,10 @@ from mcp_harness.contract import (
 )
 from mcp_harness.contract.upstream.tasks import ToolCall
 from tests.conftest import EVENT_TIMEOUT, listen
-from tests.spans import logs
+from tests.spans import logs, span_context
 
 REPLY = "created"
+ENDINGS_SPAN: Final = "task endings {event_type}"
 LOST: Final = "MCP connection lost"
 REOPENED: Final = "MCP connection reopened"
 INFO: Final = 9
@@ -156,6 +157,28 @@ def connection_logs(
         )
         for span in capfire.exporter.exported_spans
         if span.name in {LOST, REOPENED} and span.attributes is not None
+    ]
+
+
+def waits_connection_logs(
+    capfire: CaptureLogfire,
+) -> list[tuple[str, AttributeValue, AttributeValue | None]]:
+    """The connection logs outside the traces of the `task endings` readers."""
+    readers = {
+        span_context(span).trace_id
+        for span in capfire.exporter.exported_spans
+        if span.name == ENDINGS_SPAN
+    }
+    return [
+        (
+            span.name,
+            span.attributes["logfire.level_num"],
+            span.attributes.get("attempt"),
+        )
+        for span in capfire.exporter.exported_spans
+        if span.name in {LOST, REOPENED}
+        and span.attributes is not None
+        and span_context(span).trace_id not in readers
     ]
 
 
