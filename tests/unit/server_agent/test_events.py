@@ -48,7 +48,9 @@ from tests.support.server_agent import (
     HeldModel,
     RecordingModel,
     connect_agent,
+    selection,
 )
+from tests.support.server_agent import TASK_SKILL as SKILL
 from tests.support.streams import (
     OPEN_SUBSCRIPTION,
     Ending,
@@ -159,6 +161,23 @@ async def confirmed(stream: Relayed[FastMCPTransport]) -> None:
         await asyncio.sleep(ACTIVATION_POLL_SECONDS)
     msg = f"{stream.name} was never confirmed"
     raise AssertionError(msg)
+
+
+def cleaning_worker(entered: asyncio.Event, cleaning: asyncio.Event) -> Worker:
+    """A worker whose run hangs, then lingers in its cancellation cleanup."""
+
+    async def hang(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        if selection(info, SKILL) is not None:
+            return RecordingModel()(messages, info)
+        entered.set()
+        try:
+            _ = await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cleaning.set()
+            _ = await asyncio.Event().wait()
+        raise AssertionError
+
+    return Worker(FunctionModel(hang), server=SERVER)
 
 
 async def settle(awaitable: Awaitable[bool | None]) -> None:
@@ -643,3 +662,59 @@ class TestRun:
         assert (await opened.nth(TASK_CREATED)).released
         assert logs(capfire, STOPPED) == []
         assert recorder.for_task(first.task_id) == []
+
+    @pytest.mark.asyncio
+    async def test_a_shutdown_during_a_stop_still_ends_the_listener(
+        self, capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        entered = asyncio.Event()
+        cleaning = asyncio.Event()
+        opened = relayed(monkeypatch, TASK_CREATED, TASK_CANCELLED)
+        server = Instance.create()
+        with tolerate_unclosed_push_stream():
+            async with (
+                Session(partial(connect_agent, server), attempts=1) as session,
+                connect_agent(server) as client,
+            ):
+                listening = asyncio.create_task(
+                    Listener(session, cleaning_worker(entered, cleaning)).run()
+                )
+                await wait_for_logs(capfire, SUBSCRIBED, 2)
+                first = await start_task(client, "First.")
+                await settle(entered.wait())
+                await first.cancel()
+                await settle(cleaning.wait())
+                _ = listening.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await asyncio.wait_for(listening, EVENT_TIMEOUT)
+        assert (await opened.nth(TASK_CANCELLED)).released
+        assert (await opened.nth(TASK_CREATED)).released
+        assert logs(capfire, STOPPED) == []
+
+    @pytest.mark.asyncio
+    async def test_a_cancellation_stream_failing_after_a_stop_ends_the_listener(
+        self, capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        entered = asyncio.Event()
+        cleaning = asyncio.Event()
+        opened = relayed(monkeypatch, TASK_CREATED, TASK_CANCELLED)
+        server = Instance.create()
+        error = connection.MCP_ERROR(INVALID_REQUEST, "cancellations rejected")
+        with tolerate_unclosed_push_stream():
+            async with (
+                Session(partial(connect_agent, server), attempts=1) as session,
+                connect_agent(server) as client,
+            ):
+                listening = asyncio.create_task(
+                    Listener(session, cleaning_worker(entered, cleaning)).run()
+                )
+                await wait_for_logs(capfire, SUBSCRIBED, 2)
+                first = await start_task(client, "First.")
+                await settle(entered.wait())
+                await first.cancel()
+                await settle(cleaning.wait())
+                (await opened.nth(TASK_CANCELLED)).fail(error)
+                with pytest.raises(connection.PROTOCOL_ERROR, match="rejected"):
+                    await asyncio.wait_for(listening, EVENT_TIMEOUT)
+        assert (await opened.nth(TASK_CANCELLED)).released
+        assert (await opened.nth(TASK_CREATED)).released

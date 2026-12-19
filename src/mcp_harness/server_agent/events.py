@@ -4,7 +4,7 @@ import asyncio
 from collections import deque
 from collections.abc import AsyncIterator
 from contextlib import aclosing
-from typing import Final, NoReturn, final
+from typing import Final, NoReturn, cast, final
 
 import logfire
 from fastmcp.client.transports import ClientTransport
@@ -97,7 +97,8 @@ class Listener[TransportT: ClientTransport]:
         try:
             await child
         except asyncio.CancelledError:
-            if not self._stopped:
+            listening = cast("asyncio.Task[None]", asyncio.current_task())
+            if not self._stopped or listening.cancelling():
                 raise
             logfire.info(
                 "task stopped {task_id}", task_id=occurrence.event_id, stage="running"
