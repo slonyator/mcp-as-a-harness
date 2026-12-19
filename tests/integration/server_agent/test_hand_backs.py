@@ -161,7 +161,7 @@ async def serving(
                 await mcp.stop()
                 await mcp.start(faulty_app(fault))
             async with event_agent(mcp, worker):
-                await wait_for_logs(capfire, "subscribed to {event_type}", 1)
+                await wait_for_logs(capfire, "subscribed to {event_type}", 2)
                 yield mcp
 
 
@@ -298,11 +298,13 @@ async def test_an_unreachable_server_is_a_warning_and_the_agent_continues(
                 server=SERVER,
             )
             async with event_agent(mcp, worker):
-                await wait_for_logs(capfire, "subscribed to {event_type}", 1)
+                await wait_for_logs(capfire, "subscribed to {event_type}", 2)
                 first = await started(mcp, "First.")
                 await wait_for_logs(capfire, "hand-back failed {task_id}", 1)
                 await mcp.start()
-                await wait_for_pending(capfire, "events/stream", 2)
+                await wait_for_pending(
+                    capfire, "MCP send events/stream task.created", 2
+                )
                 second = await started(mcp, "Second.")
                 await wait_for_completed(capfire, second)
     [failed] = logs(capfire, "hand-back failed {task_id}")
