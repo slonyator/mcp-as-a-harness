@@ -85,6 +85,12 @@ def records_of(capfire: CaptureLogfire, task_id: str) -> list[ReadableSpan]:
     ]
 
 
+def linked_to(capfire: CaptureLogfire, task_id: str, name: str) -> str | None:
+    [span] = [span for span in records_of(capfire, task_id) if template(span) == name]
+    linked = (span.attributes or {}).get("revision_of")
+    return None if linked is None else str(linked)
+
+
 def template(span: ReadableSpan) -> str:
     return str((span.attributes or {}).get("logfire.msg_template"))
 
@@ -156,4 +162,30 @@ async def test_a_refused_revision_reaches_no_worker_and_records_no_error(
     assert of_revision_warning is not None
     assert of_revision_warning["task_id"] == revision.task_id
     assert of_revision_warning["reason"] == of_revision_outcome.text
+    assert error_records(capfire) == []
+
+
+async def test_the_event_not_the_text_selects_the_revision_policy(
+    capfire: CaptureLogfire,
+) -> None:
+    model = RecordingModel()
+    async with serving(capfire, model) as mcp, Session.http(mcp.url) as client:
+        original = await start_task(client, TEXT)
+        _ = await ended(original)
+        revision = await start_revision(client, original.task_id, FEEDBACK)
+        revised_outcome = outcome_of(await ended(revision))
+        lookalike = await start_task(client, REVISION_PROMPT)
+        plain_outcome = outcome_of(await ended(lookalike))
+
+    [first, second, third] = [text or "" for text in model.instructions]
+    assert model.prompts == [TEXT, REVISION_PROMPT, REVISION_PROMPT]
+    assert model.selection_prompts == [TEXT, TEXT, REVISION_PROMPT]
+    assert first.startswith(f"{HOST_POLICY}\n\nServer: {SERVER}")
+    assert second.startswith(f"{REVISION_POLICY}\n\nServer: {SERVER}")
+    assert third == first
+    assert revised_outcome.structured_content == plain_outcome.structured_content
+    assert linked_to(capfire, revision.task_id, RECORDS["ran"]) == original.task_id
+    assert linked_to(capfire, revision.task_id, RECORDS["received"]) == original.task_id
+    assert linked_to(capfire, lookalike.task_id, RECORDS["ran"]) is None
+    assert linked_to(capfire, lookalike.task_id, RECORDS["received"]) is None
     assert error_records(capfire) == []
