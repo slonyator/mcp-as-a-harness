@@ -80,6 +80,7 @@ def templates(capfire: CaptureLogfire) -> list[str]:
         str(attribute(span, "logfire.msg_template"))
         for span in capfire.exporter.exported_spans
         if attribute(span, "logfire.span_type") in {"log", "span"}
+        and attribute(span, "logfire.msg_template") != "task ended {task_id}"
         and str(attribute(span, "logfire.msg_template")).startswith(
             (
                 "event received",

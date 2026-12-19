@@ -2,29 +2,41 @@
 
 import asyncio
 import json
-from collections.abc import AsyncGenerator
+from collections import defaultdict
+from collections.abc import AsyncGenerator, Awaitable, Iterable
 from contextlib import asynccontextmanager
+from datetime import datetime
 from typing import ClassVar, Final, final, override
 
+import pytest
 from fastmcp import Client, FastMCP
 from fastmcp.client.client import CallToolResult
 from fastmcp.client.transports import ClientTransport
 from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
+from fastmcp_events import EventsExtension
 from fastmcp_tasks.client import ToolTask
 from fastmcp_tasks.client_models import ClientCreateTaskResult, ClientGetTaskResult
+from fastmcp_tasks.handlers import tasks_get
 from logfire.testing import CaptureLogfire
 from mcp import MCPError
 from mcp.types import INVALID_PARAMS
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter
 
 from mcp_harness.contract import (
     COMPLETE_TASK,
     FAIL_TASK,
     PROCESS_TASK,
+    TASK_CANCELLED,
+    TASK_COMPLETED,
+    TASK_FAILED,
     Payload,
+    TaskCancelled,
+    TaskCompleted,
+    TaskFailed,
     TaskResult,
 )
 from mcp_harness.contract.upstream.tasks import ToolCall
+from mcp_harness.mcp_server import Instance
 from tests.conftest import EVENT_TIMEOUT, connect
 from tests.support.client import LOG_POLL_SECONDS, logged_task_ids
 
@@ -121,6 +133,12 @@ async def hand_back_failure[TransportT: ClientTransport](
     )
 
 
+async def settled[ResultT](awaitable: Awaitable[ResultT]) -> None:
+    """Wait for an awaitable and drop its result, bounded by the event timeout."""
+    async with asyncio.timeout(EVENT_TIMEOUT):
+        _ = await awaitable
+
+
 async def ended(task: ToolTask) -> ClientGetTaskResult:
     """Wait until the Task reaches a terminal status."""
     async with asyncio.timeout(EVENT_TIMEOUT):
@@ -199,3 +217,118 @@ class RejectTaskReads(Middleware):
         if self.armed and context.method == self.method:
             raise MCPError(INVALID_PARAMS, "bad params for test")
         return await call_next(context)
+
+
+ENDING_TYPES: Final[dict[type[TaskCompleted | TaskFailed | TaskCancelled], str]] = {
+    TaskCompleted: TASK_COMPLETED,
+    TaskFailed: TASK_FAILED,
+    TaskCancelled: TASK_CANCELLED,
+}
+
+
+class RecordedEnding(BaseModel):
+    """One ending the server emitted, with the Task's status at that moment."""
+
+    event_type: str
+    data: dict[str, JsonValue]
+    event_id: str | None
+    status: str
+    is_error: bool | None
+
+
+class _StatusResult(BaseModel):
+    model_config: ClassVar[ConfigDict] = ConfigDict(populate_by_name=True)
+
+    is_error: bool = Field(default=False, alias="isError")
+
+
+class _StatusRead(BaseModel):
+    model_config: ClassVar[ConfigDict] = ConfigDict(populate_by_name=True)
+
+    status: str
+    result: _StatusResult | None = None
+
+
+_DATA: Final = TypeAdapter(dict[str, JsonValue])
+
+
+@final
+class EndingRecorder:
+    """Record every ending the server emits, by Task, before it is forwarded."""
+
+    def __init__(self) -> None:
+        self.records: defaultdict[str, list[RecordedEnding]] = defaultdict(list)
+        self._arrived = asyncio.Condition()
+        self._server: FastMCP[None] | None = None
+
+    def extension(self) -> type[EventsExtension]:
+        """An events extension that records each ending on entry to `emit`."""
+        recorder = self
+
+        @final
+        class RecordingEvents(EventsExtension):
+            @override
+            async def emit(
+                self,
+                payload: BaseModel,
+                *,
+                event_id: str | None = None,
+                timestamp: datetime | None = None,
+                meta: dict[str, JsonValue] | None = None,
+            ) -> None:
+                if isinstance(payload, (TaskCompleted, TaskFailed, TaskCancelled)):
+                    await recorder.record(payload, event_id)
+                await super().emit(
+                    payload, event_id=event_id, timestamp=timestamp, meta=meta
+                )
+
+        return RecordingEvents
+
+    def bind(self, server: FastMCP[None]) -> None:
+        """Read Task statuses from this server."""
+        self._server = server
+
+    async def record(
+        self,
+        payload: TaskCompleted | TaskFailed | TaskCancelled,
+        event_id: str | None,
+    ) -> None:
+        """Read the Task's status now and keep it with the emitted ending."""
+        if self._server is None:
+            msg = "the recorder is not bound to a server"
+            raise RuntimeError(msg)
+        got = await tasks_get(self._server, payload.task_id)
+        read = _StatusRead.model_validate_json(got.model_dump_json())
+        ending = RecordedEnding(
+            event_type=ENDING_TYPES[type(payload)],
+            data=_DATA.validate_json(payload.model_dump_json()),
+            event_id=event_id,
+            status=read.status,
+            is_error=None if read.result is None else read.result.is_error,
+        )
+        async with self._arrived:
+            self.records[payload.task_id].append(ending)
+            self._arrived.notify_all()
+
+    async def wait_for(self, task_ids: Iterable[str]) -> None:
+        """Wait until every Task has at least one recorded ending."""
+        wanted = list(task_ids)
+        async with asyncio.timeout(EVENT_TIMEOUT), self._arrived:
+            await settled(
+                self._arrived.wait_for(
+                    lambda: all(self.records[task_id] for task_id in wanted)
+                )
+            )
+
+
+def recording_server(
+    monkeypatch: pytest.MonkeyPatch, result_timeout_seconds: float = EVENT_TIMEOUT
+) -> tuple[EndingRecorder, FastMCP[None]]:
+    """Build a server whose events extension records every ending it emits."""
+    recorder = EndingRecorder()
+    monkeypatch.setattr(
+        "mcp_harness.mcp_server.server.EventsExtension", recorder.extension()
+    )
+    server = Instance.create(result_timeout_seconds=result_timeout_seconds)
+    recorder.bind(server)
+    return recorder, server

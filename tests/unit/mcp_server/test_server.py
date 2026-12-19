@@ -1,18 +1,24 @@
 import asyncio
 import logging
 import threading
+from collections import defaultdict
 from datetime import datetime
+from functools import partial
 from typing import final, override
 
 import logfire as server_logfire
 import pytest
-from fastmcp import Client
+from docket import Docket, Execution
+from fastmcp import Client, FastMCP
 from fastmcp.client.transports import FastMCPTransport
 from fastmcp.exceptions import ToolError
 from fastmcp.skills import SkillsClientExtension
 from fastmcp_events import EventsClientExtension, EventsExtension, models
 from fastmcp_tasks.client import ToolTask
+from fastmcp_tasks.models import GetTaskResult
 from logfire.testing import CaptureLogfire
+from mcp import MCPError
+from mcp.types import INTERNAL_ERROR, INVALID_PARAMS
 from opentelemetry.sdk.trace import ReadableSpan
 from pydantic import BaseModel, JsonValue
 
@@ -22,7 +28,10 @@ from mcp_harness.contract import (
     PROCESS_TASK,
     PROTOCOL_ERROR,
     SKILL_FILE,
+    TASK_CANCELLED,
+    TASK_COMPLETED,
     TASK_CREATED,
+    TASK_FAILED,
     Payload,
     TaskCreated,
     TaskResult,
@@ -34,9 +43,11 @@ from mcp_harness.mcp_server.server import (
 )
 from tests.conftest import EVENT_TIMEOUT, connect, listen
 from tests.spans import (
+    descends_from,
     error_records,
     exception_types,
     finished,
+    logs,
     server_span,
     span_context,
 )
@@ -44,10 +55,14 @@ from tests.support.server_agent import CONVERSATION_SKILL, TASK_SKILL, skill_uri
 from tests.support.tasks import (
     RESULT,
     TEXT,
+    EndingRecorder,
+    RecordedEnding,
     ended,
     hand_back,
     hand_back_failure,
     outcome_of,
+    recording_server,
+    settled,
     start_task,
 )
 
@@ -55,12 +70,84 @@ RESULT_ONE = TaskResult(summary="One sentence.", keywords=["x", "y", "z"])
 RESULT_TWO = TaskResult(summary="Another one.", keywords=["p", "q", "r"])
 CREATED_LOG = "task created {task_id}"
 WARN = 13
+INFO = 9
 SLOT_SETTLE_SECONDS = 0.25
+EVENT_NAMES = {TASK_CREATED, TASK_COMPLETED, TASK_FAILED, TASK_CANCELLED}
 OUTCOME_LOGS = (
     "task completed {task_id}",
     "task errored {task_id}",
     "task timed out {task_id}",
 )
+
+
+class InjectedLookupError(Exception):
+    pass
+
+
+@final
+class LookupFaults:
+    """A Docket whose execution lookups can be made to fail once, per Task."""
+
+    def __init__(self) -> None:
+        self.armed = False
+        self.failed = asyncio.Event()
+        self.subscribed: defaultdict[str, asyncio.Event] = defaultdict(asyncio.Event)
+
+    def docket(self, monkeypatch: pytest.MonkeyPatch) -> type[Docket]:
+        faults = self
+
+        @final
+        class FaultyDocket(Docket):
+            @override
+            async def get_execution(self, key: str) -> Execution | None:
+                if faults.armed:
+                    faults.armed = False
+                    faults.failed.set()
+                    raise InjectedLookupError
+                execution = await super().get_execution(key)
+                if execution is not None:
+                    subscribed = faults.subscribed[key.split(":")[1]]
+                    original = execution.subscribe
+
+                    monkeypatch.setattr(
+                        execution, "subscribe", partial(original, ready=subscribed)
+                    )
+                return execution
+
+        return FaultyDocket
+
+
+@final
+class HeldLookups:
+    """A Docket whose execution lookups wait until they are released."""
+
+    def __init__(self) -> None:
+        self.released = asyncio.Event()
+
+    def docket(self) -> type[Docket]:
+        held = self
+
+        @final
+        class SlowDocket(Docket):
+            @override
+            async def get_execution(self, key: str) -> Execution | None:
+                _ = await held.released.wait()
+                return await super().get_execution(key)
+
+        return SlowDocket
+
+
+@final
+class FailingStatusReads:
+    """The status read of an ending, failing with one given MCP error."""
+
+    def __init__(self, code: int, message: str) -> None:
+        self.error = MCPError(code, message)
+        self.attempted = asyncio.Event()
+
+    async def read(self, _server: FastMCP[None], _task_id: str) -> GetTaskResult:
+        self.attempted.set()
+        raise self.error
 
 
 class OutputSchema(BaseModel):
@@ -105,6 +192,23 @@ def conflicting_docket_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FASTMCP_DOCKET_EXECUTION_TTL", "PT1S")
     monkeypatch.setenv("FASTMCP_DOCKET_REDELIVERY_TIMEOUT", "PT1S")
     monkeypatch.setenv("FASTMCP_DOCKET_PARENT_TASK_SPANS", "false")
+
+
+def only_ending(recorder: EndingRecorder, task_id: str) -> RecordedEnding:
+    [announced] = recorder.records[task_id]
+    return announced
+
+
+def expected_ending(
+    task_id: str, event_type: str, status: str, *, is_error: bool | None
+) -> RecordedEnding:
+    return RecordedEnding(
+        event_type=event_type,
+        data={"task_id": task_id},
+        event_id=f"{task_id}:ended",
+        status=status,
+        is_error=is_error,
+    )
 
 
 def stacktraces(span: ReadableSpan) -> str:
@@ -169,14 +273,34 @@ class TestCreate:
         }
 
     @pytest.mark.asyncio
-    async def test_offers_only_the_created_event(self) -> None:
+    async def test_offers_the_created_and_the_ending_events(self) -> None:
         async with connect(Instance.create()) as client:
             offered = await client.session.send_request(
                 models.ListEventsRequest(params=models.ListEventsParams()),
                 models.ListEventsResult,
             )
 
-        assert [event.name for event in offered.events] == [TASK_CREATED]
+        assert {event.name for event in offered.events} == EVENT_NAMES
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("name", sorted(EVENT_NAMES))
+    async def test_an_event_refuses_subscription_arguments(self, name: str) -> None:
+        arguments: dict[str, JsonValue] = {"x": "y"}
+        async with connect(Instance.create()) as client:
+            with pytest.raises(PROTOCOL_ERROR) as refused:
+                await settled(
+                    client.session.send_request(
+                        models.PollEventsRequest(
+                            params=models.PollEventsParams(
+                                name=name, arguments=arguments
+                            )
+                        ),
+                        models.PollEventsResult,
+                    )
+                )
+
+        assert "-32602" in repr(refused.value)
+        assert f"{name} takes no arguments" in str(refused.value)
 
     @pytest.mark.asyncio
     async def test_process_task_announces_itself_and_returns_the_handed_back_result(
@@ -331,7 +455,8 @@ class TestCreate:
                 timestamp: datetime | None = None,
                 meta: dict[str, JsonValue] | None = None,
             ) -> None:
-                logged_at_emit.append(len(log_spans(capfire, CREATED_LOG)))
+                if isinstance(payload, TaskCreated):
+                    logged_at_emit.append(len(log_spans(capfire, CREATED_LOG)))
                 await super().emit(
                     payload, event_id=event_id, timestamp=timestamp, meta=meta
                 )
@@ -357,23 +482,263 @@ class TestCreate:
         assert accepted.is_error is False
 
     @pytest.mark.asyncio
-    async def test_each_server_keeps_its_own_tasks(self) -> None:
-        async with (
-            connect(Instance.create(result_timeout_seconds=EVENT_TIMEOUT)) as first,
-            connect(Instance.create(result_timeout_seconds=EVENT_TIMEOUT)) as second,
-        ):
+    async def test_a_handed_back_result_is_announced_as_completed_once(
+        self, capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        recorder, server = recording_server(monkeypatch)
+        async with connect(server) as client:
+            received = await listen(client, TASK_CREATED)
+            task = await start_task(client)
+            await settled(received)
+            _ = await hand_back(client, task.task_id)
+            _ = await ended(task)
+            await recorder.wait_for([task.task_id])
+
+        [log] = logs(capfire, "task ended {task_id}")
+        creating = server_span(capfire, "tools/call")
+        assert only_ending(recorder, task.task_id) == expected_ending(
+            task.task_id, TASK_COMPLETED, "completed", is_error=False
+        )
+        assert log.attributes is not None
+        assert log.attributes["task_id"] == task.task_id
+        assert log.attributes["outcome"] == "completed"
+        assert descends_from(capfire, log, creating)
+        assert error_records(capfire) == []
+
+    @pytest.mark.asyncio
+    async def test_a_failed_hand_back_is_announced_as_failed(
+        self, capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        recorder, server = recording_server(monkeypatch)
+        async with connect(server) as client:
+            received = await listen(client, TASK_CREATED)
+            task = await start_task(client)
+            await settled(received)
+            _ = await hand_back_failure(client, task.task_id, "model refused")
+            _ = await ended(task)
+            await recorder.wait_for([task.task_id])
+
+        [log] = logs(capfire, "task ended {task_id}")
+        assert only_ending(recorder, task.task_id) == expected_ending(
+            task.task_id, TASK_FAILED, "completed", is_error=True
+        )
+        assert log.attributes is not None
+        assert log.attributes["outcome"] == "failed"
+        assert log.attributes["logfire.level_num"] == INFO
+
+    @pytest.mark.asyncio
+    async def test_a_task_that_times_out_is_announced_as_failed(
+        self, capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        recorder, server = recording_server(monkeypatch, 0.05)
+        async with connect(server) as client:
+            task = await start_task(client)
+            _ = await ended(task)
+            await recorder.wait_for([task.task_id])
+
+        [log] = logs(capfire, "task ended {task_id}")
+        assert only_ending(recorder, task.task_id) == expected_ending(
+            task.task_id, TASK_FAILED, "completed", is_error=True
+        )
+        assert log.attributes is not None
+        assert log.attributes["outcome"] == "failed"
+        assert error_records(capfire) == []
+
+    @pytest.mark.asyncio
+    async def test_a_cancelled_task_is_announced_as_cancelled_once(
+        self, capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        recorder, server = recording_server(monkeypatch)
+        async with connect(server) as client:
+            received = await listen(client, TASK_CREATED)
+            task = await start_task(client)
+            await settled(received)
+            await task.cancel()
+            await recorder.wait_for([task.task_id])
+            await wait_for_worker_span(capfire)
+
+        [log] = logs(capfire, "task ended {task_id}")
+        assert only_ending(recorder, task.task_id) == expected_ending(
+            task.task_id, TASK_CANCELLED, "cancelled", is_error=None
+        )
+        assert log.attributes is not None
+        assert log.attributes["outcome"] == "cancelled"
+        assert error_records(capfire) == []
+
+    @pytest.mark.asyncio
+    async def test_a_task_cancelled_while_queued_is_announced_as_cancelled(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        recorder, server = recording_server(monkeypatch)
+        async with connect(server) as client:
+            first_ten = await listen(client, TASK_CREATED, count=10)
+            tasks = [await start_task(client) for _ in range(10)]
+            await settled(first_ten)
+            queued = await start_task(client)
+            await queued.cancel()
+            await recorder.wait_for([queued.task_id])
+            for task in tasks:
+                _ = await hand_back(client, task.task_id)
+            await recorder.wait_for([task.task_id for task in tasks])
+
+        assert only_ending(recorder, queued.task_id) == expected_ending(
+            queued.task_id, TASK_CANCELLED, "cancelled", is_error=None
+        )
+        assert [only_ending(recorder, t.task_id) for t in tasks] == [
+            expected_ending(t.task_id, TASK_COMPLETED, "completed", is_error=False)
+            for t in tasks
+        ]
+
+    @pytest.mark.asyncio
+    async def test_a_failing_watcher_leaves_the_watched_tasks_announced(
+        self,
+        capfire: CaptureLogfire,
+        caplog: pytest.LogCaptureFixture,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        faults = LookupFaults()
+        monkeypatch.setattr(
+            "mcp_harness.mcp_server.server.Docket", faults.docket(monkeypatch)
+        )
+        recorder, server = recording_server(monkeypatch)
+        async with connect(server) as client:
+            received = await listen(client, TASK_CREATED, count=2)
+            watched = await start_task(client)
+            subscribed = faults.subscribed[watched.task_id]
+            await settled(subscribed.wait())
+            faults.armed = True
+            unwatched = await start_task(client)
+            await settled(faults.failed.wait())
+            await settled(received)
+            _ = await hand_back(client, watched.task_id)
+            _ = await hand_back(client, unwatched.task_id)
+            _ = await ended(watched)
+            _ = await ended(unwatched)
+            await recorder.wait_for([watched.task_id])
+
+        [warning] = logs(capfire, "task ending unwatched {task_id}")
+        remaining = [span for span in error_records(capfire) if span != warning]
+        assert only_ending(recorder, watched.task_id) == expected_ending(
+            watched.task_id, TASK_COMPLETED, "completed", is_error=False
+        )
+        assert unwatched.task_id not in recorder.records
+        assert warning.attributes is not None
+        assert warning.attributes["task_id"] == unwatched.task_id
+        assert warning.attributes["logfire.level_num"] == WARN
+        assert exception_types(warning) == [
+            f"{InjectedLookupError.__module__}.{InjectedLookupError.__qualname__}"
+        ]
+        assert remaining == []
+        assert not [r for r in caplog.records if "failed; restarting" in r.getMessage()]
+
+    @pytest.mark.asyncio
+    async def test_a_task_the_stopping_server_no_longer_knows_is_not_announced(
+        self, capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        reads = FailingStatusReads(INVALID_PARAMS, "Task gone not found")
+        monkeypatch.setattr("mcp_harness.mcp_server.server.tasks_get", reads.read)
+        recorder, server = recording_server(monkeypatch)
+        async with connect(server) as client:
+            received = await listen(client, TASK_CREATED)
+            task = await start_task(client)
+            await settled(received)
+            _ = await hand_back(client, task.task_id)
+            _ = await ended(task)
+            await settled(reads.attempted.wait())
+
+        assert logs(capfire, "task ending unwatched {task_id}") == []
+        assert logs(capfire, "task ended {task_id}") == []
+        assert task.task_id not in recorder.records
+        assert error_records(capfire) == []
+
+    @pytest.mark.asyncio
+    async def test_an_unexpected_status_read_failure_is_a_warning(
+        self, capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        reads = FailingStatusReads(INTERNAL_ERROR, "status read broke")
+        monkeypatch.setattr("mcp_harness.mcp_server.server.tasks_get", reads.read)
+        recorder, server = recording_server(monkeypatch)
+        async with connect(server) as client:
+            received = await listen(client, TASK_CREATED)
+            task = await start_task(client)
+            await settled(received)
+            _ = await hand_back(client, task.task_id)
+            _ = await ended(task)
+            await settled(reads.attempted.wait())
+
+        [warning] = logs(capfire, "task ending unwatched {task_id}")
+        assert warning.attributes is not None
+        assert warning.attributes["task_id"] == task.task_id
+        assert warning.attributes["logfire.level_num"] == WARN
+        assert exception_types(warning) == ["mcp.shared.exceptions.MCPError"]
+        assert task.task_id not in recorder.records
+
+    @pytest.mark.asyncio
+    async def test_a_stopping_server_records_nothing_for_the_tasks_it_ends(
+        self, capfire: CaptureLogfire
+    ) -> None:
+        async with connect(Instance.create(result_timeout_seconds=0.05)) as client:
+            tasks = [await start_task(client) for _ in range(12)]
+
+        assert len(tasks) == 12
+        assert logs(capfire, "task ending unwatched {task_id}") == []
+        assert error_records(capfire) == []
+
+    @pytest.mark.asyncio
+    async def test_a_task_that_ended_before_its_watcher_started_is_announced(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        held = HeldLookups()
+        monkeypatch.setattr("mcp_harness.mcp_server.server.Docket", held.docket())
+        recorder, server = recording_server(monkeypatch)
+        async with connect(server) as client:
+            received = await listen(client, TASK_CREATED)
+            task = await start_task(client)
+            await settled(received)
+            _ = await hand_back(client, task.task_id)
+            final = await ended(task)
+            held.released.set()
+            await recorder.wait_for([task.task_id])
+
+        assert final.status == "completed"
+        assert only_ending(recorder, task.task_id) == expected_ending(
+            task.task_id, TASK_COMPLETED, "completed", is_error=False
+        )
+
+    @pytest.mark.asyncio
+    async def test_each_server_keeps_its_own_tasks(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        first_recorder, first_server = recording_server(monkeypatch)
+        second_recorder, second_server = recording_server(monkeypatch)
+        async with connect(first_server) as first, connect(second_server) as second:
             received = await listen(first, TASK_CREATED)
             task = await start_task(first)
             [occurrence] = await asyncio.wait_for(received, EVENT_TIMEOUT)
+            other_received = await listen(second, TASK_CREATED)
+            other = await start_task(second)
+            await settled(other_received)
             foreign = ToolTask(second, PROCESS_TASK, task.create_result)
             with pytest.raises(PROTOCOL_ERROR) as unknown:
                 _ = await foreign.status()
             _ = await hand_back(first, task.task_id)
+            _ = await hand_back(second, other.task_id)
             _ = await ended(task)
+            _ = await ended(other)
+            await first_recorder.wait_for([task.task_id])
+            await second_recorder.wait_for([other.task_id])
 
         assert occurrence.event_id == task.task_id
         assert "-32602" in repr(unknown.value)
         assert f"Task {task.task_id} not found" in str(unknown.value)
+        assert list(first_recorder.records) == [task.task_id]
+        assert list(second_recorder.records) == [other.task_id]
+        assert only_ending(first_recorder, task.task_id) == expected_ending(
+            task.task_id, TASK_COMPLETED, "completed", is_error=False
+        )
+        assert only_ending(second_recorder, other.task_id) == expected_ending(
+            other.task_id, TASK_COMPLETED, "completed", is_error=False
+        )
 
     @pytest.mark.asyncio
     async def test_ignores_inherited_docket_settings(

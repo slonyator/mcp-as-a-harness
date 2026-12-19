@@ -39,6 +39,10 @@ only `contract` and `telemetry`.
 
 - The MCP event `task.created` carries `{task_id, description}`. Its `event_id`
   equals `task_id`, and the MCP Task ID is the only work ID.
+- A Task gets at most one ending event, once its final state is saved:
+  `task.completed`, `task.failed` or `task.cancelled`, with payload `{task_id}`
+  and `event_id` `{task_id}:ended`. A Task still running when the server stops
+  may get none. It is a wake-up only; `tasks/get` is authoritative.
 - Skills `task-processing` and `conversation-processing`, at
   `skill://{name}/SKILL.md`, each ask for a one-sentence summary and exactly
   three keywords.
