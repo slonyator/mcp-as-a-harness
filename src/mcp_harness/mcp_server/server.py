@@ -27,6 +27,7 @@ from mcp.types import INVALID_PARAMS, CallToolRequestParams
 from pydantic import BaseModel, ConfigDict, Field
 
 from mcp_harness.contract import (
+    MCP_ERROR,
     PROCESS_TASK,
     PROTOCOL_ERROR,
     REVISE_TASK,
@@ -42,7 +43,6 @@ from mcp_harness.contract import (
     TaskFailed,
     TaskResult,
 )
-from mcp_harness.contract.connection import MCP_ERROR
 
 SKILLS_DIR: Final = Path(__file__).parent / "skills"
 DEFAULT_RESULT_TIMEOUT_SECONDS: Final = 300.0
