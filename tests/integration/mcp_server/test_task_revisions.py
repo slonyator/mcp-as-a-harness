@@ -55,15 +55,12 @@ from tests.support.tasks import (
     served,
     start_revision,
     start_task,
+    unexpected_shutdown_errors,
     wait_created,
 )
 
 pytestmark = pytest.mark.asyncio
 WARN = 13
-SHUTDOWN_NOISE = (
-    "Cancel 1 running task(s), timeout graceful shutdown exceeded",
-    "Exception in ASGI application\n",
-)
 COMPLETED = "task completed {task_id}"
 SLOT_SETTLE_SECONDS = 0.25
 
@@ -82,6 +79,7 @@ async def test_a_revision_is_a_new_task_announced_with_its_link(
         final = await ended(revision)
         reread = await ended(original)
         scenario_errors = error_logs(caplog)
+        shutdown_from = len(caplog.records)
 
     announced = TaskCreated.parse(occurrences[1])
     assert occurrences[1].event_id == revision.task_id
@@ -106,9 +104,7 @@ async def test_a_revision_is_a_new_task_announced_with_its_link(
     assert log.attributes["revision_of"] == original.task_id
     assert error_records(capfire) == []
     assert scenario_errors == []
-    assert [
-        message for message in error_logs(caplog) if message not in SHUTDOWN_NOISE
-    ] == []
+    assert unexpected_shutdown_errors(caplog.records[shutdown_from:]) == []
 
 
 @pytest.mark.parametrize(

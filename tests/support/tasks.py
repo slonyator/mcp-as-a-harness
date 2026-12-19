@@ -4,8 +4,8 @@ import asyncio
 import json
 import logging
 from collections import defaultdict
-from collections.abc import AsyncGenerator, Awaitable, Iterable
-from contextlib import asynccontextmanager, suppress
+from collections.abc import AsyncGenerator, Awaitable, Iterable, Sequence
+from contextlib import asynccontextmanager
 from datetime import datetime
 from functools import partial
 from typing import ClassVar, Final, final, override
@@ -119,14 +119,18 @@ class Heard:
     def __init__(self) -> None:
         self.occurrences: list[EventOccurrence] = []
         self.arrived = asyncio.Condition()
+        self.stopping = False
 
     async def read(self, feed: Feed[StreamableHttpTransport]) -> None:
-        """Keep every occurrence of `feed` until the server ends the stream."""
-        with suppress(UnavailableError):
+        """Keep every occurrence of `feed`; only the server's shutdown may end it."""
+        try:
             async for occurrence in feed:
                 async with self.arrived:
                     self.occurrences.append(occurrence)
                     self.arrived.notify_all()
+        except UnavailableError:
+            if not self.stopping:
+                raise
 
     async def wait_for(self, count: int) -> list[EventOccurrence]:
         """Wait until `count` occurrences arrived and return them."""
@@ -172,6 +176,11 @@ async def served(server: FastMCP[None]) -> AsyncGenerator[tuple[HttpClient, Hear
                     await activation
                     async with Session.http(mcp.url) as client:
                         yield client, heard
+                    if reader.done():
+                        await reader
+                        msg = "the listener ended before the server stopped"
+                        raise AssertionError(msg)
+                    heard.stopping = True
                     await mcp.stop()
                     async with asyncio.timeout(EVENT_TIMEOUT):
                         await reader
@@ -481,6 +490,35 @@ def expected_ending(
         status=status,
         is_error=is_error,
     )
+
+
+SHUTDOWN_SEQUENCE: Final[list[tuple[str, str, type[BaseException] | None]]] = [
+    (
+        "uvicorn.error",
+        "Cancel 1 running task(s), timeout graceful shutdown exceeded",
+        None,
+    ),
+    ("uvicorn.error", "Exception in ASGI application\n", asyncio.CancelledError),
+]
+
+
+def unexpected_shutdown_errors(records: Sequence[logging.LogRecord]) -> list[str]:
+    """The error records that are not one forced stop's expected sequence."""
+    errors = [
+        (
+            record.name,
+            record.getMessage(),
+            record.exc_info[0] if isinstance(record.exc_info, tuple) else None,
+        )
+        for record in records
+        if record.levelno >= logging.ERROR
+    ]
+    return [
+        f"{name}: {message!r} {raised}"
+        for index, (name, message, raised) in enumerate(errors)
+        if errors[index]
+        != (SHUTDOWN_SEQUENCE[index] if index < len(SHUTDOWN_SEQUENCE) else None)
+    ]
 
 
 def error_logs(caplog: pytest.LogCaptureFixture) -> list[str]:
