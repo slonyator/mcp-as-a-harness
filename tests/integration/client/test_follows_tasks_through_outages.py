@@ -36,6 +36,7 @@ from tests.support.client import (
     logged_task_ids,
     wait_for_logs,
 )
+from tests.support.endings import Endings
 from tests.support.following import (
     FAILED_LOG,
     GET,
@@ -182,13 +183,17 @@ async def test_a_server_that_never_completes_a_handshake_ends_the_task_unreachab
 
 
 async def test_a_stream_opened_before_the_wait_saw_the_end_gets_the_frame(
-    capfire: CaptureLogfire,
+    capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    endings = Endings()
+    endings.patch(monkeypatch)
     async with rig() as r, AsyncExitStack() as streams:
         task_id = await post(r.served)
+        endings.drop(task_id)
         async with r.polls.between():
             r.gate.set()
             await wait_for_completed(capfire, task_id)
+            await endings.dropped_ending(task_id)
             early = await streams.enter_async_context(r.served.events())
         event = await early.next_event()
         late = await streams.enter_async_context(r.served.events(graceful=True))
