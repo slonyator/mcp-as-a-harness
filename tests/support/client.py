@@ -48,6 +48,9 @@ from tests.conftest import EVENT_TIMEOUT, listen
 from tests.spans import logs, span_context
 
 REPLY = "created"
+ENDING_TYPES: Final = ("task.completed", "task.failed", "task.cancelled")
+ENDINGS: Final = len(ENDING_TYPES)
+REOPEN_POLL: Final = 0.05
 ENDINGS_SPAN: Final = "task endings {event_type}"
 LOST: Final = "MCP connection lost"
 REOPENED: Final = "MCP connection reopened"
@@ -346,3 +349,21 @@ class FastPolls:
             yield
         finally:
             self._free.set()
+
+
+async def reopened_streams(capfire: CaptureLogfire) -> None:
+    """Wait until every ending type has a second event stream open."""
+    for _ in range(int(EVENT_TIMEOUT / REOPEN_POLL)):
+        opened = {
+            event_type: {
+                span_context(span).span_id
+                for span in capfire.exporter.exported_spans
+                if span.name == f"MCP send events/stream {event_type}"
+            }
+            for event_type in ENDING_TYPES
+        }
+        if all(len(ids) >= 2 for ids in opened.values()):
+            return
+        await asyncio.sleep(REOPEN_POLL)
+    msg = "an ending feed was never reopened"
+    raise AssertionError(msg)

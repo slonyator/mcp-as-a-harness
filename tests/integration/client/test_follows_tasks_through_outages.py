@@ -34,6 +34,7 @@ from tests.support.client import (
     StartTaskModel,
     connection_logs,
     logged_task_ids,
+    reopened_streams,
     wait_for_logs,
 )
 from tests.support.endings import Endings
@@ -60,6 +61,7 @@ pytestmark = [
 ]
 
 LONG_TASK_POLLS: Final = 20
+WOKEN_LOG: Final = "task woken {task_id}"
 SHORT_RESULT_TIMEOUT: Final = 0.5
 CLIENT_ATTEMPTS: Final = 2
 
@@ -75,9 +77,23 @@ async def test_a_long_task_is_followed_quietly_until_a_poll_goes_unanswered(
         await wait_for_logs(capfire, LOST_LOG, 1)
         r.gate.set()
         event = await stream.next_event()
+        await reopened_streams(capfire)
+        r.gate.clear()
+        r.polls.arm()
+        second = await post(r.served)
+        await r.polls.entered()
+        r.gate.set()
+        woken_event = await stream.next_event()
+        r.polls.release()
     assert before == ([], [])
     [lost] = logs(capfire, LOST_LOG)
-    [wait] = logs(capfire, WAIT_SPAN)
+    [wait] = [
+        span
+        for span in logs(capfire, WAIT_SPAN)
+        if (span.attributes or {}).get("task_id") == task_id
+    ]
+    assert woken_event["id"] == second
+    assert logged_task_ids(capfire, WOKEN_LOG).count(second) == 1
     wait_context = wait.get_span_context()
     assert wait_context is not None
     assert logged_task_ids(capfire, LOST_LOG) == [task_id]

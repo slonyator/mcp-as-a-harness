@@ -37,6 +37,7 @@ from tests.integration.client.responses import (
 from tests.spans import error_records, exception_types, is_error, logs, span_context
 from tests.support.asgi import Served, serving
 from tests.support.client import (
+    ENDINGS,
     LOST,
     REOPENED,
     WARN,
@@ -44,6 +45,7 @@ from tests.support.client import (
     StartTaskModel,
     instrumentation_undone,
     logged_task_ids,
+    reopened_streams,
     wait_for_logs,
     waits_connection_logs,
 )
@@ -73,8 +75,6 @@ pytestmark = [
 RESULT_LOG: Final = "task result {task_id}"
 WOKEN_LOG: Final = "task woken {task_id}"
 FOLLOWED: Final = "task endings followed {event_type}"
-ENDING_TYPES: Final = ("task.completed", "task.failed", "task.cancelled")
-REOPEN_POLL: Final = 0.05
 SUBMISSION: Final = TypeAdapter(Receipt)
 CREATED_LOG: Final = "task created {task_id}"
 STATUS_READ: Final = "MCP send tasks/get"
@@ -175,7 +175,7 @@ async def test_an_idle_restart_keeps_waking_tasks(capfire: CaptureLogfire) -> No
         serving(app_for(mcp, polls)) as served,
         served.events(graceful=True) as stream,
     ):
-        await wait_for_logs(capfire, FOLLOWED, len(ENDING_TYPES))
+        await wait_for_logs(capfire, FOLLOWED, ENDINGS)
         await mcp.stop()
         await mcp.start()
         await reopened_streams(capfire)
@@ -193,24 +193,6 @@ async def test_an_idle_restart_keeps_waking_tasks(capfire: CaptureLogfire) -> No
         (log.attributes or {}).get("event_type") for log in logs(capfire, WOKEN_LOG)
     ] == ["task.completed"]
     assert error_records(capfire) == []
-
-
-async def reopened_streams(capfire: CaptureLogfire) -> None:
-    """Wait until every ending type has a second event stream open."""
-    for _ in range(int(EVENT_TIMEOUT / REOPEN_POLL)):
-        opened = {
-            event_type: {
-                span_context(span).span_id
-                for span in capfire.exporter.exported_spans
-                if span.name == f"MCP send events/stream {event_type}"
-            }
-            for event_type in ENDING_TYPES
-        }
-        if all(len(ids) >= 2 for ids in opened.values()):
-            return
-        await asyncio.sleep(REOPEN_POLL)
-    msg = "an ending feed was never reopened"
-    raise AssertionError(msg)
 
 
 async def test_a_server_that_answers_404_to_a_status_read_gets_503_then_recovers(
