@@ -34,12 +34,22 @@ from tests.integration.client.responses import (
     assert_unavailable,
     frame_of,
 )
-from tests.spans import error_records, exception_types, is_error, logs, span_context
+from tests.spans import (
+    descends_from,
+    error_records,
+    exception_types,
+    finished,
+    is_error,
+    logs,
+    span_context,
+)
 from tests.support.asgi import Served, serving
 from tests.support.client import (
     ENDING_TYPES,
     ENDINGS,
+    ENDINGS_SPAN,
     LOST,
+    REOPEN_POLL,
     REOPENED,
     WARN,
     FastPolls,
@@ -59,6 +69,7 @@ from tests.support.following import (
     agent_run_errors,
     post,
     post_created,
+    quiet,
     release_agent,
     rig,
 )
@@ -285,40 +296,61 @@ def sent(capfire: CaptureLogfire, method: str) -> int:
     )
 
 
+async def skill_read(capfire: CaptureLogfire) -> None:
+    """Wait until the event agent has read the skill, so it only waits on its model."""
+    for _ in range(int(EVENT_TIMEOUT / REOPEN_POLL)):
+        if finished(capfire, "resources/read"):
+            return
+        await asyncio.sleep(REOPEN_POLL)
+    msg = "the event agent never read the skill"
+    raise AssertionError(msg)
+
+
 async def test_a_restart_with_a_waiting_task_fails_it_without_error(
     capfire: CaptureLogfire,
 ) -> None:
     async with rig() as r, r.served.events(graceful=True) as stream:
+        r.polls.arm()
         task_id = await post_created(r, capfire)
-        async with r.polls.between():
-            await r.mcp.stop()
-        await wait_for_logs(capfire, LOST_LOG, 1)
+        await skill_read(capfire)
+        await r.polls.entered()
+        await r.mcp.stop()
+        r.polls.release()
+        await quiet()
         await r.mcp.start()
         event = await stream.next_event()
         read = await get(r.served, f"/tasks/{task_id}")
         r.gate.set()
         again = await post(r.served)
         completed = await stream.next_event()
+    [wait] = [
+        span
+        for span in logs(capfire, WAIT_SPAN)
+        if (span.attributes or {}).get("task_id") == task_id
+    ]
+    owners = [wait, *logs(capfire, ENDINGS_SPAN)]
+    reopened = [
+        span
+        for span in finished(capfire, "MCP connection reopened")
+        if any(descends_from(capfire, span, owner) for owner in owners)
+    ]
+    under_the_wait = [
+        span.name
+        for span in capfire.exporter.exported_spans
+        if span.name == FAILED_LOG
+        and (span.attributes or {}).get("task_id", task_id) == task_id
+        and (span.attributes or {}).get("logfire.span_type") != "pending_span"
+        and span.parent is not None
+        and span.parent.span_id == span_context(wait).span_id
+    ]
     assert frame_of(event) == Snapshot(
         task_id=task_id, status="failed", error=LOST_TASK
     )
     assert event["event"] == "task.failed"
     assert read.status_code == 404
     assert (completed["event"], completed["id"]) == ("task.completed", again)
-    [wait] = [
-        span
-        for span in logs(capfire, WAIT_SPAN)
-        if (span.attributes or {}).get("task_id") == task_id
-    ]
-    assert [
-        span.name
-        for span in capfire.exporter.exported_spans
-        if span.name in {LOST_LOG, "MCP connection reopened", FAILED_LOG}
-        and (span.attributes or {}).get("task_id", task_id) == task_id
-        and (span.attributes or {}).get("logfire.span_type") != "pending_span"
-        and span.parent is not None
-        and span.parent.span_id == span_context(wait).span_id
-    ] == [LOST_LOG, "MCP connection reopened", FAILED_LOG]
+    assert under_the_wait == [FAILED_LOG]
+    assert len(reopened) == 1
     assert error_records(capfire) == []
 
 
