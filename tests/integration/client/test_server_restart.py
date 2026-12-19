@@ -69,7 +69,6 @@ from tests.support.following import (
     agent_run_errors,
     post,
     post_created,
-    quiet,
     release_agent,
     rig,
 )
@@ -366,7 +365,7 @@ async def test_a_restart_with_a_waiting_task_fails_it_without_error(
         await r.polls.entered()
         await r.mcp.stop()
         r.polls.release()
-        await quiet()
+        await wait_for_logs(capfire, LOST, 1)
         await r.mcp.start()
         event = await stream.next_event()
         read = await get(r.served, f"/tasks/{task_id}")
