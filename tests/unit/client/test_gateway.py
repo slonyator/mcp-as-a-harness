@@ -831,10 +831,11 @@ class TestListening:
                 server = TaskServer(session)
                 async with server.listening():
                     await wait_for_logs(capfire, UNHEARD, len(ENDING_TYPES))
-                    assert logs(capfire, FOLLOWED) == []
+                    followed_before = logs(capfire, FOLLOWED)
                     reachable.restore()
                     await wait_for_logs(capfire, FOLLOWED, len(ENDING_TYPES))
 
+        assert followed_before == []
         assert {attribute(log, "event_type") for log in logs(capfire, FOLLOWED)} == set(
             ENDING_TYPES
         )
