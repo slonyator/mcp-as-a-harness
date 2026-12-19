@@ -58,7 +58,6 @@ from tests.support.client import (
     logged_task_ids,
     reopened_streams,
     wait_for_logs,
-    waits_connection_logs,
 )
 from tests.support.following import (
     CANCEL,
@@ -458,7 +457,10 @@ async def test_a_read_or_cancel_answered_with_an_error_response_gets_503(
         await release_agent(r, capfire)
     assert_unavailable(response)
     assert recovered.status_code == recovered_status
-    assert waits_connection_logs(capfire)[0][0] == LOST
+    [failing, _recovering] = finished(capfire, f"{http_method} /tasks/")
+    assert [
+        descends_from(capfire, span, failing) for span in finished(capfire, LOST)
+    ] == [True]
     assert agent_run_errors(capfire) == []
     assert {span.name for span in error_records(capfire)} == {
         f"MCP send {mcp_method}",
