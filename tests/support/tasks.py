@@ -39,6 +39,7 @@ from mcp_harness.contract import (
     Session,
     TaskCancelled,
     TaskCompleted,
+    TaskCreated,
     TaskFailed,
     TaskResult,
     UnavailableError,
@@ -155,15 +156,29 @@ async def served(server: FastMCP[None]) -> AsyncGenerator[tuple[HttpClient, Hear
             ) as hearing:
                 feed = await hearing.follow(TASK_CREATED)
                 reader = asyncio.create_task(heard.read(feed))
+                activation = asyncio.create_task(feed.wait_active())
                 try:
-                    await feed.wait_active()
+                    async with asyncio.timeout(EVENT_TIMEOUT):
+                        await settled(
+                            asyncio.wait(
+                                {reader, activation},
+                                return_when=asyncio.FIRST_COMPLETED,
+                            )
+                        )
+                    if reader.done():
+                        await reader
+                        msg = "the listener ended before it was active"
+                        raise AssertionError(msg)
+                    await activation
                     async with Session.http(mcp.url) as client:
                         yield client, heard
                     await mcp.stop()
                     async with asyncio.timeout(EVENT_TIMEOUT):
-                        await settled(asyncio.wait([reader]))
+                        await reader
                 finally:
                     _ = reader.cancel()
+                    _ = activation.cancel()
+                    await settled(asyncio.wait({reader, activation}))
     finally:
         await mcp.stop()
 
@@ -171,7 +186,11 @@ async def served(server: FastMCP[None]) -> AsyncGenerator[tuple[HttpClient, Hear
 async def drain_with_sentinel(
     client: HttpClient, capfire: CaptureLogfire, heard: Heard
 ) -> list[str]:
-    """Start a sentinel Task and return the created ids announced before it."""
+    """Start a sentinel Task and return the created ids announced before it.
+
+    Every announced payload must be a valid created event for its own id, and
+    the sentinel's must carry the sentinel's description.
+    """
     sentinel = await start_task(client, SENTINEL)
     await hand_back_when_waiting(client, capfire, sentinel.task_id)
     async with asyncio.timeout(EVENT_TIMEOUT), heard.arrived:
@@ -180,7 +199,11 @@ async def drain_with_sentinel(
                 lambda: any(o.event_id == sentinel.task_id for o in heard.occurrences)
             )
         )
-    ids = [occurrence.event_id for occurrence in heard.occurrences]
+    created = [(o.event_id, TaskCreated.parse(o)) for o in heard.occurrences]
+    assert all(event_id == payload.task_id for event_id, payload in created)
+    ids = [event_id for event_id, _ in created]
+    [announced] = [p for event_id, p in created if event_id == sentinel.task_id]
+    assert announced.description == SENTINEL
     return ids[: ids.index(sentinel.task_id)]
 
 
