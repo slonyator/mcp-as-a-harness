@@ -177,6 +177,7 @@ class TaskServer:
         self._sleep = sleep
         self._started: dict[str, ClientCreateTaskResult] = {}
         self._wakes: dict[str, _Wake] = {}
+        self._timers: set[asyncio.Task[None]] = set()
         self._follow: Callable[[str], Awaitable[_Followed]] = partial(
             self._follow_on, session
         )
@@ -328,14 +329,27 @@ class TaskServer:
                 over.set()
 
         racers = (asyncio.create_task(elapse()), asyncio.create_task(listen()))
+        self._own(racers)
         try:
             _ = await over.wait()
         finally:
             for racer in racers:
                 _ = racer.cancel()
-            await self._joined(racers)
+            async with asyncio.timeout(TIMEOUT_SECONDS):
+                await self._joined(racers)
         self._raise_failure(racers)
         return wake.event.is_set()
+
+    def _own(self, racers: tuple[asyncio.Task[None], ...]) -> None:
+        """Keep `racers` alive until they end, and read the error of each."""
+
+        def retire(racer: asyncio.Task[None]) -> None:
+            self._timers.discard(racer)
+            _ = racer.cancelled() or racer.exception()
+
+        for racer in racers:
+            self._timers.add(racer)
+            racer.add_done_callback(retire)
 
     @staticmethod
     async def _joined(racers: tuple[asyncio.Task[None], ...]) -> None:
