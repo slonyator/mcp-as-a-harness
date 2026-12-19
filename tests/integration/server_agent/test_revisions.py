@@ -12,7 +12,7 @@ from mcp_harness.contract import SKILL_FILE, Session
 from mcp_harness.mcp_server.server import SKILLS_DIR
 from mcp_harness.server_agent import __main__ as entry
 from tests.conftest import EVENT_TIMEOUT, tolerate_unclosed_push_stream
-from tests.spans import error_records, logs
+from tests.spans import error_records, finished, logs
 from tests.support.client import wait_for_logs
 from tests.support.http_server import RestartableMcpServer
 from tests.support.revisions import RESULT_TWO
@@ -24,6 +24,7 @@ from tests.support.server_agent import (
     RecordingModel,
     event_agent,
     guided,
+    lost_streams,
     wait_for_lost_stream,
 )
 from tests.support.tasks import (
@@ -80,16 +81,16 @@ async def serving(
         async with event_agent(mcp, model.worker()):
             await wait_for_logs(capfire, "subscribed to {event_type}", 1)
             yield mcp
+            known = len(lost_streams(capfire))
             await mcp.stop()
-            await wait_for_lost_stream(capfire)
+            await wait_for_lost_stream(capfire, known)
 
 
 def records_of(capfire: CaptureLogfire, task_id: str) -> list[ReadableSpan]:
     return [
         span
-        for span in capfire.exporter.exported_spans
+        for span in finished(capfire, "")
         if (span.attributes or {}).get("logfire.msg_template") in REVISION_RECORDS
-        and (span.attributes or {}).get("logfire.span_type") != "pending_span"
         and (span.attributes or {}).get("task_id") == task_id
     ]
 

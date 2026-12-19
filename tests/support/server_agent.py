@@ -13,6 +13,7 @@ from fastmcp.skills import SkillsClientExtension
 from fastmcp_events import EventOccurrence, EventsClientExtension
 from fastmcp_tasks.client import ToolTask
 from logfire.testing import CaptureLogfire
+from opentelemetry.sdk.trace import ReadableSpan
 from pydantic import JsonValue, TypeAdapter
 from pydantic_ai.messages import (
     ModelMessage,
@@ -24,6 +25,7 @@ from mcp_harness.contract import TASK_CREATED, Session, TaskResult
 from mcp_harness.server_agent.events import Listener
 from mcp_harness.server_agent.tasks import Worker
 from tests.conftest import EVENT_TIMEOUT, InMemoryClient, listen
+from tests.spans import finished
 from tests.support.client import logged_task_ids
 from tests.support.http_server import RestartableMcpServer
 from tests.support.tasks import start_task
@@ -242,17 +244,19 @@ def stop_on_first_prompt(
     return answer
 
 
-async def wait_for_lost_stream(capfire: CaptureLogfire) -> None:
-    """Wait until the server's shutdown has ended the agent's task.created stream."""
+def lost_streams(capfire: CaptureLogfire) -> list[ReadableSpan]:
+    """The finished task.created streams the server ended, in export order."""
+    return [
+        span
+        for span in finished(capfire, "MCP send events/stream task.created")
+        if (span.attributes or {}).get("rpc.response.status_code") == "-32000"
+    ]
+
+
+async def wait_for_lost_stream(capfire: CaptureLogfire, known: int) -> None:
+    """Wait for a stream the server ended after the `known` earlier ones."""
     for _ in range(int(EVENT_TIMEOUT / POLL_SECONDS)):
-        lost = [
-            span
-            for span in capfire.exporter.exported_spans
-            if span.name == "MCP send events/stream task.created"
-            and (span.attributes or {}).get("logfire.span_type") != "pending_span"
-            and (span.attributes or {}).get("rpc.response.status_code") == "-32000"
-        ]
-        if lost:
+        if len(lost_streams(capfire)) > known:
             return
         await asyncio.sleep(POLL_SECONDS)
     msg = "the server's shutdown never ended the task.created stream"
