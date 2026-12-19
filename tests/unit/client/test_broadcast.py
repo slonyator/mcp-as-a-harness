@@ -13,7 +13,7 @@ from opentelemetry.util.types import AttributeValue
 
 from mcp_harness.client.broadcast import StoppedError, Waits
 from mcp_harness.client.gateway import Snapshot, TaskServer
-from mcp_harness.contract import TASK_COMPLETED, Session
+from mcp_harness.contract import TASK_COMPLETED, Session, Subscription
 from mcp_harness.mcp_server import Instance
 from tests.conftest import (
     EVENT_TIMEOUT,
@@ -30,7 +30,7 @@ from tests.support.client import (
     request_link,
     wait_for_logs,
 )
-from tests.support.streams import Relayed, relaying
+from tests.support.streams import Relayed, Tracked, relaying
 from tests.support.tasks import (
     RESULT,
     TEXT,
@@ -112,6 +112,35 @@ class TestRunning:
         assert span.end_time is not None
         assert span.status.status_code is StatusCode.UNSET
         assert exception_types(span) == []
+        assert error_records(capfire) == []
+
+    @pytest.mark.asyncio
+    async def test_releases_every_ending_feed_and_ends_its_span_without_an_error(
+        self, capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        polls = FastPolls()
+        mcp = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
+        tracked: list[Tracked[FastMCPTransport]] = []
+
+        def open_tracked(
+            client: InMemoryClient, name: str, *, cursor: str | None
+        ) -> Tracked[FastMCPTransport]:
+            tracked.append(Tracked(client, name, cursor=cursor))
+            return tracked[-1]
+
+        monkeypatch.setattr(Subscription, "open", open_tracked)
+        async with following(mcp, polls) as (waits, client):
+            await wait_for_logs(capfire, FOLLOWED, 3)
+            _ = await waits.start(client, TEXT, request_link())
+            await polled(polls)
+
+        spans = logs(capfire, "task endings {event_type}")
+        assert len(tracked) == 3
+        assert all(feed.released for feed in tracked)
+        assert len(spans) == 3
+        assert all(span.end_time is not None for span in spans)
+        assert all(span.status.status_code is StatusCode.UNSET for span in spans)
+        assert [exception_types(span) for span in spans] == [[]] * 3
         assert error_records(capfire) == []
 
     @pytest.mark.asyncio
