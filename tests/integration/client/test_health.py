@@ -13,6 +13,7 @@ import pytest
 import uvicorn
 from fastapi import FastAPI
 from fastmcp.client.transports import StreamableHttpTransport
+from fastmcp_events import EventsClientExtension
 from logfire.testing import CaptureLogfire
 
 from mcp_harness.client import dependencies
@@ -42,7 +43,7 @@ def traced_requests(monkeypatch: pytest.MonkeyPatch) -> Generator[None]:
 
 
 def client_app(mcp: RestartableMcpServer) -> App[StreamableHttpTransport]:
-    connect = functools.partial(Session.http, mcp.url)
+    connect = functools.partial(Session.http, mcp.url, EventsClientExtension())
     return App(connect, mcp.url, StartTaskModel().model, attempts=1, sleep=FastPolls())
 
 

@@ -241,7 +241,7 @@ async def test_a_model_that_drops_a_clause_still_submits_the_whole_text(
             served_agent(mcp, model.worker()),
         ):
             client = App(
-                functools.partial(Session.http, mcp.url),
+                functools.partial(Session.http, mcp.url, EventsClientExtension()),
                 mcp.url,
                 FunctionModel(drops_a_clause),
                 attempts=1,

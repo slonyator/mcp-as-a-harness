@@ -14,6 +14,7 @@ from contextlib import AsyncExitStack
 from typing import Final
 
 import pytest
+from fastmcp_events import EventsClientExtension
 from logfire.testing import CaptureLogfire
 from opentelemetry.trace import StatusCode
 
@@ -212,7 +213,7 @@ async def test_a_servers_own_poll_error_ends_the_task_failed_with_one_frame(
     polls = FastPolls()
     async with serving_server(server.http_app(path="/mcp")) as mcp:
         client = App(
-            functools.partial(Session.http, mcp.url),
+            functools.partial(Session.http, mcp.url, EventsClientExtension()),
             mcp.url,
             StartTaskModel().model,
             attempts=1,

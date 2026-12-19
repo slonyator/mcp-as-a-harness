@@ -16,6 +16,7 @@ import logfire
 import pytest
 from fastapi import FastAPI
 from fastmcp import FastMCP
+from fastmcp_events import EventsClientExtension
 from logfire.testing import CaptureLogfire
 from opentelemetry.sdk.trace import ReadableSpan
 from pydantic import TypeAdapter
@@ -77,7 +78,7 @@ REPLY_FAILED: Final = "reply failed {task_id}"
 
 
 def app_with(mcp: RestartableMcpServer, model: FunctionModel) -> FastAPI:
-    connect = functools.partial(Session.http, mcp.url)
+    connect = functools.partial(Session.http, mcp.url, EventsClientExtension())
     return App(connect, mcp.url, model, attempts=1, sleep=FastPolls()).build()
 
 

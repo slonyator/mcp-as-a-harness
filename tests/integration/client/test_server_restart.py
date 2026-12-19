@@ -14,6 +14,7 @@ import httpx2
 import logfire
 import pytest
 from fastapi import FastAPI
+from fastmcp_events import EventsClientExtension
 from logfire.testing import CaptureLogfire
 from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.trace import SpanKind, StatusCode
@@ -79,7 +80,7 @@ def traced_requests(monkeypatch: pytest.MonkeyPatch) -> Generator[None]:
 
 
 def app_for(mcp: RestartableMcpServer) -> FastAPI:
-    connect = functools.partial(Session.http, mcp.url)
+    connect = functools.partial(Session.http, mcp.url, EventsClientExtension())
     app = App(
         connect, mcp.url, StartTaskModel().model, attempts=1, sleep=FastPolls()
     ).build()
