@@ -9,6 +9,7 @@ from typing import Final
 
 import logfire
 import pytest
+from fastmcp_events import EventsClientExtension
 from logfire.testing import CaptureLogfire
 from opentelemetry.sdk.trace import ReadableSpan
 from pydantic import TypeAdapter
@@ -90,9 +91,11 @@ async def rig(
     polls = FastPolls()
     async with serving_server(errors) as mcp:
         connect = (
-            functools.partial(Session.http, mcp.url, timeout=request_timeout)
+            functools.partial(
+                Session.http, mcp.url, EventsClientExtension(), timeout=request_timeout
+            )
             if request_timeout is not None
-            else functools.partial(Session.http, mcp.url)
+            else functools.partial(Session.http, mcp.url, EventsClientExtension())
         )
         client = App(
             connect,

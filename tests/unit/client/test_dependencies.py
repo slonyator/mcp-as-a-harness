@@ -18,7 +18,7 @@ from mcp_harness.client.gateway import Snapshot, TaskServer
 from mcp_harness.client.tasks import Launcher, Source
 from mcp_harness.contract import HEALTH_BODY, HEALTH_PATH, Session, UnavailableError
 from mcp_harness.mcp_server import Instance
-from tests.conftest import EVENT_TIMEOUT, connect
+from tests.conftest import EVENT_TIMEOUT, connect, tolerate_unclosed_push_stream
 from tests.support.client import FastPolls, request_link
 from tests.support.http_server import RestartableMcpServer
 from tests.support.tasks import RESULT, TEXT, hand_back_when_waiting
@@ -105,15 +105,16 @@ class TestStream:
     ) -> None:
         mcp = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
         waits = Waits()
-        async with (
-            Session(lambda: connect(mcp), attempts=1) as session,
-            connect(mcp) as client,
-            waits.running(TaskServer(session, sleep=FastPolls())),
-        ):
-            stream = Provider.stream(waits)
-            task_id = await waits.start(client, TEXT, request_link())
-            await hand_back_when_waiting(client, capfire, task_id)
-            async with asyncio.timeout(EVENT_TIMEOUT):
-                received = await anext(stream, None)
+        with tolerate_unclosed_push_stream():
+            async with (
+                connect(mcp) as client,
+                Session(lambda: connect(mcp), attempts=1) as session,
+                waits.running(TaskServer(session, sleep=FastPolls())),
+            ):
+                stream = Provider.stream(waits)
+                task_id = await waits.start(client, TEXT, request_link())
+                await hand_back_when_waiting(client, capfire, task_id)
+                async with asyncio.timeout(EVENT_TIMEOUT):
+                    received = await anext(stream, None)
 
         assert received == Snapshot(task_id=task_id, status="completed", result=RESULT)

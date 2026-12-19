@@ -18,6 +18,7 @@ from tests.conftest import (
     EVENT_TIMEOUT,
     InMemoryClient,
     connect,
+    tolerate_unclosed_push_stream,
 )
 from tests.support.asgi import serving
 from tests.support.client import (
@@ -176,6 +177,7 @@ class TestServe:
         previous = signal.signal(signal.SIGTERM, would_kill)
         try:
             with (
+                tolerate_unclosed_push_stream(),
                 instrumentation_undone(monkeypatch),
                 ThreadPoolExecutor(max_workers=1) as pool,
             ):

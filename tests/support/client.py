@@ -255,6 +255,29 @@ class FastPolls:
         self._free = asyncio.Event()
         self._free.set()
         self._counted: list[tuple[int, asyncio.Event]] = []
+        self._barrier: asyncio.Event | None = None
+        self._barrier_entries = 0
+        self._barrier_counted: list[tuple[int, asyncio.Event]] = []
+
+    def arm(self) -> None:
+        """Hold every pause entered from now on until `release`."""
+        self._barrier = asyncio.Event()
+        self._barrier_entries = 0
+        self._barrier_counted = []
+
+    def release(self) -> None:
+        """Let every held pause, and every later one, run its course."""
+        if self._barrier is not None:
+            self._barrier.set()
+
+    async def entered(self, pauses: int = 1) -> None:
+        """Wait until `pauses` pauses were entered since `arm`."""
+        if self._barrier_entries >= pauses:
+            return
+        reached = asyncio.Event()
+        self._barrier_counted.append((pauses, reached))
+        async with asyncio.timeout(EVENT_TIMEOUT):
+            _ = await reached.wait()
 
     async def after(self, pauses: int) -> None:
         """Wait until the wait has paused at least `pauses` times."""
@@ -272,9 +295,23 @@ class FastPolls:
                 reached.set()
         self.polled.set()
         self._asleep.set()
-        await asyncio.sleep(seconds / 100)
-        _ = await self._free.wait()
-        self._asleep.clear()
+        try:
+            await self._held()
+            await asyncio.sleep(seconds / 100)
+            _ = await self._free.wait()
+        finally:
+            self._asleep.clear()
+
+    async def _held(self) -> None:
+        barrier = self._barrier
+        if barrier is None or barrier.is_set():
+            return
+        self._barrier_entries += 1
+        for pauses, reached in self._barrier_counted:
+            if self._barrier_entries >= pauses:
+                reached.set()
+        async with asyncio.timeout(EVENT_TIMEOUT):
+            _ = await barrier.wait()
 
     @asynccontextmanager
     async def between(self) -> AsyncGenerator[None]:

@@ -1,25 +1,38 @@
 """Everything the client agent asks the MCP server about its Tasks."""
 
 import asyncio
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable
+from contextlib import asynccontextmanager, suppress
 from functools import partial
 from typing import Final, Literal, final
 
+import anyio
+import logfire
 from fastmcp import Client
 from fastmcp.client.transports import ClientTransport
+from fastmcp_events import EventOccurrence
 from fastmcp_tasks.client import ToolTask
 from fastmcp_tasks.client_models import ClientCreateTaskResult, ClientGetTaskResult
 from mcp import MCPError
 from mcp.types import INVALID_PARAMS
-from pydantic import BaseModel, Field
+from opentelemetry import context, trace
+from opentelemetry.trace import SpanContext
+from pydantic import BaseModel, Field, ValidationError
 
 from mcp_harness.contract import (
     PROCESS_TASK,
     PROTOCOL_ERROR,
+    RETRY_INTERVAL_SECONDS,
+    TASK_CANCELLED,
+    TASK_COMPLETED,
+    TASK_FAILED,
     Payload,
     RequestPolicy,
     Session,
     Sleep,
+    TaskCancelled,
+    TaskCompleted,
+    TaskFailed,
     TaskResult,
     UnavailableError,
 )
@@ -49,6 +62,39 @@ DEFAULT_POLL_MS: Final = 1000
 
 _MCP_ERROR: Final[type[MCPError]] = MCPError
 """The MCP protocol error, as a type the strict type check can name."""
+
+
+type Ending = type[TaskCompleted | TaskFailed | TaskCancelled]
+
+ENDINGS: Final[tuple[tuple[str, Ending], ...]] = (
+    (TASK_COMPLETED, TaskCompleted),
+    (TASK_FAILED, TaskFailed),
+    (TASK_CANCELLED, TaskCancelled),
+)
+"""The event types that announce a Task's end, each with its payload model."""
+
+
+@final
+class _Wake:
+    """The wake of one followed Task and the type of the ending that set it."""
+
+    def __init__(self) -> None:
+        self.event = asyncio.Event()
+        self.event_type = ""
+
+
+@final
+class _Followed:
+    """One followed event type: when it is active and how to read its occurrences."""
+
+    def __init__(
+        self,
+        *,
+        active: Callable[[], Awaitable[None]],
+        occurrences: Callable[[], AsyncGenerator[EventOccurrence]],
+    ) -> None:
+        self.active = active
+        self.occurrences = occurrences
 
 
 class _Block(BaseModel):
@@ -130,6 +176,10 @@ class TaskServer:
         """
         self._sleep = sleep
         self._started: dict[str, ClientCreateTaskResult] = {}
+        self._wakes: dict[str, _Wake] = {}
+        self._follow: Callable[[str], Awaitable[_Followed]] = partial(
+            self._follow_on, session
+        )
         self._once: Callable[
             [ClientCreateTaskResult], Awaitable[ClientGetTaskResult]
         ] = partial(self._once_on, session)
@@ -196,26 +246,150 @@ class TaskServer:
             raise
 
     async def follow(
-        self, task_id: str, *, lost: Callable[[Exception], None]
+        self,
+        task_id: str,
+        *,
+        lost: Callable[[Exception], None],
+        woken: Callable[[str], None],
     ) -> Snapshot:
         """Follow a Task this service started until it has ended.
 
-        While the Task is working, pause the server's poll interval and read it
-        again. A lost client is replaced and the read repeated, `lost` hearing
-        of each loss, and every successful read renews the budget. The server
-        forgetting the Task ends as failed with `LOST_TASK`, and a server that
-        stays away for the whole budget ends as failed with `UNREACHABLE`.
+        While the Task is working, pause until the server's poll interval has
+        passed or an ending event for the Task arrives, `woken` hearing the
+        type of the ending that ended a pause, and read it again. The event
+        only ends the pause; the read decides. A lost client is replaced and
+        the read repeated, `lost` hearing of each loss, and every successful
+        read renews the budget. The server forgetting the Task ends as failed
+        with `LOST_TASK`, and a server that stays away for the whole budget
+        ends as failed with `UNREACHABLE`.
         """
+        wake = self._wakes[task_id] = _Wake()
         try:
             status = await self._polled(task_id, lost)
             while (snapshot := status.snapshot()).status == "working":
-                await self._sleep(status.poll_seconds)
+                if await self._paused(status.poll_seconds, wake):
+                    woken(wake.event_type)
+                    wake.event.clear()
                 status = await self._polled(task_id, lost)
         except NotFoundError:
             return Snapshot(task_id=task_id, status="failed", error=LOST_TASK)
         except UnavailableError:
             return Snapshot(task_id=task_id, status="failed", error=UNREACHABLE)
+        finally:
+            del self._wakes[task_id]
         return snapshot
+
+    @asynccontextmanager
+    async def listening(self) -> AsyncGenerator[None]:
+        """Wake the waits of followed Tasks while the context is open.
+
+        One reader per ending type follows it in a span of its own, linked to
+        the span current now. On exit the readers are cancelled and awaited
+        within `TIMEOUT_SECONDS`.
+        """
+        link = trace.get_current_span().get_span_context()
+        scopes = [anyio.CancelScope() for _ in ENDINGS]
+        readers = [
+            asyncio.create_task(self._reading(event_type, parse, link, scope))
+            for (event_type, parse), scope in zip(ENDINGS, scopes, strict=True)
+        ]
+        try:
+            yield
+        finally:
+            for scope in scopes:
+                scope.cancel()
+            with suppress(Exception):
+                async with asyncio.timeout(TIMEOUT_SECONDS):
+                    for reader in readers:
+                        await reader
+
+    async def _paused(self, seconds: float, wake: _Wake) -> bool:
+        """Pause `seconds` or until `wake` is set; whether the wake ended it."""
+        over = asyncio.Event()
+
+        async def elapse() -> None:
+            await self._sleep(seconds)
+            over.set()
+
+        async def listen() -> None:
+            _ = await wake.event.wait()
+            over.set()
+
+        racers = (asyncio.create_task(elapse()), asyncio.create_task(listen()))
+        try:
+            _ = await over.wait()
+        finally:
+            for racer in racers:
+                _ = racer.cancel()
+            for racer in racers:
+                with suppress(asyncio.CancelledError):
+                    await racer
+        return wake.event.is_set()
+
+    async def _reading(
+        self,
+        event_type: str,
+        parse: Ending,
+        link: SpanContext,
+        scope: anyio.CancelScope,
+    ) -> None:
+        """Follow one ending type, waking the Task each occurrence names."""
+        _ = context.attach(context.Context())
+        with (
+            logfire.span(
+                "task endings {event_type}",
+                event_type=event_type,
+                _links=[(link, None)],
+            ),
+            scope,
+        ):
+            feed: _Followed | None = None
+            while True:
+                try:
+                    feed = feed or await self._follow(event_type)
+                    announcing = asyncio.create_task(self._announce(feed, event_type))
+                    try:
+                        async for occurrence in feed.occurrences():
+                            self._wake(event_type, parse, occurrence)
+                    finally:
+                        _ = announcing.cancel()
+                except UnavailableError as error:
+                    self._unheard(event_type, error)
+                    await asyncio.sleep(RETRY_INTERVAL_SECONDS)
+                except PROTOCOL_ERROR as error:
+                    self._unheard(event_type, error)
+                    return
+
+    @staticmethod
+    async def _announce(feed: _Followed, event_type: str) -> None:
+        await feed.active()
+        logfire.info("task endings followed {event_type}", event_type=event_type)
+
+    @staticmethod
+    def _unheard(event_type: str, error: Exception) -> None:
+        logfire.warning(
+            "task endings unheard {event_type}",
+            event_type=event_type,
+            reason=str(error) or type(error).__name__,
+        )
+
+    def _wake(
+        self,
+        event_type: str,
+        parse: Ending,
+        occurrence: EventOccurrence,
+    ) -> None:
+        try:
+            ended = parse.parse(occurrence)
+        except ValidationError:
+            logfire.warning(
+                "task ending unreadable {event_type}", event_type=event_type
+            )
+            return
+        wake = self._wakes.get(ended.task_id)
+        if wake is not None:
+            wake.event_type = event_type
+            wake.event.set()
 
     async def _polled(self, task_id: str, lost: Callable[[Exception], None]) -> _Status:
         try:
@@ -242,6 +416,13 @@ class TaskServer:
     @staticmethod
     def _not_found(task_id: str) -> str:
         return f"task {task_id} not found"
+
+    @staticmethod
+    async def _follow_on[TransportT: ClientTransport](
+        session: Session[TransportT], event_type: str
+    ) -> _Followed:
+        feed = await session.follow(event_type)
+        return _Followed(active=feed.wait_active, occurrences=feed.__aiter__)
 
     @classmethod
     async def _once_on[TransportT: ClientTransport](
