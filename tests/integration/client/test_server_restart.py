@@ -84,6 +84,7 @@ pytestmark = [
 ]
 
 RESULT_LOG: Final = "task result {task_id}"
+UNHEARD_LOG: Final = "task endings unheard {event_type}"
 GAP_LOG: Final = "event stream has a gap {event_type}"
 STREAM_CLOSED: Final = "-32000"
 WOKEN_LOG: Final = "task woken {task_id}"
@@ -214,6 +215,49 @@ async def test_an_idle_restart_keeps_waking_tasks(capfire: CaptureLogfire) -> No
         (log.attributes or {}).get("event_type") for log in logs(capfire, WOKEN_LOG)
     ] == ["task.completed"]
     assert error_records(capfire) == []
+
+
+async def every_ending_unheard(capfire: CaptureLogfire) -> None:
+    """Wait until each ending type has been logged unheard."""
+    for _ in range(int(EVENT_TIMEOUT / REOPEN_POLL)):
+        heard = {
+            str((log.attributes or {}).get("event_type"))
+            for log in logs(capfire, UNHEARD_LOG)
+        }
+        if heard == set(ENDING_TYPES):
+            return
+        await asyncio.sleep(REOPEN_POLL)
+    msg = "an ending type was never logged unheard"
+    raise AssertionError(msg)
+
+
+async def test_an_exhausted_session_follows_again_and_wakes_a_new_task(
+    capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(gateway, "RETRY_INTERVAL_SECONDS", 0.05)
+    polls = FastPolls()
+    async with (
+        RestartableMcpServer() as mcp,
+        serving(app_for(mcp, polls)) as served,
+        served.events(graceful=True) as stream,
+    ):
+        await wait_for_logs(capfire, FOLLOWED, ENDINGS)
+        await mcp.stop()
+        await every_ending_unheard(capfire)
+        await mcp.start()
+        await reopened_streams(capfire)
+        polls.arm()
+        task_id = await post(served)
+        await polls.entered()
+        async with Session.http(mcp.url) as worker:
+            await hand_back_when_waiting(worker, capfire, task_id)
+        event = await stream.next_event()
+        polls.release()
+    assert event["event"] == "task.completed"
+    assert event["id"] == task_id
+    assert [
+        (log.attributes or {}).get("event_type") for log in logs(capfire, WOKEN_LOG)
+    ] == ["task.completed"]
 
 
 async def test_a_server_that_answers_404_to_a_status_read_gets_503_then_recovers(
