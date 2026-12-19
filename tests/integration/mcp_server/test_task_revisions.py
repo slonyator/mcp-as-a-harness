@@ -19,8 +19,8 @@ from mcp_harness.contract import (
 from mcp_harness.mcp_server import Instance
 from mcp_harness.mcp_server.server import TASK_SLOTS
 from tests.conftest import EVENT_TIMEOUT
-from tests.spans import error_records, logs
-from tests.support.client import logged_task_ids
+from tests.spans import error_records, finished, logs
+from tests.support.client import logged_task_ids, wait_for_logs
 from tests.support.revisions import (
     NO_RESULT,
     REFUSAL_LOG,
@@ -62,7 +62,25 @@ from tests.support.tasks import (
 pytestmark = pytest.mark.asyncio
 WARN = 13
 COMPLETED = "task completed {task_id}"
+ENDED = "task ended {task_id}"
+TASK_RECORDS = (
+    CREATED,
+    COMPLETED,
+    "task errored {task_id}",
+    "task timed out {task_id}",
+    ENDED,
+)
 SLOT_SETTLE_SECONDS = 0.25
+
+
+def records_of(capfire: CaptureLogfire, task_id: str) -> list[str]:
+    return [
+        str(span.attributes["logfire.msg_template"])
+        for span in finished(capfire, "task ")
+        if span.attributes is not None
+        and span.attributes.get("task_id") == task_id
+        and span.attributes.get("logfire.msg_template") in TASK_RECORDS
+    ]
 
 
 async def test_a_revision_is_a_new_task_announced_with_its_link(
@@ -326,19 +344,33 @@ async def test_concurrent_revisions_of_one_task_admit_exactly_one(
 
 
 @pytest.mark.parametrize(
-    ("ending", "handed_back", "status", "failure"),
+    ("ending", "handed_back", "status", "failure", "records"),
     [
-        ("failed", [False], "completed", (True, "no")),
-        ("timed-out", [], "completed", (True, "no result within 1s")),
-        ("cancelled", [], "cancelled", None),
+        (
+            "failed",
+            [False],
+            "completed",
+            (True, "no"),
+            [CREATED, "task errored {task_id}", ENDED],
+        ),
+        (
+            "timed-out",
+            [],
+            "completed",
+            (True, "no result within 1s"),
+            [CREATED, "task timed out {task_id}", ENDED],
+        ),
+        ("cancelled", [], "cancelled", None, [CREATED, ENDED]),
     ],
 )
 async def test_an_ended_attempt_keeps_the_original_claimed(
     capfire: CaptureLogfire,
+    *,
     ending: str,
     handed_back: list[bool],
     status: str,
     failure: tuple[bool, str] | None,
+    records: list[str],
 ) -> None:
     timeout = 1.0 if ending == "timed-out" else EVENT_TIMEOUT
     accepted: list[bool] = []
@@ -362,8 +394,11 @@ async def test_an_ended_attempt_keeps_the_original_claimed(
         again = await start_revision(client, original.task_id)
         message = await refusal_of(again)
         announced = await drain_with_sentinel(client, capfire, heard)
+        await wait_for_logs(capfire, ENDED, 4)
 
     assert accepted == handed_back
+    assert records_of(capfire, attempt.task_id) == records
+    assert error_records(capfire) == []
     assert last.status == status
     outcome = outcome_of(last) if last.status == "completed" else None
     assert (None if outcome is None else (outcome.is_error, outcome.text)) == failure
@@ -394,7 +429,11 @@ async def test_a_revision_cancelled_while_queued_claims_nothing(
         _ = await hand_back(client, retry.task_id, RESULT_TWO)
         _ = await ended(retry)
         announced = await drain_with_sentinel(client, capfire, heard)
+        await wait_for_logs(capfire, ENDED, TASK_SLOTS + 4)
 
+    assert records_of(capfire, queued.task_id) == [ENDED]
+    assert records_of(capfire, retry.task_id) == [CREATED, COMPLETED, ENDED]
+    assert error_records(capfire) == []
     assert queued.task_id not in announced
     assert announced == [
         original.task_id,
