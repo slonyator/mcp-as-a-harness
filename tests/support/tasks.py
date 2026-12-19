@@ -5,16 +5,17 @@ import json
 import logging
 from collections import defaultdict
 from collections.abc import AsyncGenerator, Awaitable, Iterable
-from contextlib import aclosing, asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from datetime import datetime
+from functools import partial
 from typing import ClassVar, Final, final, override
 
 import pytest
 from fastmcp import Client, FastMCP
 from fastmcp.client.client import CallToolResult
-from fastmcp.client.transports import ClientTransport
+from fastmcp.client.transports import ClientTransport, StreamableHttpTransport
 from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
-from fastmcp_events import EventOccurrence, EventsExtension, EventSubscription
+from fastmcp_events import EventOccurrence, EventsClientExtension, EventsExtension
 from fastmcp_tasks.client import ToolTask
 from fastmcp_tasks.client_models import ClientCreateTaskResult, ClientGetTaskResult
 from fastmcp_tasks.handlers import tasks_get
@@ -23,6 +24,7 @@ from mcp import MCPError
 from mcp.types import INVALID_PARAMS
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter
 
+from mcp_harness import telemetry
 from mcp_harness.contract import (
     COMPLETE_TASK,
     FAIL_TASK,
@@ -32,12 +34,14 @@ from mcp_harness.contract import (
     TASK_COMPLETED,
     TASK_CREATED,
     TASK_FAILED,
+    Feed,
     Payload,
+    Session,
     TaskCancelled,
     TaskCompleted,
-    TaskCreated,
     TaskFailed,
     TaskResult,
+    UnavailableError,
 )
 from mcp_harness.contract.upstream.tasks import ToolCall
 from mcp_harness.mcp_server import Instance
@@ -45,10 +49,9 @@ from tests.conftest import (
     EVENT_TIMEOUT,
     connect,
     tolerate_unclosed_push_stream,
-    wait_until_active,
 )
 from tests.support.client import LOG_POLL_SECONDS, logged_task_ids
-from tests.support.streams import OPEN_SUBSCRIPTION
+from tests.support.http_server import RestartableMcpServer
 
 RESULT = TaskResult(summary="One sentence.", keywords=["a", "b", "c"])
 TEXT = "Some text."
@@ -102,43 +105,83 @@ async def start_revision[TransportT: ClientTransport](
 
 
 SENTINEL: Final = "Sentinel."
+STREAM_ENDED: Final = telemetry.Outcome(
+    method="events/stream", message="SSE stream ended without a response"
+)
+type HttpClient = Client[StreamableHttpTransport]
 
 
-async def collect_through_sentinel(
-    subscription: EventSubscription,
-) -> list[EventOccurrence]:
-    """Receive created occurrences up to and including the sentinel's."""
-    received: list[EventOccurrence] = []
-    with tolerate_unclosed_push_stream():
-        async with aclosing(aiter(subscription)) as occurrences:
-            while True:
-                received.append(await anext(occurrences))
-                if TaskCreated.parse(received[-1]).description == SENTINEL:
-                    return received
+@final
+class Heard:
+    """The created occurrences one listener received, in order."""
+
+    def __init__(self) -> None:
+        self.occurrences: list[EventOccurrence] = []
+        self.arrived = asyncio.Condition()
+
+    async def read(self, feed: Feed[StreamableHttpTransport]) -> None:
+        """Keep every occurrence of `feed` until the server ends the stream."""
+        with suppress(UnavailableError):
+            async for occurrence in feed:
+                async with self.arrived:
+                    self.occurrences.append(occurrence)
+                    self.arrived.notify_all()
+
+    async def wait_for(self, count: int) -> list[EventOccurrence]:
+        """Wait until `count` occurrences arrived and return them."""
+        async with asyncio.timeout(EVENT_TIMEOUT), self.arrived:
+            await settled(self.arrived.wait_for(lambda: len(self.occurrences) >= count))
+        return list(self.occurrences)
 
 
-async def listen_through_sentinel[TransportT: ClientTransport](
-    client: Client[TransportT],
-) -> asyncio.Task[list[EventOccurrence]]:
-    """Subscribe to task.created and collect until a sentinel Task is announced."""
-    opened = OPEN_SUBSCRIPTION(client, TASK_CREATED)
-    received = asyncio.create_task(collect_through_sentinel(opened))
-    await wait_until_active(opened)
-    return received
+@asynccontextmanager
+async def served(server: FastMCP[None]) -> AsyncGenerator[tuple[HttpClient, Heard]]:
+    """Serve `server` over HTTP with a listener on task.created kept open.
+
+    The test body runs against a client of the server. On exit the server stops,
+    which ends the listener's stream the way a shutdown does, and the reader of
+    that stream is awaited within the event timeout.
+    """
+    heard = Heard()
+    mcp = RestartableMcpServer()
+    await mcp.start(server.http_app(path="/mcp"))
+    try:
+        with (
+            telemetry.ExpectedOutcomes((STREAM_ENDED,)),
+            tolerate_unclosed_push_stream(),
+        ):
+            async with Session(
+                partial(Session.http, mcp.url, EventsClientExtension()), attempts=1
+            ) as hearing:
+                feed = await hearing.follow(TASK_CREATED)
+                reader = asyncio.create_task(heard.read(feed))
+                try:
+                    await feed.wait_active()
+                    async with Session.http(mcp.url) as client:
+                        yield client, heard
+                    await mcp.stop()
+                    async with asyncio.timeout(EVENT_TIMEOUT):
+                        await settled(asyncio.wait([reader]))
+                finally:
+                    _ = reader.cancel()
+    finally:
+        await mcp.stop()
 
 
-async def drain_with_sentinel[TransportT: ClientTransport](
-    client: Client[TransportT],
-    capfire: CaptureLogfire,
-    received: asyncio.Task[list[EventOccurrence]],
+async def drain_with_sentinel(
+    client: HttpClient, capfire: CaptureLogfire, heard: Heard
 ) -> list[str]:
     """Start a sentinel Task and return the created ids announced before it."""
     sentinel = await start_task(client, SENTINEL)
     await hand_back_when_waiting(client, capfire, sentinel.task_id)
-    async with asyncio.timeout(EVENT_TIMEOUT):
-        occurrences = await received
-    assert occurrences[-1].event_id == sentinel.task_id
-    return [occurrence.event_id for occurrence in occurrences[:-1]]
+    async with asyncio.timeout(EVENT_TIMEOUT), heard.arrived:
+        await settled(
+            heard.arrived.wait_for(
+                lambda: any(o.event_id == sentinel.task_id for o in heard.occurrences)
+            )
+        )
+    ids = [occurrence.event_id for occurrence in heard.occurrences]
+    return ids[: ids.index(sentinel.task_id)]
 
 
 async def hand_back[TransportT: ClientTransport](

@@ -3,8 +3,6 @@
 import asyncio
 from collections.abc import Awaitable, Callable
 
-from fastmcp import Client
-from fastmcp.client.transports import FastMCPTransport
 from fastmcp_tasks.client import ToolTask
 from logfire.testing import CaptureLogfire
 
@@ -13,6 +11,7 @@ from tests.conftest import EVENT_TIMEOUT
 from tests.support.client import logged_task_ids
 from tests.support.tasks import (
     CREATED,
+    HttpClient,
     ended,
     hand_back,
     hand_back_failure_when_waiting,
@@ -29,9 +28,7 @@ REFUSAL_LOG = "revision refused {task_id}"
 NO_RESULT = "has no result to revise"
 
 
-async def completed_original(
-    client: Client[FastMCPTransport], capfire: CaptureLogfire
-) -> ToolTask:
+async def completed_original(client: HttpClient, capfire: CaptureLogfire) -> ToolTask:
     task = await start_task(client)
     await hand_back_when_waiting(client, capfire, task.task_id)
     _ = await ended(task)
@@ -46,7 +43,7 @@ async def refusal_of(task: ToolTask) -> str:
 
 
 async def refusal_or_none(
-    task: ToolTask, client: Client[FastMCPTransport], capfire: CaptureLogfire
+    task: ToolTask, client: HttpClient, capfire: CaptureLogfire
 ) -> str | None:
     for _ in range(int(EVENT_TIMEOUT / 0.01)):
         status = await task.status()
@@ -60,19 +57,17 @@ async def refusal_or_none(
     raise AssertionError
 
 
-type Arrange = Callable[
-    [Client[FastMCPTransport], CaptureLogfire], Awaitable[tuple[str, list[str]]]
-]
+type Arrange = Callable[[HttpClient, CaptureLogfire], Awaitable[tuple[str, list[str]]]]
 
 
 async def unknown_target(
-    _client: Client[FastMCPTransport], _capfire: CaptureLogfire
+    _client: HttpClient, _capfire: CaptureLogfire
 ) -> tuple[str, list[str]]:
     return "no-such-task", []
 
 
 async def waiting_target(
-    client: Client[FastMCPTransport], capfire: CaptureLogfire
+    client: HttpClient, capfire: CaptureLogfire
 ) -> tuple[str, list[str]]:
     waiting = await start_task(client)
     await wait_created(capfire, waiting.task_id)
@@ -80,7 +75,7 @@ async def waiting_target(
 
 
 async def failed_target(
-    client: Client[FastMCPTransport], capfire: CaptureLogfire
+    client: HttpClient, capfire: CaptureLogfire
 ) -> tuple[str, list[str]]:
     failed = await start_task(client)
     await hand_back_failure_when_waiting(client, capfire, failed.task_id, "no")
@@ -89,7 +84,7 @@ async def failed_target(
 
 
 async def cancelled_target(
-    client: Client[FastMCPTransport], capfire: CaptureLogfire
+    client: HttpClient, capfire: CaptureLogfire
 ) -> tuple[str, list[str]]:
     cancelled = await start_task(client)
     await wait_created(capfire, cancelled.task_id)
@@ -98,7 +93,7 @@ async def cancelled_target(
 
 
 async def revised(
-    client: Client[FastMCPTransport], capfire: CaptureLogfire
+    client: HttpClient, capfire: CaptureLogfire
 ) -> tuple[ToolTask, ToolTask]:
     original = await completed_original(client, capfire)
     revision = await start_revision(client, original.task_id)
@@ -109,14 +104,14 @@ async def revised(
 
 
 async def revision_target(
-    client: Client[FastMCPTransport], capfire: CaptureLogfire
+    client: HttpClient, capfire: CaptureLogfire
 ) -> tuple[str, list[str]]:
     original, revision = await revised(client, capfire)
     return revision.task_id, [original.task_id, revision.task_id]
 
 
 async def claimed_target(
-    client: Client[FastMCPTransport], capfire: CaptureLogfire
+    client: HttpClient, capfire: CaptureLogfire
 ) -> tuple[str, list[str]]:
     original, revision = await revised(client, capfire)
     return original.task_id, [original.task_id, revision.task_id]

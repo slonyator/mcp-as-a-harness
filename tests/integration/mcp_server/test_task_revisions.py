@@ -12,14 +12,13 @@ from mcp_harness.contract import (
     PROCESS_TASK,
     TASK_CANCELLED,
     TASK_COMPLETED,
-    TASK_CREATED,
     TASK_FAILED,
     Revision,
     TaskCreated,
 )
 from mcp_harness.mcp_server import Instance
 from mcp_harness.mcp_server.server import TASK_SLOTS
-from tests.conftest import EVENT_TIMEOUT, connect, listen
+from tests.conftest import EVENT_TIMEOUT
 from tests.spans import error_records, logs
 from tests.support.client import logged_task_ids
 from tests.support.revisions import (
@@ -50,10 +49,10 @@ from tests.support.tasks import (
     hand_back,
     hand_back_failure,
     hand_back_when_waiting,
-    listen_through_sentinel,
     only_ending,
     outcome_of,
     recording_server,
+    served,
     start_revision,
     start_task,
     wait_created,
@@ -67,14 +66,17 @@ SLOT_SETTLE_SECONDS = 0.25
 async def test_a_revision_is_a_new_task_announced_with_its_link(
     capfire: CaptureLogfire, caplog: pytest.LogCaptureFixture
 ) -> None:
-    async with connect(Instance.create(result_timeout_seconds=EVENT_TIMEOUT)) as client:
-        received = await listen(client, TASK_CREATED, count=2)
+    async with served(Instance.create(result_timeout_seconds=EVENT_TIMEOUT)) as (
+        client,
+        heard,
+    ):
         original = await completed_original(client, capfire)
         revision = await start_revision(client, original.task_id, "Shorter.")
-        occurrences = await asyncio.wait_for(received, EVENT_TIMEOUT)
+        occurrences = await heard.wait_for(2)
         _ = await hand_back(client, revision.task_id, RESULT_TWO)
         final = await ended(revision)
         reread = await ended(original)
+        scenario_errors = error_logs(caplog)
 
     announced = TaskCreated.parse(occurrences[1])
     assert occurrences[1].event_id == revision.task_id
@@ -98,7 +100,7 @@ async def test_a_revision_is_a_new_task_announced_with_its_link(
     assert log.attributes is not None
     assert log.attributes["revision_of"] == original.task_id
     assert error_records(capfire) == []
-    assert error_logs(caplog) == []
+    assert scenario_errors == []
 
 
 @pytest.mark.parametrize(
@@ -116,12 +118,14 @@ async def test_a_revision_is_a_new_task_announced_with_its_link(
 async def test_a_revision_is_refused_when_the_original_cannot_be_revised(
     capfire: CaptureLogfire, arrange: Arrange, reason: str
 ) -> None:
-    async with connect(Instance.create(result_timeout_seconds=EVENT_TIMEOUT)) as client:
-        received = await listen_through_sentinel(client)
+    async with served(Instance.create(result_timeout_seconds=EVENT_TIMEOUT)) as (
+        client,
+        heard,
+    ):
         target, before = await arrange(client, capfire)
         refused = await start_revision(client, target)
         message = await refusal_of(refused)
-        announced = await drain_with_sentinel(client, capfire, received)
+        announced = await drain_with_sentinel(client, capfire, heard)
 
     [warning] = logs(capfire, REFUSAL_LOG)
     assert announced == before
@@ -137,13 +141,12 @@ async def test_a_revision_is_refused_when_the_original_cannot_be_revised(
 async def test_a_revision_of_a_timed_out_original_is_refused(
     capfire: CaptureLogfire,
 ) -> None:
-    async with connect(Instance.create(result_timeout_seconds=1.0)) as client:
-        received = await listen_through_sentinel(client)
+    async with served(Instance.create(result_timeout_seconds=1.0)) as (client, heard):
         original = await start_task(client)
         final = await ended(original)
         refused = await start_revision(client, original.task_id)
         message = await refusal_of(refused)
-        announced = await drain_with_sentinel(client, capfire, received)
+        announced = await drain_with_sentinel(client, capfire, heard)
 
     assert outcome_of(final).is_error is True
     assert message == f"task {original.task_id} {NO_RESULT}"
@@ -157,8 +160,10 @@ async def test_a_revision_of_a_timed_out_original_is_refused(
 async def test_a_waiting_original_is_revised_once_it_completes(
     capfire: CaptureLogfire,
 ) -> None:
-    async with connect(Instance.create(result_timeout_seconds=EVENT_TIMEOUT)) as client:
-        received = await listen_through_sentinel(client)
+    async with served(Instance.create(result_timeout_seconds=EVENT_TIMEOUT)) as (
+        client,
+        heard,
+    ):
         original = await start_task(client)
         await wait_created(capfire, original.task_id)
         early = await start_revision(client, original.task_id)
@@ -169,7 +174,7 @@ async def test_a_waiting_original_is_revised_once_it_completes(
         await wait_created(capfire, later.task_id)
         _ = await hand_back(client, later.task_id, RESULT_TWO)
         _ = await ended(later)
-        announced = await drain_with_sentinel(client, capfire, received)
+        announced = await drain_with_sentinel(client, capfire, heard)
 
     assert message == f"task {original.task_id} {NO_RESULT}"
     assert announced == [original.task_id, later.task_id]
@@ -208,15 +213,14 @@ async def test_a_cancellation_after_the_hand_back_refuses_a_revision(
                 await asyncio.sleep(0.01)
 
     monkeypatch.setattr("fastmcp_tasks.handlers.mark_cancelled", hand_back_then_wait)
-    async with connect(server) as client:
-        received = await listen_through_sentinel(client)
+    async with served(server) as (client, heard):
         original = await start_task(client)
         await wait_created(capfire, original.task_id)
         await original.cancel()
         status = await original.status()
         refused = await start_revision(client, original.task_id)
         message = await refusal_of(refused)
-        announced = await drain_with_sentinel(client, capfire, received)
+        announced = await drain_with_sentinel(client, capfire, heard)
 
     assert accepted == [True]
     assert states == [docket.ExecutionState.COMPLETED]
@@ -229,8 +233,10 @@ async def test_a_cancellation_after_the_hand_back_refuses_a_revision(
 async def test_a_revision_right_after_a_completed_read_is_admitted(
     capfire: CaptureLogfire,
 ) -> None:
-    async with connect(Instance.create(result_timeout_seconds=EVENT_TIMEOUT)) as client:
-        received = await listen_through_sentinel(client)
+    async with served(Instance.create(result_timeout_seconds=EVENT_TIMEOUT)) as (
+        client,
+        heard,
+    ):
         original = await start_task(client)
         await hand_back_when_waiting(client, capfire, original.task_id)
         final = await ended(original)
@@ -238,7 +244,7 @@ async def test_a_revision_right_after_a_completed_read_is_admitted(
         await wait_created(capfire, revision.task_id)
         _ = await hand_back(client, revision.task_id, RESULT_TWO)
         _ = await ended(revision)
-        announced = await drain_with_sentinel(client, capfire, received)
+        announced = await drain_with_sentinel(client, capfire, heard)
 
     assert final.status == "completed"
     assert announced == [original.task_id, revision.task_id]
@@ -255,14 +261,16 @@ async def test_a_revision_of_an_expired_original_is_refused(
             return None
         return await lookup(store, key)
 
-    async with connect(Instance.create(result_timeout_seconds=EVENT_TIMEOUT)) as client:
-        received = await listen_through_sentinel(client)
+    async with served(Instance.create(result_timeout_seconds=EVENT_TIMEOUT)) as (
+        client,
+        heard,
+    ):
         original = await completed_original(client, capfire)
         monkeypatch.setattr(docket.Docket, "get_execution", lost)
         expired.append(original.task_id)
         refused = await start_revision(client, original.task_id)
         message = await refusal_of(refused)
-        announced = await drain_with_sentinel(client, capfire, received)
+        announced = await drain_with_sentinel(client, capfire, heard)
 
     assert message == f"task {original.task_id} {NO_RESULT}"
     assert announced == [original.task_id]
@@ -276,8 +284,10 @@ async def test_a_revision_of_an_expired_original_is_refused(
 async def test_concurrent_revisions_of_one_task_admit_exactly_one(
     capfire: CaptureLogfire,
 ) -> None:
-    async with connect(Instance.create(result_timeout_seconds=EVENT_TIMEOUT)) as client:
-        received = await listen_through_sentinel(client)
+    async with served(Instance.create(result_timeout_seconds=EVENT_TIMEOUT)) as (
+        client,
+        heard,
+    ):
         original = await completed_original(client, capfire)
         first, second = await asyncio.gather(
             start_revision(client, original.task_id),
@@ -285,7 +295,7 @@ async def test_concurrent_revisions_of_one_task_admit_exactly_one(
         )
         tasks = [first, second]
         outcomes = [await refusal_or_none(task, client, capfire) for task in tasks]
-        announced = await drain_with_sentinel(client, capfire, received)
+        announced = await drain_with_sentinel(client, capfire, heard)
 
     refused = [message for message in outcomes if message is not None]
     assert refused == [f"task {original.task_id} was already revised"]
@@ -298,8 +308,10 @@ async def test_an_ended_attempt_keeps_the_original_claimed(
     capfire: CaptureLogfire, ending: str
 ) -> None:
     timeout = 1.0 if ending == "timed-out" else EVENT_TIMEOUT
-    async with connect(Instance.create(result_timeout_seconds=timeout)) as client:
-        received = await listen_through_sentinel(client)
+    async with served(Instance.create(result_timeout_seconds=timeout)) as (
+        client,
+        heard,
+    ):
         original = await start_task(client)
         await hand_back_when_waiting(client, capfire, original.task_id)
         _ = await ended(original)
@@ -313,7 +325,7 @@ async def test_an_ended_attempt_keeps_the_original_claimed(
             _ = await ended(attempt)
         again = await start_revision(client, original.task_id)
         message = await refusal_of(again)
-        announced = await drain_with_sentinel(client, capfire, received)
+        announced = await drain_with_sentinel(client, capfire, heard)
 
     assert message == f"task {original.task_id} was already revised"
     assert announced == [original.task_id, attempt.task_id]
@@ -323,8 +335,10 @@ async def test_a_revision_cancelled_while_queued_claims_nothing(
     capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     conflicting_docket_environment(monkeypatch)
-    async with connect(Instance.create(result_timeout_seconds=EVENT_TIMEOUT)) as client:
-        received = await listen_through_sentinel(client)
+    async with served(Instance.create(result_timeout_seconds=EVENT_TIMEOUT)) as (
+        client,
+        heard,
+    ):
         original = await completed_original(client, capfire)
         fillers = [await start_task(client) for _ in range(TASK_SLOTS)]
         for filler in fillers:
@@ -339,7 +353,7 @@ async def test_a_revision_cancelled_while_queued_claims_nothing(
         await wait_created(capfire, retry.task_id)
         _ = await hand_back(client, retry.task_id, RESULT_TWO)
         _ = await ended(retry)
-        announced = await drain_with_sentinel(client, capfire, received)
+        announced = await drain_with_sentinel(client, capfire, heard)
 
     assert queued.task_id not in announced
     assert announced == [
@@ -353,7 +367,7 @@ async def test_a_completed_revision_is_announced_as_completed_once(
     capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     recorder, server = recording_server(monkeypatch)
-    async with connect(server) as client:
+    async with served(server) as (client, _):
         original, revision = await revised(client, capfire)
         await recorder.wait_for([original.task_id, revision.task_id])
 
@@ -371,7 +385,7 @@ async def test_a_refused_revision_is_announced_as_failed_without_a_created_event
     capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     recorder, server = recording_server(monkeypatch)
-    async with connect(server) as client:
+    async with served(server) as (client, _):
         refused = await start_revision(client, "no-such-task")
         message = await refusal_of(refused)
         await recorder.wait_for([refused.task_id])
@@ -388,7 +402,7 @@ async def test_a_revision_cancelled_while_queued_is_announced_as_cancelled(
 ) -> None:
     conflicting_docket_environment(monkeypatch)
     recorder, server = recording_server(monkeypatch)
-    async with connect(server) as client:
+    async with served(server) as (client, _):
         original = await completed_original(client, capfire)
         fillers = [await start_task(client) for _ in range(TASK_SLOTS)]
         for filler in fillers:
@@ -411,7 +425,7 @@ async def test_a_revision_of_an_original_announced_cancelled_is_refused(
     capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     recorder, server = recording_server(monkeypatch)
-    async with connect(server) as client:
+    async with served(server) as (client, _):
         original = await start_task(client)
         await wait_created(capfire, original.task_id)
         await original.cancel()
