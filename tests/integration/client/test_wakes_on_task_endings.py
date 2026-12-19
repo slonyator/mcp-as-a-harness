@@ -202,7 +202,7 @@ async def test_a_repeated_signal_gives_one_frame_per_stream(
     )
     async with (
         rig(request_timeout=EVENT_TIMEOUT) as r,
-        r.served.events() as first,
+        r.served.events(graceful=True) as first,
         r.served.events(graceful=True) as second,
     ):
         await ready(capfire)
@@ -218,11 +218,10 @@ async def test_a_repeated_signal_gives_one_frame_per_stream(
         await relays[0].delivered(f"{task_id}:ended", EVENT_TIMEOUT, times=2)
         r.held.release()
         frames = [await first.next_event(), await second.next_event()]
-        with pytest.raises(TimeoutError):
-            async with asyncio.timeout(SETTLE):
-                _ = await second.next_event()
+    rests = [await first.rest(), await second.rest()]
     assert [frame["event"] for frame in frames] == ["task.completed"] * 2
     assert [frame["id"] for frame in frames] == [task_id] * 2
+    assert rests == ["", ""]
     assert wakes_of(capfire, task_id) == []
     assert [
         (span.attributes or {}).get("task_id") for span in logs(capfire, RESULT)
