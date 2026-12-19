@@ -45,7 +45,7 @@ from mcp_harness.contract import (
 )
 from mcp_harness.contract.upstream.tasks import ToolCall
 from tests.conftest import EVENT_TIMEOUT, listen
-from tests.spans import logs, span_context
+from tests.spans import finished, logs, span_context
 
 REPLY = "created"
 ENDING_TYPES: Final = ("task.completed", "task.failed", "task.cancelled")
@@ -367,4 +367,14 @@ async def reopened_streams(capfire: CaptureLogfire) -> None:
             return
         await asyncio.sleep(REOPEN_POLL)
     msg = "an ending feed was never reopened"
+    raise AssertionError(msg)
+
+
+async def skill_read(capfire: CaptureLogfire) -> None:
+    """Wait until the event agent has read the skill, so it only waits on its model."""
+    for _ in range(int(EVENT_TIMEOUT / REOPEN_POLL)):
+        if finished(capfire, "resources/read"):
+            return
+        await asyncio.sleep(REOPEN_POLL)
+    msg = "the event agent never read the skill"
     raise AssertionError(msg)

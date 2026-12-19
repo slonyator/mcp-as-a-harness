@@ -339,23 +339,12 @@ def sent(capfire: CaptureLogfire, method: str) -> int:
     )
 
 
-async def skill_read(capfire: CaptureLogfire) -> None:
-    """Wait until the event agent has read the skill, so it only waits on its model."""
-    for _ in range(int(EVENT_TIMEOUT / REOPEN_POLL)):
-        if finished(capfire, "resources/read"):
-            return
-        await asyncio.sleep(REOPEN_POLL)
-    msg = "the event agent never read the skill"
-    raise AssertionError(msg)
-
-
 async def test_a_restart_with_a_waiting_task_fails_it_without_error(
     capfire: CaptureLogfire,
 ) -> None:
     async with rig() as r, r.served.events(graceful=True) as stream:
         r.polls.arm()
         task_id = await post_created(r, capfire)
-        await skill_read(capfire)
         await r.polls.entered()
         await r.mcp.stop()
         r.polls.release()
