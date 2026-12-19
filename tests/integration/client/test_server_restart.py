@@ -216,6 +216,21 @@ async def test_an_idle_restart_keeps_waking_tasks(capfire: CaptureLogfire) -> No
     assert [
         (log.attributes or {}).get("event_type") for log in logs(capfire, WOKEN_LOG)
     ] == ["task.completed"]
+    assert logged_task_ids(capfire, CREATED_LOG) == [task_id]
+    assert [
+        span
+        for span in logs(capfire, WAIT_SPAN)
+        if (span.attributes or {}).get("task_id") == task_id
+    ]
+    assert {
+        str((log.attributes or {}).get("logfire.level_num"))
+        for log in logs(capfire, GAP_LOG)
+    } == {str(WARN)}
+    assert {
+        str((span.attributes or {}).get("logfire.level_num"))
+        for span in capfire.exporter.exported_spans
+        if (span.attributes or {}).get("error.type") == STREAM_CLOSED
+    } == {str(WARN)}
     assert error_records(capfire) == []
 
 
