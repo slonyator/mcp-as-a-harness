@@ -4,6 +4,8 @@ The MCP server is real: Streamable HTTP on a loopback port. A held pause that
 ends while its barrier is closed was ended by a wake, not by a poll.
 """
 
+import asyncio
+
 import pytest
 from logfire.testing import CaptureLogfire
 from opentelemetry.sdk.trace import ReadableSpan
@@ -17,6 +19,7 @@ from tests.support.endings import Endings
 from tests.support.following import (
     CANCELLED_LOG,
     FAILED_LOG,
+    SETTLE,
     Rig,
     post,
     rig,
@@ -159,4 +162,29 @@ async def test_a_lost_signal_is_reconciled_by_polling(
         event = await stream.next_event()
     assert event["event"] == "task.completed"
     assert wakes_of(capfire, task_id) == []
+    assert error_records(capfire) == []
+
+
+async def test_an_early_signal_leaves_the_task_followed(
+    capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    endings = Endings()
+    endings.patch(monkeypatch)
+    async with rig() as r, r.served.events(graceful=True) as stream:
+        task_id = await started_held(r, capfire)
+        _ = await endings.forge(task_id, TaskCompleted)
+        await r.polls.entered(2)
+        with pytest.raises(TimeoutError):
+            async with asyncio.timeout(SETTLE):
+                _ = await stream.next_event()
+        early_outcomes = logs(capfire, RESULT)
+        r.gate.set()
+        event = await stream.next_event()
+        r.polls.release()
+    wait = wait_of(capfire, task_id)
+    assert early_outcomes == []
+    assert event["event"] == "task.completed"
+    assert wakes_of(capfire, task_id) == ["task.completed", "task.completed"]
+    assert len(reads_of(capfire, wait)) == 3
+    assert len(logs(capfire, RESULT)) == 1
     assert error_records(capfire) == []

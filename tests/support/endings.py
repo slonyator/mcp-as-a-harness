@@ -23,7 +23,7 @@ class Endings:
         self.dropped: list[str] = []
         self._dropping: set[str] = set()
         self._relabelled: dict[str, Ending] = {}
-        self._emit: Callable[[BaseModel, str], Awaitable[None]] | None = None
+        self._emits: list[Callable[[BaseModel, str], Awaitable[None]]] = []
         self._forged = 0
         self._arrived = asyncio.Event()
 
@@ -44,12 +44,13 @@ class Endings:
 
     async def forge(self, task_id: str, kind: Ending) -> str:
         """Emit an ending of `task_id` with an event id of its own; return the id."""
-        if self._emit is None:
+        if not self._emits:
             msg = "the server has not created its events extension"
             raise RuntimeError(msg)
         self._forged += 1
         event_id = f"{task_id}:forged-{self._forged}"
-        await self._emit(kind(task_id=task_id), event_id)
+        for emit in self._emits:
+            await emit(kind(task_id=task_id), event_id)
         return event_id
 
     def patch(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -92,8 +93,8 @@ class Endings:
         return ChosenEvents
 
     def bind(self, emit: Callable[[BaseModel, str], Awaitable[None]]) -> None:
-        """Forge endings through `emit`."""
-        self._emit = emit
+        """Forge endings through `emit`, as well as through those bound before."""
+        self._emits.append(emit)
 
     def chosen(self, payload: BaseModel, event_id: str | None) -> BaseModel | None:
         """`payload` as the server should emit it, or `None` when it is dropped."""
