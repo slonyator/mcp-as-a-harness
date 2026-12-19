@@ -37,6 +37,7 @@ from tests.integration.client.responses import (
 from tests.spans import error_records, exception_types, is_error, logs, span_context
 from tests.support.asgi import Served, serving
 from tests.support.client import (
+    ENDING_TYPES,
     ENDINGS,
     LOST,
     REOPENED,
@@ -73,6 +74,8 @@ pytestmark = [
 ]
 
 RESULT_LOG: Final = "task result {task_id}"
+GAP_LOG: Final = "event stream has a gap {event_type}"
+STREAM_CLOSED: Final = "-32000"
 WOKEN_LOG: Final = "task woken {task_id}"
 FOLLOWED: Final = "task endings followed {event_type}"
 SUBMISSION: Final = TypeAdapter(Receipt)
@@ -189,6 +192,14 @@ async def test_an_idle_restart_keeps_waking_tasks(capfire: CaptureLogfire) -> No
     assert event["event"] == "task.completed"
     assert event["id"] == task_id
     assert logged_task_ids(capfire, RESULT_LOG) == [task_id]
+    assert sorted(
+        str((log.attributes or {}).get("event_type")) for log in logs(capfire, GAP_LOG)
+    ) == sorted(ENDING_TYPES)
+    assert sorted(
+        span.name
+        for span in capfire.exporter.exported_spans
+        if (span.attributes or {}).get("error.type") == STREAM_CLOSED
+    ) == sorted(f"MCP send events/stream {event_type}" for event_type in ENDING_TYPES)
     assert [
         (log.attributes or {}).get("event_type") for log in logs(capfire, WOKEN_LOG)
     ] == ["task.completed"]

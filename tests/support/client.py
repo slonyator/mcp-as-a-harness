@@ -359,6 +359,7 @@ async def reopened_streams(capfire: CaptureLogfire) -> None:
                 span_context(span).span_id
                 for span in capfire.exporter.exported_spans
                 if span.name == f"MCP send events/stream {event_type}"
+                and (span.attributes or {}).get("logfire.span_type") == "pending_span"
             }
             for event_type in ENDING_TYPES
         }
