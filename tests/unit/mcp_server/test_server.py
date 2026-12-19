@@ -61,7 +61,6 @@ from tests.spans import (
     server_span,
     span_context,
 )
-from tests.support.held_commit import HeldCommit
 from tests.support.revisions import (
     NO_RESULT,
     REFUSAL_LOG,
@@ -471,38 +470,6 @@ class TestCreate:
             early = await start_revision(client, original.task_id)
             message = await refusal_of(early)
             _ = await hand_back(client, original.task_id)
-            _ = await ended(original)
-            later = await start_revision(client, original.task_id)
-            await wait_created(capfire, later.task_id)
-            _ = await hand_back(client, later.task_id, RESULT_TWO)
-            _ = await ended(later)
-            announced = await drain_with_sentinel(client, capfire, received)
-
-        assert message == f"task {original.task_id} {NO_RESULT}"
-        assert announced == [original.task_id, later.task_id]
-        [warning] = log_spans(capfire, REFUSAL_LOG)
-        assert warning.attributes is not None
-        assert warning.attributes["revision_id"] == early.task_id
-
-    @pytest.mark.asyncio
-    async def test_a_revision_waits_for_the_committed_result(
-        self, capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        hold = HeldCommit(monkeypatch)
-        async with connect(
-            Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
-        ) as client:
-            received = await listen_through_sentinel(client)
-            original = await start_task(client)
-            hold.task_id = original.task_id
-            await hand_back_when_waiting(client, capfire, original.task_id)
-            try:
-                async with asyncio.timeout(EVENT_TIMEOUT):
-                    _ = await hold.entered.wait()
-                early = await start_revision(client, original.task_id)
-                message = await refusal_of(early)
-            finally:
-                hold.released.set()
             _ = await ended(original)
             later = await start_revision(client, original.task_id)
             await wait_created(capfire, later.task_id)

@@ -128,10 +128,6 @@ disallow_any_expr = false
 module = ["tests.trace_roots"]
 disallow_any_expr = false
 
-[[tool.mypy.overrides]]
-module = ["tests.support.held_commit"]
-disallow_any_expr = false
-
 [tool.basedpyright]
 include = ["src", "tests"]
 pythonVersion = "3.14"
