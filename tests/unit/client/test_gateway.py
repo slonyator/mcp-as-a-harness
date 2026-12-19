@@ -2,7 +2,7 @@ import asyncio
 import secrets
 import time
 from collections.abc import AsyncGenerator, Awaitable, Callable
-from contextlib import aclosing, asynccontextmanager
+from contextlib import aclosing, asynccontextmanager, suppress
 from typing import Final, cast, final, override
 
 import logfire
@@ -71,6 +71,7 @@ FOLLOWED: Final = "task endings followed {event_type}"
 UNHEARD: Final = "task endings unheard {event_type}"
 UNREADABLE: Final = "task ending unreadable {event_type}"
 SETTLE: Final = 0.3
+SAFETY_SECONDS: Final = 3.0
 SEND_GET: Final = "MCP send tasks/get"
 ENDINGS_SPAN: Final = "task endings {event_type}"
 ENDING_TYPES: Final = (TASK_COMPLETED, TASK_FAILED, TASK_CANCELLED)
@@ -553,28 +554,33 @@ class TestFollow:
                 try:
                     await asyncio.sleep(seconds)
                 except asyncio.CancelledError:
-                    _ = await release.wait()
+                    with suppress(TimeoutError):
+                        async with asyncio.timeout(SAFETY_SECONDS):
+                            _ = await release.wait()
 
         mcp = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
+        waited = 0.0
         with tolerate_unclosed_push_stream():
             async with (
                 Session(lambda: connect(mcp), attempts=1) as session,
                 connect(mcp) as client,
             ):
                 server = TaskServer(session, sleep=stubborn)
-                async with server.listening():
-                    task_id = await server.start(client, TEXT)
-                    following = asyncio.create_task(
-                        server.follow(task_id, lost=ignore_loss, woken=ignore_wake)
-                    )
-                    async with asyncio.timeout(EVENT_TIMEOUT):
-                        _ = await entered.wait()
-                    await hand_back_when_waiting(client, capfire, task_id)
-                    started = time.monotonic()
-                    with pytest.raises(TimeoutError):
+                try:
+                    async with server.listening():
+                        task_id = await server.start(client, TEXT)
+                        following = asyncio.create_task(
+                            server.follow(task_id, lost=ignore_loss, woken=ignore_wake)
+                        )
                         async with asyncio.timeout(EVENT_TIMEOUT):
-                            _ = await following
-                    waited = time.monotonic() - started
+                            _ = await entered.wait()
+                        await hand_back_when_waiting(client, capfire, task_id)
+                        started = time.monotonic()
+                        with pytest.raises(TimeoutError):
+                            async with asyncio.timeout(EVENT_TIMEOUT):
+                                _ = await following
+                        waited = time.monotonic() - started
+                finally:
                     release.set()
 
         assert waited < EVENT_TIMEOUT / 2
