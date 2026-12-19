@@ -38,6 +38,7 @@ STOPPED = "task stopped {task_id}"
 async def cancelled(r: Rig, task_id: str) -> None:
     response = await r.served.http.delete(f"/tasks/{task_id}")
     assert response.status_code == 204
+    assert response.content == b""
 
 
 def hand_back_spans(capfire: CaptureLogfire, tool: str) -> list[str]:
@@ -65,6 +66,7 @@ async def test_a_cancelled_task_ends_cancelled_and_the_event_agent_stops(
         event = await stream.next_event()
         read = await r.served.http.get(f"/tasks/{task_id}")
         model.release.set()
+    assert await stream.rest() == ""
     assert event["event"] == "task.cancelled"
     assert Snapshot.model_validate_json(event["data"]) == Snapshot(
         task_id=task_id, status="cancelled"
@@ -118,6 +120,7 @@ async def test_a_cancelled_task_ends_cancelled_and_its_late_hand_back_is_rejecte
         relay.release.set()
         async with asyncio.timeout(EVENT_TIMEOUT):
             await relay.delivered(f"{task_id}:ended")
+    assert await stream.rest() == ""
     assert logged_task_ids(capfire, CANCELLED_LOG) == [task_id]
     assert read.status_code == 200
     assert Snapshot.model_validate_json(read.content).status == "cancelled"
