@@ -242,6 +242,23 @@ def stop_on_first_prompt(
     return answer
 
 
+async def wait_for_lost_stream(capfire: CaptureLogfire) -> None:
+    """Wait until the server's shutdown has ended the agent's task.created stream."""
+    for _ in range(int(EVENT_TIMEOUT / POLL_SECONDS)):
+        lost = [
+            span
+            for span in capfire.exporter.exported_spans
+            if span.name == "MCP send events/stream task.created"
+            and (span.attributes or {}).get("logfire.span_type") != "pending_span"
+            and (span.attributes or {}).get("rpc.response.status_code") == "-32000"
+        ]
+        if lost:
+            return
+        await asyncio.sleep(POLL_SECONDS)
+    msg = "the server's shutdown never ended the task.created stream"
+    raise AssertionError(msg)
+
+
 async def wait_for_pending(capfire: CaptureLogfire, name: str, count: int) -> None:
     for _ in range(int(EVENT_TIMEOUT / POLL_SECONDS)):
         pending = [

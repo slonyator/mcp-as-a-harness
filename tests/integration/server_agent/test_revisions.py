@@ -21,6 +21,7 @@ from tests.support.server_agent import (
     SERVER,
     RecordingModel,
     event_agent,
+    wait_for_lost_stream,
 )
 from tests.support.tasks import (
     TEXT,
@@ -34,6 +35,9 @@ pytestmark = [
     pytest.mark.asyncio,
     pytest.mark.filterwarnings(
         "ignore:Unclosed <MemoryObjectSendStream:ResourceWarning"
+    ),
+    pytest.mark.filterwarnings(
+        "ignore:Unclosed <MemoryObjectReceiveStream:ResourceWarning"
     ),
 ]
 
@@ -67,6 +71,8 @@ async def serving(
         async with event_agent(mcp, model.worker()):
             await wait_for_logs(capfire, "subscribed to {event_type}", 1)
             yield mcp
+            await mcp.stop()
+            await wait_for_lost_stream(capfire)
 
 
 def records_of(capfire: CaptureLogfire, task_id: str) -> list[ReadableSpan]:
