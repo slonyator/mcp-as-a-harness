@@ -23,6 +23,7 @@ from pydantic import JsonValue
 
 from mcp_harness.client import gateway
 from mcp_harness.client.gateway import (
+    UNREACHABLE,
     NotFoundError,
     Snapshot,
     TaskServer,
@@ -60,6 +61,8 @@ from tests.support.tasks import (
     ending_tasks,
     hand_back_failure_when_waiting,
     hand_back_when_waiting,
+    start_task,
+    wait_created,
 )
 from tests.support.unreachable import Rejecting, error_responses
 
@@ -152,6 +155,34 @@ class HoldRead(Middleware):
             async with asyncio.timeout(EVENT_TIMEOUT):
                 _ = await self.release.wait()
         return await call_next(context)
+
+
+async def end_one_task_of_each_type(
+    client: InMemoryClient,
+    capfire: CaptureLogfire,
+    relays: list[Relayed[FastMCPTransport]],
+) -> list[str]:
+    """Complete one Task, fail one and cancel one; return their ids."""
+    done = (await start_task(client, TEXT)).task_id
+    failed = (await start_task(client, TEXT)).task_id
+    cancelled = (await start_task(client, TEXT)).task_id
+    await hand_back_when_waiting(client, capfire, done)
+    await hand_back_failure_when_waiting(client, capfire, failed, "failed")
+    await wait_created(capfire, cancelled)
+    await cancel_task(client, cancelled)
+    for relay, task_id in zip(relays, (done, failed, cancelled), strict=True):
+        await relay.delivered(f"{task_id}:ended", EVENT_TIMEOUT)
+    return [done, failed, cancelled]
+
+
+async def reopened(relays: list[Relayed[FastMCPTransport]], count: int) -> None:
+    """Wait until `count` feeds have been opened."""
+    for _ in range(int(EVENT_TIMEOUT / READ_PAUSE)):
+        if len(relays) >= count:
+            return
+        await asyncio.sleep(READ_PAUSE)
+    msg = f"fewer than {count} feeds were opened"
+    raise AssertionError(msg)
 
 
 @final
@@ -640,6 +671,52 @@ class TestListening:
         assert woken == ["task.completed"]
         assert [attribute(log, "event_type") for log in unreadable] == [TASK_COMPLETED]
         assert error_records(capfire) == []
+
+    @pytest.mark.asyncio
+    async def test_an_exhausted_feed_follows_again_from_its_cursor(
+        self, capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        polls = FastPolls()
+        monkeypatch.setattr(gateway, "RETRY_INTERVAL_SECONDS", 0.05)
+        relays: list[Relayed[FastMCPTransport]] = relaying(monkeypatch, *ENDING_TYPES)
+        mcp = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
+        reachable = Reachable(mcp)
+        with tolerate_unclosed_push_stream():
+            async with (
+                Session(reachable.connect, attempts=1) as session,
+                connect(mcp) as client,
+            ):
+                server = TaskServer(session, sleep=polls)
+                async with server.listening():
+                    await wait_for_logs(capfire, FOLLOWED, len(ENDING_TYPES))
+                    first = list(relays)
+                    ended = await end_one_task_of_each_type(client, capfire, relays)
+                    advanced = {relay.name: relay.cursor for relay in first}
+                    polls.arm()
+                    lost_task = await server.start(client, TEXT)
+                    following = asyncio.create_task(
+                        server.follow(lost_task, lost=ignore_loss, woken=ignore_wake)
+                    )
+                    await polls.entered()
+                    reachable.refuse()
+                    cutting = asyncio.create_task(reachable.cut())
+                    polls.release()
+                    async with asyncio.timeout(EVENT_TIMEOUT):
+                        unreachable = await following
+                    await cutting
+                    await wait_for_logs(capfire, UNHEARD, len(ENDING_TYPES))
+                    reachable.restore()
+                    await reopened(relays, len(ENDING_TYPES) * 2)
+                    reopened_from = {
+                        relay.name: relay.opened_from for relay in relays[-3:]
+                    }
+
+        assert unreachable == Snapshot(
+            task_id=lost_task, status="failed", error=UNREACHABLE
+        )
+        assert len(ended) == len(ENDING_TYPES)
+        assert reopened_from == advanced
+        assert all(advanced[name] for name in ENDING_TYPES)
 
     @pytest.mark.asyncio
     async def test_a_feed_that_could_not_open_opens_later(

@@ -291,15 +291,15 @@ class Relayed[TransportT: ClientTransport](Tracked[TransportT]):
 
 
 def relaying[TransportT: ClientTransport](
-    monkeypatch: pytest.MonkeyPatch, event_type: str
+    monkeypatch: pytest.MonkeyPatch, *event_types: str
 ) -> list[Relayed[TransportT]]:
-    """Open `event_type` subscriptions as `Relayed`; the list fills as they open."""
+    """Open `event_types` subscriptions as `Relayed`; the list fills as they open."""
     relays: list[Relayed[TransportT]] = []
 
     def opener(
         client: Client[TransportT], name: str, *, cursor: str | None
     ) -> EventSubscription | Relayed[TransportT]:
-        if name != event_type:
+        if name not in event_types:
             return OPEN_SUBSCRIPTION(client, name, cursor=cursor)
         relays.append(Relayed(client, name, cursor=cursor))
         return relays[-1]
