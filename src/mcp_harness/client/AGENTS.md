@@ -1,9 +1,9 @@
 # client
 
 The user-facing HTTP service. It turns posted text into MCP Tasks through an
-agent limited to starting them, follows every task it started to its end, and
-streams each outcome to connected clients as Server-Sent Events. It is an MCP
-client only; the API contract is in `README.md`.
+agent limited to starting them, follows every task it started to its end,
+woken by the server's ending events with polling as fallback, and streams each
+outcome to connected clients as Server-Sent Events. It is an MCP client only; the API contract is in `README.md`.
 
 ## Rules
 
@@ -17,6 +17,8 @@ client only; the API contract is in `README.md`.
   open stream.
 - **Everything the service asks the MCP server about tasks goes through one
   adapter module.** The delivery code knows no MCP type.
+- **An ending event only wakes a task's wait; the task's status decides its
+  outcome, and polling still ends the wait when no event comes.**
 - **The service knows only the tasks it started.** Any other task id is not
   found, without asking the MCP server.
 - **A lost connection is not a lost task.** A task's wait reconnects and keeps
