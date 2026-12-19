@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import logging
 from collections import defaultdict
 from collections.abc import AsyncGenerator, Awaitable, Iterable
 from contextlib import aclosing, asynccontextmanager
@@ -388,3 +389,37 @@ def recording_server(
     server = Instance.create(result_timeout_seconds=result_timeout_seconds)
     recorder.bind(server)
     return recorder, server
+
+
+def conflicting_docket_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("FASTMCP_DOCKET_URL", "redis://127.0.0.1:1/0")
+    monkeypatch.setenv("FASTMCP_DOCKET_NAME", "shared")
+    monkeypatch.setenv("FASTMCP_DOCKET_CONCURRENCY", "1")
+    monkeypatch.setenv("FASTMCP_DOCKET_EXECUTION_TTL", "PT1S")
+    monkeypatch.setenv("FASTMCP_DOCKET_REDELIVERY_TIMEOUT", "PT1S")
+    monkeypatch.setenv("FASTMCP_DOCKET_PARENT_TASK_SPANS", "false")
+
+
+def only_ending(recorder: EndingRecorder, task_id: str) -> RecordedEnding:
+    [announced] = recorder.records[task_id]
+    return announced
+
+
+def expected_ending(
+    task_id: str, event_type: str, status: str, *, is_error: bool | None
+) -> RecordedEnding:
+    return RecordedEnding(
+        event_type=event_type,
+        data={"task_id": task_id},
+        event_id=f"{task_id}:ended",
+        status=status,
+        is_error=is_error,
+    )
+
+
+def error_logs(caplog: pytest.LogCaptureFixture) -> list[str]:
+    return [
+        record.getMessage()
+        for record in caplog.records
+        if record.levelno >= logging.ERROR
+    ]
