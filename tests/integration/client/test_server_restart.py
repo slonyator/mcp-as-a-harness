@@ -71,6 +71,10 @@ pytestmark = [
 ]
 
 RESULT_LOG: Final = "task result {task_id}"
+WOKEN_LOG: Final = "task woken {task_id}"
+FOLLOWED: Final = "task endings followed {event_type}"
+ENDING_TYPES: Final = ("task.completed", "task.failed", "task.cancelled")
+REOPEN_POLL: Final = 0.05
 SUBMISSION: Final = TypeAdapter(Receipt)
 CREATED_LOG: Final = "task created {task_id}"
 STATUS_READ: Final = "MCP send tasks/get"
@@ -84,10 +88,14 @@ def traced_requests(monkeypatch: pytest.MonkeyPatch) -> Generator[None]:
         yield
 
 
-def app_for(mcp: RestartableMcpServer) -> FastAPI:
+def app_for(mcp: RestartableMcpServer, polls: FastPolls | None = None) -> FastAPI:
     connect = functools.partial(Session.http, mcp.url, EventsClientExtension())
     app = App(
-        connect, mcp.url, StartTaskModel().model, attempts=1, sleep=FastPolls()
+        connect,
+        mcp.url,
+        StartTaskModel().model,
+        attempts=1,
+        sleep=polls or FastPolls(),
     ).build()
     _ = logfire.instrument_fastapi(app)
     return app
@@ -160,17 +168,49 @@ async def test_a_post_after_an_outage_creates_a_task(
     assert error_records(capfire) == []
 
 
-async def test_a_restart_that_no_request_hits_keeps_the_client(
-    capfire: CaptureLogfire,
-) -> None:
-    async with RestartableMcpServer() as mcp, serving(app_for(mcp)) as served:
+async def test_an_idle_restart_keeps_waking_tasks(capfire: CaptureLogfire) -> None:
+    polls = FastPolls()
+    async with (
+        RestartableMcpServer() as mcp,
+        serving(app_for(mcp, polls)) as served,
+        served.events(graceful=True) as stream,
+    ):
+        await wait_for_logs(capfire, FOLLOWED, len(ENDING_TYPES))
         await mcp.stop()
         await mcp.start()
-        task_id = await completed_and_followed(mcp, served, capfire, "After it.")
-    assert logged_task_ids(capfire, CREATED_LOG) == [task_id]
+        await reopened_streams(capfire)
+        polls.arm()
+        task_id = await post(served)
+        await polls.entered()
+        async with Session.http(mcp.url) as worker:
+            await hand_back_when_waiting(worker, capfire, task_id)
+        event = await stream.next_event()
+        polls.release()
+    assert event["event"] == "task.completed"
+    assert event["id"] == task_id
     assert logged_task_ids(capfire, RESULT_LOG) == [task_id]
-    assert logs(capfire, WAIT_SPAN)
-    assert waits_connection_logs(capfire) == []
+    assert [
+        (log.attributes or {}).get("event_type") for log in logs(capfire, WOKEN_LOG)
+    ] == ["task.completed"]
+    assert error_records(capfire) == []
+
+
+async def reopened_streams(capfire: CaptureLogfire) -> None:
+    """Wait until every ending type has a second event stream open."""
+    for _ in range(int(EVENT_TIMEOUT / REOPEN_POLL)):
+        opened = {
+            event_type: {
+                span_context(span).span_id
+                for span in capfire.exporter.exported_spans
+                if span.name == f"MCP send events/stream {event_type}"
+            }
+            for event_type in ENDING_TYPES
+        }
+        if all(len(ids) >= 2 for ids in opened.values()):
+            return
+        await asyncio.sleep(REOPEN_POLL)
+    msg = "an ending feed was never reopened"
+    raise AssertionError(msg)
 
 
 async def test_a_server_that_answers_404_to_a_status_read_gets_503_then_recovers(
