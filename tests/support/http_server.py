@@ -20,6 +20,7 @@ from tests.support.unreachable import Unanswered
 
 STARTUP_POLLS: Final = 500
 STARTUP_POLL_SECONDS: Final = 0.01
+DRAIN_SECONDS: Final = 1
 
 
 async def wait_until_started(server: uvicorn.Server) -> None:
@@ -66,6 +67,13 @@ class RestartableMcpServer:
         serving = asyncio.create_task(server.serve())
         self._running = (server, serving)
         await wait_until_started(server)
+
+    def drain(self) -> None:
+        """Stop listening and let requests in flight finish, as a stop signal does."""
+        if self._running is not None:
+            server = self._running[0]
+            server.config.timeout_graceful_shutdown = DRAIN_SECONDS
+            server.should_exit = True
 
     async def stop(self) -> None:
         """Cut every connection and stop listening, if running."""

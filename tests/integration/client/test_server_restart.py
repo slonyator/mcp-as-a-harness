@@ -69,6 +69,7 @@ from tests.support.following import (
     agent_run_errors,
     post,
     post_created,
+    quiet,
     release_agent,
     rig,
 )
@@ -486,6 +487,27 @@ async def test_a_read_or_cancel_during_the_waits_reconnect_gets_503_at_the_deadl
     assert_unavailable(response)
     assert 0.5 <= elapsed < EVENT_TIMEOUT
     assert sent(capfire, mcp_method) == before
+    assert agent_run_errors(capfire) == []
+    assert error_records(capfire) == []
+
+
+async def test_a_status_read_in_flight_at_a_server_stop_is_answered_without_error(
+    capfire: CaptureLogfire,
+) -> None:
+    async with rig(request_timeout=None, instrument=True) as r:
+        task_id = await post_created(r, capfire)
+        await wait_for_logs(capfire, RECEIVED, 1)
+        async with r.polls.between():
+            r.held.hold(GET)
+            read = asyncio.create_task(request(r, "GET", task_id))
+            async with asyncio.timeout(EVENT_TIMEOUT):
+                _ = await r.held.held.wait()
+            r.mcp.drain()
+            await quiet()
+            r.held.release()
+            response = await read
+        await release_agent(r, capfire)
+    assert response.status_code == 200
     assert agent_run_errors(capfire) == []
     assert error_records(capfire) == []
 
