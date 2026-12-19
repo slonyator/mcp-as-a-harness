@@ -27,6 +27,7 @@ from tests.integration.client.responses import WAIT_SPAN, frame_of
 from tests.spans import error_records, exception_types, logs
 from tests.support.asgi import serving
 from tests.support.client import (
+    ENDINGS,
     LOST,
     REOPENED,
     WARN,
@@ -35,6 +36,7 @@ from tests.support.client import (
     connection_logs,
     logged_task_ids,
     reopened_streams,
+    stream_opens,
     wait_for_logs,
 )
 from tests.support.endings import Endings
@@ -62,6 +64,7 @@ pytestmark = [
 
 LONG_TASK_POLLS: Final = 20
 WOKEN_LOG: Final = "task woken {task_id}"
+FOLLOWED_LOG: Final = "task endings followed {event_type}"
 SHORT_RESULT_TIMEOUT: Final = 0.5
 CLIENT_ATTEMPTS: Final = 2
 
@@ -70,6 +73,8 @@ async def test_a_long_task_is_followed_quietly_until_a_poll_goes_unanswered(
     capfire: CaptureLogfire,
 ) -> None:
     async with rig() as r, r.served.events(graceful=True) as stream:
+        await wait_for_logs(capfire, FOLLOWED_LOG, ENDINGS)
+        opened = stream_opens(capfire)
         task_id = await post(r.served)
         await r.polls.after(LONG_TASK_POLLS)
         before = (logs(capfire, LOST_LOG), connection_logs(capfire))
@@ -77,7 +82,7 @@ async def test_a_long_task_is_followed_quietly_until_a_poll_goes_unanswered(
         await wait_for_logs(capfire, LOST_LOG, 1)
         r.gate.set()
         event = await stream.next_event()
-        await reopened_streams(capfire)
+        await reopened_streams(capfire, opened)
         r.gate.clear()
         r.polls.arm()
         second = await post(r.served)

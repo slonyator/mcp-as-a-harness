@@ -57,6 +57,7 @@ from tests.support.client import (
     instrumentation_undone,
     logged_task_ids,
     reopened_streams,
+    stream_opens,
     wait_for_logs,
 )
 from tests.support.following import (
@@ -190,9 +191,10 @@ async def test_an_idle_restart_keeps_waking_tasks(capfire: CaptureLogfire) -> No
         served.events(graceful=True) as stream,
     ):
         await wait_for_logs(capfire, FOLLOWED, ENDINGS)
+        opened = stream_opens(capfire)
         await mcp.stop()
         await mcp.start()
-        await reopened_streams(capfire)
+        await reopened_streams(capfire, opened)
         polls.arm()
         task_id = await post(served)
         await polls.entered()
@@ -242,10 +244,11 @@ async def test_an_exhausted_session_follows_again_and_wakes_a_new_task(
         served.events(graceful=True) as stream,
     ):
         await wait_for_logs(capfire, FOLLOWED, ENDINGS)
+        opened = stream_opens(capfire)
         await mcp.stop()
         await every_ending_unheard(capfire)
         await mcp.start()
-        await reopened_streams(capfire)
+        await reopened_streams(capfire, opened)
         polls.arm()
         task_id = await post(served)
         await polls.entered()

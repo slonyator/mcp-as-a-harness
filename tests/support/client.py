@@ -351,19 +351,26 @@ class FastPolls:
             self._free.set()
 
 
-async def reopened_streams(capfire: CaptureLogfire) -> None:
-    """Wait until every ending type has a second event stream open."""
-    for _ in range(int(EVENT_TIMEOUT / REOPEN_POLL)):
-        opened = {
-            event_type: {
+def stream_opens(capfire: CaptureLogfire) -> dict[str, int]:
+    """How many event streams of each ending type were opened so far."""
+    return {
+        event_type: len(
+            {
                 span_context(span).span_id
                 for span in capfire.exporter.exported_spans
                 if span.name == f"MCP send events/stream {event_type}"
                 and (span.attributes or {}).get("logfire.span_type") == "pending_span"
             }
-            for event_type in ENDING_TYPES
-        }
-        if all(len(ids) >= 2 for ids in opened.values()):
+        )
+        for event_type in ENDING_TYPES
+    }
+
+
+async def reopened_streams(capfire: CaptureLogfire, before: dict[str, int]) -> None:
+    """Wait until every ending type opened a stream after the `before` counts."""
+    for _ in range(int(EVENT_TIMEOUT / REOPEN_POLL)):
+        opened = stream_opens(capfire)
+        if all(opened[event_type] > before[event_type] for event_type in ENDING_TYPES):
             return
         await asyncio.sleep(REOPEN_POLL)
     msg = "an ending feed was never reopened"
