@@ -11,7 +11,7 @@ from mcp_harness import telemetry
 from mcp_harness.contract import SKILL_FILE, Session
 from mcp_harness.mcp_server.server import SKILLS_DIR
 from mcp_harness.server_agent import __main__ as entry
-from tests.conftest import tolerate_unclosed_push_stream
+from tests.conftest import EVENT_TIMEOUT, tolerate_unclosed_push_stream
 from tests.spans import error_records, logs
 from tests.support.client import wait_for_logs
 from tests.support.http_server import RestartableMcpServer
@@ -108,7 +108,10 @@ async def test_a_revision_is_processed_as_a_linked_task(
     capfire: CaptureLogfire,
 ) -> None:
     model = RecordingModel()
-    async with serving(capfire, model) as mcp, Session.http(mcp.url) as client:
+    async with (
+        serving(capfire, model) as mcp,
+        Session.http(mcp.url, timeout=EVENT_TIMEOUT) as client,
+    ):
         original = await start_task(client, "Some text.")
         original_outcome = outcome_of(await ended(original))
         model.result = RESULT_TWO
@@ -139,7 +142,10 @@ async def test_a_refused_revision_reaches_no_worker_and_records_no_error(
     capfire: CaptureLogfire,
 ) -> None:
     model = RecordingModel()
-    async with serving(capfire, model) as mcp, Session.http(mcp.url) as client:
+    async with (
+        serving(capfire, model) as mcp,
+        Session.http(mcp.url, timeout=EVENT_TIMEOUT) as client,
+    ):
         original = await start_task(client, TEXT)
         _ = await ended(original)
         revision = await start_revision(client, original.task_id, FEEDBACK)
@@ -178,7 +184,10 @@ async def test_the_event_not_the_text_selects_the_revision_policy(
     capfire: CaptureLogfire,
 ) -> None:
     model = RecordingModel()
-    async with serving(capfire, model) as mcp, Session.http(mcp.url) as client:
+    async with (
+        serving(capfire, model) as mcp,
+        Session.http(mcp.url, timeout=EVENT_TIMEOUT) as client,
+    ):
         original = await start_task(client, TEXT)
         _ = await ended(original)
         revision = await start_revision(client, original.task_id, FEEDBACK)

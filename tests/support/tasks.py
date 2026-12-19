@@ -5,7 +5,7 @@ import json
 import logging
 from collections import defaultdict
 from collections.abc import AsyncGenerator, Awaitable, Iterable, Sequence
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import datetime
 from functools import partial
 from typing import ClassVar, Final, final, override
@@ -155,10 +155,15 @@ async def served(server: FastMCP[None]) -> AsyncGenerator[tuple[HttpClient, Hear
             telemetry.ExpectedOutcomes((STREAM_ENDED,)),
             tolerate_unclosed_push_stream(),
         ):
-            async with Session(
-                partial(Session.http, mcp.url, EventsClientExtension()), attempts=1
-            ) as hearing:
-                feed = await hearing.follow(TASK_CREATED)
+            async with AsyncExitStack() as stack:
+                async with asyncio.timeout(EVENT_TIMEOUT):
+                    hearing = await stack.enter_async_context(
+                        Session(
+                            partial(Session.http, mcp.url, EventsClientExtension()),
+                            attempts=1,
+                        )
+                    )
+                    feed = await hearing.follow(TASK_CREATED)
                 reader = asyncio.create_task(heard.read(feed))
                 activation = asyncio.create_task(feed.wait_active())
                 try:
@@ -174,7 +179,7 @@ async def served(server: FastMCP[None]) -> AsyncGenerator[tuple[HttpClient, Hear
                         msg = "the listener ended before it was active"
                         raise AssertionError(msg)
                     await activation
-                    async with Session.http(mcp.url) as client:
+                    async with Session.http(mcp.url, timeout=EVENT_TIMEOUT) as client:
                         yield client, heard
                     if reader.done():
                         await reader

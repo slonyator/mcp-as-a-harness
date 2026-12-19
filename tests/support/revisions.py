@@ -45,16 +45,16 @@ async def refusal_of(task: ToolTask) -> str:
 async def refusal_or_none(
     task: ToolTask, client: HttpClient, capfire: CaptureLogfire
 ) -> str | None:
-    for _ in range(int(EVENT_TIMEOUT / 0.01)):
-        status = await task.status()
-        if status.status == "completed":
-            return await refusal_of(task)
-        if task.task_id in logged_task_ids(capfire, CREATED):
-            _ = await hand_back(client, task.task_id, RESULT_TWO)
-            _ = await ended(task)
-            return None
-        await asyncio.sleep(0.01)
-    raise AssertionError
+    async with asyncio.timeout(EVENT_TIMEOUT):
+        while True:
+            status = await task.status()
+            if status.status == "completed":
+                return await refusal_of(task)
+            if task.task_id in logged_task_ids(capfire, CREATED):
+                _ = await hand_back(client, task.task_id, RESULT_TWO)
+                _ = await ended(task)
+                return None
+            await asyncio.sleep(0.01)
 
 
 type Arrange = Callable[[HttpClient, CaptureLogfire], Awaitable[tuple[str, list[str]]]]
