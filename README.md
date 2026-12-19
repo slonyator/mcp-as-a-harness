@@ -10,7 +10,7 @@ Philipp Schmid's [Why I'm Bullish on MCP for 2027](https://www.philschmid.de/mcp
 flowchart LR
     U[User] -->|HTTP| C[Client Agent]
     C -->|"process_task as an MCP Task; tasks/get, tasks/cancel"| M[MCP Server]
-    M -->|task.created| S[Server / Event Agent]
+    M -->|task.created, task.cancelled| S[Server / Event Agent]
     S -->|complete_task / fail_task, skills/list, skills/get| M
 ```
 
@@ -24,7 +24,8 @@ flowchart LR
   and takes results back through `complete_task` or `fail_task`.
 - **`server-agent`** subscribes to `task.created`, lists the skills over MCP,
   has its model select one, reads it, runs a PydanticAI agent on the event's
-  description and hands the outcome back.
+  description and hands the outcome back. It also follows `task.cancelled` and
+  stops a cancelled task.
 
 Both agents are MCP clients only. There are no direct agent-to-agent calls and
 no `invoke_agent` tool. `tach` enforces that the three service modules import

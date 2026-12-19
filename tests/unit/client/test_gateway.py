@@ -172,7 +172,7 @@ async def end_one_task_of_each_type(
     await wait_created(capfire, cancelled)
     await cancel_task(client, cancelled)
     for relay, task_id in zip(relays, (done, failed, cancelled), strict=True):
-        await relay.delivered(f"{task_id}:ended", EVENT_TIMEOUT)
+        await relay.delivered(f"{task_id}:ended")
     return [done, failed, cancelled]
 
 
@@ -600,7 +600,7 @@ class TestFollow:
                     polls.arm()
                     task_id = await server.start(client, TEXT)
                     forged = await endings.forge(task_id, TaskCompleted)
-                    await relays[0].delivered(forged, EVENT_TIMEOUT)
+                    await relays[0].delivered(forged)
                     following = asyncio.create_task(
                         server.follow(task_id, lost=ignore_loss, woken=woken.append)
                     )
@@ -650,7 +650,7 @@ class TestFollow:
                         _ = await holding.held.wait()
                     polls.arm()
                     forged = await endings.forge(task_id, TaskCompleted)
-                    await relays[0].delivered(forged, EVENT_TIMEOUT)
+                    await relays[0].delivered(forged)
                     holding.release.set()
                     await polls.entered()
                     for _ in range(int(EVENT_TIMEOUT / READ_PAUSE)):

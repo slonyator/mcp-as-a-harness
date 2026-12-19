@@ -114,7 +114,7 @@ async def event_agent(
         finally:
             detach(token)
         try:
-            await wait_for_logs(capfire, SUBSCRIBED, 1)
+            await wait_for_logs(capfire, SUBSCRIBED, 2)
             yield
         finally:
             _ = running.cancel()
@@ -212,7 +212,16 @@ def assert_trace(
     ambient: bool,
 ) -> None:
     [root] = logs(capfire, EVENT_TASK)
-    [subscription] = logs(capfire, SUBSCRIBED)
+    subscriptions = logs(capfire, SUBSCRIBED)
+    [subscription] = [
+        log
+        for log in subscriptions
+        if (log.attributes or {}).get("event_type") == "task.created"
+    ]
+    assert [(log.attributes or {}).get("event_type") for log in subscriptions] == [
+        "task.created",
+        "task.cancelled",
+    ]
     [outside] = logs(capfire, "unrelated listener context")
     [hand_back] = [
         record
@@ -266,7 +275,7 @@ async def test_a_model_that_drops_a_clause_still_submits_the_whole_text(
                 sleep=FastPolls(),
             ).build()
             _ = logfire.instrument_fastapi(client)
-            await wait_for_logs(capfire, SUBSCRIBED, 1)
+            await wait_for_logs(capfire, SUBSCRIBED, 2)
             async with (
                 serving(client) as served,
                 served.events(graceful=True) as stream,

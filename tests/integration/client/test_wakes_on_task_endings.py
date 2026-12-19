@@ -209,13 +209,13 @@ async def test_a_repeated_signal_gives_one_frame_per_stream(
         r.polls.arm()
         task_id = await post(r.served)
         await r.polls.entered()
-        relays[0].repeat.add(f"{task_id}:ended")
+        relays[0].repeat(f"{task_id}:ended")
         r.held.hold(GET, 1)
         r.polls.release()
         async with asyncio.timeout(EVENT_TIMEOUT):
             _ = await r.held.held.wait()
         r.gate.set()
-        await relays[0].delivered(f"{task_id}:ended", EVENT_TIMEOUT, times=2)
+        await relays[0].delivered(f"{task_id}:ended", times=2)
         r.held.release()
         frames = [await first.next_event(), await second.next_event()]
     rests = [await first.rest(), await second.rest()]

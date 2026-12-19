@@ -21,12 +21,13 @@ from mcp_harness.client.tasks import Receipt
 from mcp_harness.contract import Session
 from mcp_harness.mcp_server import __main__ as server_entry
 from mcp_harness.server_agent import __main__ as agent_entry
+from mcp_harness.server_agent.tasks import Worker
 from tests.conftest import tolerate_unclosed_push_stream
 from tests.spans import error_records
 from tests.support.asgi import ASGIApp, Served, serving
 from tests.support.client import FastPolls, StartTaskModel, wait_for_logs
 from tests.support.http_server import RestartableMcpServer, holding_app
-from tests.support.server_agent import RecordingModel, event_agent
+from tests.support.server_agent import RecordingModel, WorkerConnect, event_agent
 from tests.support.sessions import STALL_TIMEOUT
 from tests.support.tasks import wait_created
 from tests.support.unreachable import ErrorResponses, Unanswered
@@ -76,6 +77,8 @@ async def rig(
     attempts: int = 3,
     request_timeout: float | None = STALL_TIMEOUT,
     instrument: bool = False,
+    worker: Worker | None = None,
+    worker_connect: WorkerConnect | None = None,
 ) -> AsyncGenerator[Rig]:
     """Serve the MCP server, run the event agent held on `gate`, and serve the app.
 
@@ -107,7 +110,7 @@ async def rig(
         if instrument:
             _ = logfire.instrument_fastapi(client)
         async with (
-            event_agent(mcp, model.worker(gate)),
+            event_agent(mcp, worker or model.worker(gate), worker_connect),
             serving(client) as served,
         ):
             yield Rig(mcp, served, polls, held, errors, gate, model)

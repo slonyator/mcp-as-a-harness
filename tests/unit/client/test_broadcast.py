@@ -158,7 +158,7 @@ class TestRunning:
             await polls.entered()
             foreign = await start_task(other, TEXT)
             await hand_back_when_waiting(other, capfire, foreign.task_id)
-            await relays[0].delivered(f"{foreign.task_id}:ended", EVENT_TIMEOUT)
+            await relays[0].delivered(f"{foreign.task_id}:ended")
             await hand_back_when_waiting(client, capfire, local)
             received = await next_snapshot(stream)
             polls.release()
