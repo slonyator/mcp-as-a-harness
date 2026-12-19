@@ -56,11 +56,11 @@ from tests.spans import (
     server_span,
     span_context,
 )
-from tests.support.client import logged_task_ids
 from tests.support.revisions import NO_RESULT, REFUSAL_LOG, refusal_of
 from tests.support.server_agent import CONVERSATION_SKILL, TASK_SKILL, skill_uri
 from tests.support.tasks import (
     RESULT,
+    SENTINEL,
     TEXT,
     conflicting_docket_environment,
     ended,
@@ -286,22 +286,6 @@ class TestCreate:
         assert log_spans(capfire, "revision refused {task_id}") == []
 
     @pytest.mark.asyncio
-    async def test_revise_task_runs_only_as_an_mcp_task(self) -> None:
-        server = Instance.create()
-        legacy = Client(FastMCPTransport(server), mode="legacy")
-
-        async with legacy:
-            with pytest.raises(PROTOCOL_ERROR) as refused:
-                _ = await legacy.call_tool(REVISE_TASK, Payload.revise("t1", "Fix."))
-        tool = await server.get_tool(REVISE_TASK)
-        assert tool is not None
-        with pytest.raises(ToolError) as direct:
-            _ = await tool.run(Payload.revise("t1", "Fix."))
-
-        assert "-32021" in repr(refused.value)
-        assert str(direct.value) == "revise_task runs only as an MCP Task"
-
-    @pytest.mark.asyncio
     async def test_a_revision_of_an_original_without_an_execution_is_refused(
         self, capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -314,6 +298,7 @@ class TestCreate:
             return await lookup(store, key)
 
         async with connect(Instance.create(result_timeout_seconds=EVENT_TIMEOUT)) as c:
+            received = await listen(c, TASK_CREATED, count=2)
             original = await start_task(c)
             await hand_back_when_waiting(c, capfire, original.task_id)
             _ = await ended(original)
@@ -321,11 +306,21 @@ class TestCreate:
             gone.append(original.task_id)
             refused = await start_revision(c, original.task_id)
             message = await refusal_of(refused)
+            sentinel = await start_task(c, SENTINEL)
+            await hand_back_when_waiting(c, capfire, sentinel.task_id)
+            announced = await asyncio.wait_for(received, EVENT_TIMEOUT)
 
-        [warning] = log_spans(capfire, REFUSAL_LOG)
+        [warning] = logs(capfire, REFUSAL_LOG)
         assert message == f"task {original.task_id} {NO_RESULT}"
-        assert (warning.attributes or {})["revision_id"] == refused.task_id
-        assert logged_task_ids(capfire, CREATED_LOG) == [original.task_id]
+        assert [TaskCreated.parse(o) for o in announced] == [
+            TaskCreated(task_id=original.task_id, description=TEXT),
+            TaskCreated(task_id=sentinel.task_id, description=SENTINEL),
+        ]
+        assert [o.event_id for o in announced] == [original.task_id, sentinel.task_id]
+        assert [
+            (warning.attributes or {}).get(key)
+            for key in ("task_id", "revision_id", "reason", "logfire.level_num")
+        ] == [original.task_id, refused.task_id, message, WARN]
         assert error_records(capfire) == []
 
     @pytest.mark.asyncio
@@ -848,20 +843,29 @@ class TestCreate:
         assert occurrences[10].event_id == eleventh.task_id
 
     @pytest.mark.asyncio
-    async def test_process_task_runs_only_as_an_mcp_task(self) -> None:
+    @pytest.mark.parametrize(
+        ("name", "arguments"),
+        [
+            (PROCESS_TASK, Payload.process("Some text.")),
+            (REVISE_TASK, Payload.revise("t1", "Fix.")),
+        ],
+    )
+    async def test_a_task_tool_runs_only_as_an_mcp_task(
+        self, name: str, arguments: dict[str, JsonValue]
+    ) -> None:
         server = Instance.create()
         legacy = Client(FastMCPTransport(server), mode="legacy")
 
         async with legacy:
             with pytest.raises(PROTOCOL_ERROR) as refused:
-                _ = await legacy.call_tool(PROCESS_TASK, Payload.process("Some text."))
-        tool = await server.get_tool(PROCESS_TASK)
+                _ = await legacy.call_tool(name, arguments)
+        tool = await server.get_tool(name)
         assert tool is not None
         with pytest.raises(ToolError) as direct:
-            _ = await tool.run(Payload.process("Some text."))
+            _ = await tool.run(arguments)
 
         assert "-32021" in repr(refused.value)
-        assert str(direct.value) == "process_task runs only as an MCP Task"
+        assert str(direct.value) == f"{name} runs only as an MCP Task"
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
