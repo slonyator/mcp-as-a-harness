@@ -32,7 +32,12 @@ from tests.support.client import (
 from tests.support.http_server import RestartableMcpServer, entry_point_app
 from tests.support.unreachable import silent_health_app
 
-pytestmark = pytest.mark.asyncio
+pytestmark = [
+    pytest.mark.asyncio,
+    pytest.mark.filterwarnings(
+        "ignore:Unclosed <MemoryObjectSendStream:ResourceWarning"
+    ),
+]
 
 WAIT_SECONDS = 1.5
 

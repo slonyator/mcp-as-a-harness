@@ -63,10 +63,15 @@ from tests.support.http_server import RestartableMcpServer
 from tests.support.tasks import RejectTaskReads, hand_back_when_waiting
 from tests.support.unreachable import silent_app
 
-pytestmark = pytest.mark.asyncio
+pytestmark = [
+    pytest.mark.asyncio,
+    pytest.mark.filterwarnings(
+        "ignore:Unclosed <MemoryObjectSendStream:ResourceWarning"
+    ),
+]
 
-SUBMISSION: Final = TypeAdapter(Receipt)
 RESULT_LOG: Final = "task result {task_id}"
+SUBMISSION: Final = TypeAdapter(Receipt)
 CREATED_LOG: Final = "task created {task_id}"
 STATUS_READ: Final = "MCP send tasks/get"
 RECEIVED: Final = "event received {event_type} {task_id}"
