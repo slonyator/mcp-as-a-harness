@@ -1,5 +1,4 @@
 import asyncio
-import logging
 import threading
 from collections import defaultdict
 from datetime import datetime
@@ -13,20 +12,26 @@ from fastmcp import Client, FastMCP
 from fastmcp.client.transports import FastMCPTransport
 from fastmcp.exceptions import ToolError
 from fastmcp.skills import SkillsClientExtension
-from fastmcp_events import EventsClientExtension, EventsExtension, models
+from fastmcp_events import (
+    EventsClientExtension,
+    EventsExtension,
+    models,
+)
 from fastmcp_tasks.client import ToolTask
+from fastmcp_tasks.keys import parse_task_key
 from fastmcp_tasks.models import GetTaskResult
 from logfire.testing import CaptureLogfire
 from mcp import MCPError
 from mcp.types import INTERNAL_ERROR, INVALID_PARAMS
 from opentelemetry.sdk.trace import ReadableSpan
-from pydantic import BaseModel, JsonValue
+from pydantic import BaseModel, JsonValue, TypeAdapter
 
 from mcp_harness.contract import (
     COMPLETE_TASK,
     FAIL_TASK,
     PROCESS_TASK,
     PROTOCOL_ERROR,
+    REVISE_TASK,
     SKILL_FILE,
     TASK_CANCELLED,
     TASK_COMPLETED,
@@ -51,21 +56,28 @@ from tests.spans import (
     server_span,
     span_context,
 )
+from tests.support.revisions import NO_RESULT, REFUSAL_LOG, refusal_of
 from tests.support.server_agent import CONVERSATION_SKILL, TASK_SKILL, skill_uri
 from tests.support.tasks import (
     RESULT,
+    SENTINEL,
     TEXT,
-    EndingRecorder,
-    RecordedEnding,
+    conflicting_docket_environment,
     ended,
+    error_logs,
+    expected_ending,
     hand_back,
     hand_back_failure,
+    hand_back_when_waiting,
+    only_ending,
     outcome_of,
     recording_server,
     settled,
+    start_revision,
     start_task,
 )
 
+CREATED_DATA = TypeAdapter(dict[str, JsonValue])
 RESULT_ONE = TaskResult(summary="One sentence.", keywords=["x", "y", "z"])
 RESULT_TWO = TaskResult(summary="Another one.", keywords=["p", "q", "r"])
 CREATED_LOG = "task created {task_id}"
@@ -185,46 +197,12 @@ async def wait_for_worker_span(capfire: CaptureLogfire) -> None:
     raise AssertionError(msg)
 
 
-def conflicting_docket_environment(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("FASTMCP_DOCKET_URL", "redis://127.0.0.1:1/0")
-    monkeypatch.setenv("FASTMCP_DOCKET_NAME", "shared")
-    monkeypatch.setenv("FASTMCP_DOCKET_CONCURRENCY", "1")
-    monkeypatch.setenv("FASTMCP_DOCKET_EXECUTION_TTL", "PT1S")
-    monkeypatch.setenv("FASTMCP_DOCKET_REDELIVERY_TIMEOUT", "PT1S")
-    monkeypatch.setenv("FASTMCP_DOCKET_PARENT_TASK_SPANS", "false")
-
-
-def only_ending(recorder: EndingRecorder, task_id: str) -> RecordedEnding:
-    [announced] = recorder.records[task_id]
-    return announced
-
-
-def expected_ending(
-    task_id: str, event_type: str, status: str, *, is_error: bool | None
-) -> RecordedEnding:
-    return RecordedEnding(
-        event_type=event_type,
-        data={"task_id": task_id},
-        event_id=f"{task_id}:ended",
-        status=status,
-        is_error=is_error,
-    )
-
-
 def stacktraces(span: ReadableSpan) -> str:
     return "".join(
         str(event.attributes["exception.stacktrace"])
         for event in span.events
         if event.name == "exception" and event.attributes is not None
     )
-
-
-def error_logs(caplog: pytest.LogCaptureFixture) -> list[str]:
-    return [
-        record.getMessage()
-        for record in caplog.records
-        if record.levelno >= logging.ERROR
-    ]
 
 
 class TestCreate:
@@ -236,6 +214,7 @@ class TestCreate:
         assert {tool.name for tool in tools} == {
             COMPLETE_TASK,
             PROCESS_TASK,
+            REVISE_TASK,
             FAIL_TASK,
         }
 
@@ -271,6 +250,78 @@ class TestCreate:
                 "maxItems": 3,
             },
         }
+
+    @pytest.mark.asyncio
+    async def test_revise_task_listing_says_what_it_takes_and_returns(self) -> None:
+        async with connect(Instance.create()) as client:
+            tools = await client.list_tools()
+
+        [listed] = [tool for tool in tools if tool.name == REVISE_TASK]
+        listing = Listing.model_validate(listed, from_attributes=True)
+        assert listing.description == (
+            "Revise the result of one completed process_task Task once, "
+            "with feedback.\n\n"
+            "A worker does the work asynchronously as an MCP Task."
+        )
+        assert listing.input_schema["required"] == ["task_id", "feedback"]
+        assert listing.input_schema["properties"] == {
+            "task_id": {"type": "string", "description": "The original Task's id."},
+            "feedback": {
+                "type": "string",
+                "minLength": 1,
+                "description": "What the revision must fix in the earlier result.",
+            },
+        }
+        assert listing.output_schema.required == {"summary", "keywords"}
+
+    @pytest.mark.asyncio
+    async def test_revise_task_refuses_empty_feedback_before_creating_a_task(
+        self, capfire: CaptureLogfire
+    ) -> None:
+        async with connect(Instance.create()) as client:
+            with pytest.raises(ToolError):
+                _ = await start_revision(client, "t1", "")
+
+        assert log_spans(capfire, CREATED_LOG) == []
+        assert log_spans(capfire, "revision refused {task_id}") == []
+
+    @pytest.mark.asyncio
+    async def test_a_revision_of_an_original_without_an_execution_is_refused(
+        self, capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        gone: list[str] = []
+        lookup = Docket.get_execution
+
+        async def lost(store: Docket, key: str) -> Execution | None:
+            if parse_task_key(key)["client_task_id"] in gone:
+                return None
+            return await lookup(store, key)
+
+        async with connect(Instance.create(result_timeout_seconds=EVENT_TIMEOUT)) as c:
+            received = await listen(c, TASK_CREATED, count=2)
+            original = await start_task(c)
+            await hand_back_when_waiting(c, capfire, original.task_id)
+            _ = await ended(original)
+            monkeypatch.setattr(Docket, "get_execution", lost)
+            gone.append(original.task_id)
+            refused = await start_revision(c, original.task_id)
+            message = await refusal_of(refused)
+            sentinel = await start_task(c, SENTINEL)
+            await hand_back_when_waiting(c, capfire, sentinel.task_id)
+            announced = await asyncio.wait_for(received, EVENT_TIMEOUT)
+
+        [warning] = logs(capfire, REFUSAL_LOG)
+        assert message == f"task {original.task_id} {NO_RESULT}"
+        assert [TaskCreated.parse(o) for o in announced] == [
+            TaskCreated(task_id=original.task_id, description=TEXT),
+            TaskCreated(task_id=sentinel.task_id, description=SENTINEL),
+        ]
+        assert [o.event_id for o in announced] == [original.task_id, sentinel.task_id]
+        assert [
+            (warning.attributes or {}).get(key)
+            for key in ("task_id", "revision_id", "reason", "logfire.level_num")
+        ] == [original.task_id, refused.task_id, message, WARN]
+        assert error_records(capfire) == []
 
     @pytest.mark.asyncio
     async def test_offers_the_created_and_the_ending_events(self) -> None:
@@ -320,6 +371,9 @@ class TestCreate:
         assert TaskCreated.parse(occurrence) == TaskCreated(
             task_id=task.task_id, description=TEXT
         )
+        assert CREATED_DATA.validate_json(
+            occurrence.model_dump_json(include={"data"})
+        ) == {"data": {"task_id": task.task_id, "description": TEXT}}
         assert accepted.is_error is False
         assert final.status == "completed"
         assert outcome_of(final).structured_content == RESULT
@@ -789,20 +843,29 @@ class TestCreate:
         assert occurrences[10].event_id == eleventh.task_id
 
     @pytest.mark.asyncio
-    async def test_process_task_runs_only_as_an_mcp_task(self) -> None:
+    @pytest.mark.parametrize(
+        ("name", "arguments"),
+        [
+            (PROCESS_TASK, Payload.process("Some text.")),
+            (REVISE_TASK, Payload.revise("t1", "Fix.")),
+        ],
+    )
+    async def test_a_task_tool_runs_only_as_an_mcp_task(
+        self, name: str, arguments: dict[str, JsonValue]
+    ) -> None:
         server = Instance.create()
         legacy = Client(FastMCPTransport(server), mode="legacy")
 
         async with legacy:
             with pytest.raises(PROTOCOL_ERROR) as refused:
-                _ = await legacy.call_tool(PROCESS_TASK, Payload.process("Some text."))
-        tool = await server.get_tool(PROCESS_TASK)
+                _ = await legacy.call_tool(name, arguments)
+        tool = await server.get_tool(name)
         assert tool is not None
         with pytest.raises(ToolError) as direct:
-            _ = await tool.run(Payload.process("Some text."))
+            _ = await tool.run(arguments)
 
         assert "-32021" in repr(refused.value)
-        assert str(direct.value) == "process_task runs only as an MCP Task"
+        assert str(direct.value) == f"{name} runs only as an MCP Task"
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(

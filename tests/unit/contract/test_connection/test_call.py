@@ -15,6 +15,7 @@ from mcp_harness.contract import (
     COMPLETE_TASK,
     FAIL_TASK,
     PROCESS_TASK,
+    REVISE_TASK,
     Payload,
     connection,
 )
@@ -120,7 +121,7 @@ class TestCall:
                 second = await session.call(identity)
                 names = await session.call(tool_names)
         assert second is not first
-        assert names == {COMPLETE_TASK, PROCESS_TASK, FAIL_TASK}
+        assert names == {COMPLETE_TASK, PROCESS_TASK, REVISE_TASK, FAIL_TASK}
         assert connection_logs(capfire) == [(LOST, WARN, None), (REOPENED, INFO, 1)]
 
     @pytest.mark.asyncio
@@ -179,7 +180,7 @@ class TestCall:
                         _: HttpClient = await session.call(identity)
                     await mcp.start()
                     names = await session.call(tool_names)
-        assert names == {COMPLETE_TASK, PROCESS_TASK, FAIL_TASK}
+        assert names == {COMPLETE_TASK, PROCESS_TASK, REVISE_TASK, FAIL_TASK}
         assert sleeps.seconds == [1.0, 1.0]
         assert connection_logs(capfire) == [(LOST, WARN, None), (REOPENED, INFO, 1)]
 
@@ -281,7 +282,7 @@ class TestCall:
         runs: list[HttpClient] = []
         async with error_responding_session("tools/list", count=1) as session:
             names = await session.call(recording_tool_names(runs))
-        assert names == {COMPLETE_TASK, PROCESS_TASK, FAIL_TASK}
+        assert names == {COMPLETE_TASK, PROCESS_TASK, REVISE_TASK, FAIL_TASK}
         assert runs[1] is not runs[0]
         assert connection_logs(capfire) == [(LOST, WARN, None), (REOPENED, INFO, 1)]
 

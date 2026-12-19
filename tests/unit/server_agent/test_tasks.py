@@ -34,7 +34,10 @@ from tests.support.server_agent import (
     guided,
     skill_uri,
 )
-from tests.support.tasks import ended, outcome_of
+from tests.support.tasks import (
+    ended,
+    outcome_of,
+)
 
 SHIPPED_BODY = (
     (SKILLS_DIR / TASK_SKILL / "SKILL.md")

@@ -2,18 +2,20 @@
 
 import asyncio
 import json
+import logging
 from collections import defaultdict
-from collections.abc import AsyncGenerator, Awaitable, Iterable
-from contextlib import asynccontextmanager
+from collections.abc import AsyncGenerator, Awaitable, Iterable, Sequence
+from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import datetime
+from functools import partial
 from typing import ClassVar, Final, final, override
 
 import pytest
 from fastmcp import Client, FastMCP
 from fastmcp.client.client import CallToolResult
-from fastmcp.client.transports import ClientTransport
+from fastmcp.client.transports import ClientTransport, StreamableHttpTransport
 from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
-from fastmcp_events import EventsExtension
+from fastmcp_events import EventOccurrence, EventsClientExtension, EventsExtension
 from fastmcp_tasks.client import ToolTask
 from fastmcp_tasks.client_models import ClientCreateTaskResult, ClientGetTaskResult
 from fastmcp_tasks.handlers import tasks_get
@@ -22,23 +24,35 @@ from mcp import MCPError
 from mcp.types import INVALID_PARAMS
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter
 
+from mcp_harness import telemetry
 from mcp_harness.contract import (
     COMPLETE_TASK,
     FAIL_TASK,
     PROCESS_TASK,
+    REVISE_TASK,
     TASK_CANCELLED,
     TASK_COMPLETED,
+    TASK_CREATED,
     TASK_FAILED,
+    Feed,
     Payload,
+    Session,
     TaskCancelled,
     TaskCompleted,
+    TaskCreated,
     TaskFailed,
     TaskResult,
+    UnavailableError,
 )
 from mcp_harness.contract.upstream.tasks import ToolCall
 from mcp_harness.mcp_server import Instance
-from tests.conftest import EVENT_TIMEOUT, connect
+from tests.conftest import (
+    EVENT_TIMEOUT,
+    connect,
+    tolerate_unclosed_push_stream,
+)
 from tests.support.client import LOG_POLL_SECONDS, logged_task_ids
+from tests.support.http_server import RestartableMcpServer
 
 RESULT = TaskResult(summary="One sentence.", keywords=["a", "b", "c"])
 TEXT = "Some text."
@@ -82,6 +96,129 @@ async def start_task[TransportT: ClientTransport](
 ) -> ToolTask:
     """Start process_task as an MCP Task and return its handle."""
     return await ToolCall.start(client, PROCESS_TASK, Payload.process(description))
+
+
+async def start_revision[TransportT: ClientTransport](
+    client: Client[TransportT], task_id: str, feedback: str = "Make it shorter."
+) -> ToolTask:
+    """Start revise_task as an MCP Task and return its handle."""
+    return await ToolCall.start(client, REVISE_TASK, Payload.revise(task_id, feedback))
+
+
+SENTINEL: Final = "Sentinel."
+STREAM_ENDED: Final = telemetry.Outcome(
+    method="events/stream", message="SSE stream ended without a response"
+)
+type HttpClient = Client[StreamableHttpTransport]
+
+
+@final
+class Heard:
+    """The created occurrences one listener received, in order."""
+
+    def __init__(self) -> None:
+        self.occurrences: list[EventOccurrence] = []
+        self.arrived = asyncio.Condition()
+        self.stopping = False
+
+    async def read(self, feed: Feed[StreamableHttpTransport]) -> None:
+        """Keep every occurrence of `feed`; only the server's shutdown may end it."""
+        try:
+            async for occurrence in feed:
+                async with self.arrived:
+                    self.occurrences.append(occurrence)
+                    self.arrived.notify_all()
+        except UnavailableError:
+            if not self.stopping:
+                raise
+
+    async def wait_for(self, count: int) -> list[EventOccurrence]:
+        """Wait until `count` occurrences arrived and return them."""
+        async with asyncio.timeout(EVENT_TIMEOUT), self.arrived:
+            await settled(self.arrived.wait_for(lambda: len(self.occurrences) >= count))
+        return list(self.occurrences)
+
+
+@asynccontextmanager
+async def served(server: FastMCP[None]) -> AsyncGenerator[tuple[HttpClient, Heard]]:
+    """Serve `server` over HTTP with a listener on task.created kept open.
+
+    The test body runs against a client of the server. On exit the server stops,
+    which ends the listener's stream the way a shutdown does, and the reader of
+    that stream is awaited within the event timeout.
+    """
+    heard = Heard()
+    mcp = RestartableMcpServer()
+    await mcp.start(server.http_app(path="/mcp"))
+    try:
+        with (
+            telemetry.ExpectedOutcomes((STREAM_ENDED,)),
+            tolerate_unclosed_push_stream(),
+        ):
+            async with AsyncExitStack() as stack:
+                async with asyncio.timeout(EVENT_TIMEOUT):
+                    hearing = await stack.enter_async_context(
+                        Session(
+                            partial(Session.http, mcp.url, EventsClientExtension()),
+                            attempts=1,
+                        )
+                    )
+                    feed = await hearing.follow(TASK_CREATED)
+                reader = asyncio.create_task(heard.read(feed))
+                activation = asyncio.create_task(feed.wait_active())
+                try:
+                    async with asyncio.timeout(EVENT_TIMEOUT):
+                        await settled(
+                            asyncio.wait(
+                                {reader, activation},
+                                return_when=asyncio.FIRST_COMPLETED,
+                            )
+                        )
+                    if reader.done():
+                        await reader
+                        msg = "the listener ended before it was active"
+                        raise AssertionError(msg)
+                    await activation
+                    async with Session.http(mcp.url, timeout=EVENT_TIMEOUT) as client:
+                        yield client, heard
+                    if reader.done():
+                        await reader
+                        msg = "the listener ended before the server stopped"
+                        raise AssertionError(msg)
+                    heard.stopping = True
+                    await mcp.stop()
+                    async with asyncio.timeout(EVENT_TIMEOUT):
+                        await reader
+                finally:
+                    _ = reader.cancel()
+                    _ = activation.cancel()
+                    await settled(asyncio.wait({reader, activation}))
+    finally:
+        await mcp.stop()
+
+
+async def drain_with_sentinel(
+    client: HttpClient, capfire: CaptureLogfire, heard: Heard
+) -> list[str]:
+    """Start a sentinel Task and return the created ids announced before it.
+
+    Every announced payload must be a valid created event for its own id, and
+    the sentinel's must carry the sentinel's description.
+    """
+    sentinel = await start_task(client, SENTINEL)
+    await hand_back_when_waiting(client, capfire, sentinel.task_id)
+    async with asyncio.timeout(EVENT_TIMEOUT), heard.arrived:
+        await settled(
+            heard.arrived.wait_for(
+                lambda: any(o.event_id == sentinel.task_id for o in heard.occurrences)
+            )
+        )
+    created = [(o.event_id, TaskCreated.parse(o)) for o in heard.occurrences]
+    assert all(event_id == payload.task_id for event_id, payload in created)
+    ids = [event_id for event_id, _ in created]
+    [announced] = [p for event_id, p in created if event_id == sentinel.task_id]
+    assert announced.description == SENTINEL
+    return ids[: ids.index(sentinel.task_id)]
 
 
 async def hand_back[TransportT: ClientTransport](
@@ -332,3 +469,66 @@ def recording_server(
     server = Instance.create(result_timeout_seconds=result_timeout_seconds)
     recorder.bind(server)
     return recorder, server
+
+
+def conflicting_docket_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("FASTMCP_DOCKET_URL", "redis://127.0.0.1:1/0")
+    monkeypatch.setenv("FASTMCP_DOCKET_NAME", "shared")
+    monkeypatch.setenv("FASTMCP_DOCKET_CONCURRENCY", "1")
+    monkeypatch.setenv("FASTMCP_DOCKET_EXECUTION_TTL", "PT1S")
+    monkeypatch.setenv("FASTMCP_DOCKET_REDELIVERY_TIMEOUT", "PT1S")
+    monkeypatch.setenv("FASTMCP_DOCKET_PARENT_TASK_SPANS", "false")
+
+
+def only_ending(recorder: EndingRecorder, task_id: str) -> RecordedEnding:
+    [announced] = recorder.records[task_id]
+    return announced
+
+
+def expected_ending(
+    task_id: str, event_type: str, status: str, *, is_error: bool | None
+) -> RecordedEnding:
+    return RecordedEnding(
+        event_type=event_type,
+        data={"task_id": task_id},
+        event_id=f"{task_id}:ended",
+        status=status,
+        is_error=is_error,
+    )
+
+
+SHUTDOWN_SEQUENCE: Final[list[tuple[str, str, type[BaseException] | None]]] = [
+    (
+        "uvicorn.error",
+        "Cancel 1 running task(s), timeout graceful shutdown exceeded",
+        None,
+    ),
+    ("uvicorn.error", "Exception in ASGI application\n", asyncio.CancelledError),
+]
+
+
+def unexpected_shutdown_errors(records: Sequence[logging.LogRecord]) -> list[str]:
+    """The error records that are not one forced stop's expected sequence."""
+    errors = [
+        (
+            record.name,
+            record.getMessage(),
+            record.exc_info[0] if isinstance(record.exc_info, tuple) else None,
+        )
+        for record in records
+        if record.levelno >= logging.ERROR
+    ]
+    return [
+        f"{name}: {message!r} {raised}"
+        for index, (name, message, raised) in enumerate(errors)
+        if errors[index]
+        != (SHUTDOWN_SEQUENCE[index] if index < len(SHUTDOWN_SEQUENCE) else None)
+    ]
+
+
+def error_logs(caplog: pytest.LogCaptureFixture) -> list[str]:
+    return [
+        record.getMessage()
+        for record in caplog.records
+        if record.levelno >= logging.ERROR
+    ]
