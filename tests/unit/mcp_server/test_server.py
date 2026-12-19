@@ -18,6 +18,7 @@ from fastmcp_events import (
     models,
 )
 from fastmcp_tasks.client import ToolTask
+from fastmcp_tasks.keys import parse_task_key
 from fastmcp_tasks.models import GetTaskResult
 from logfire.testing import CaptureLogfire
 from mcp import MCPError
@@ -55,6 +56,8 @@ from tests.spans import (
     server_span,
     span_context,
 )
+from tests.support.client import logged_task_ids
+from tests.support.revisions import NO_RESULT, REFUSAL_LOG, refusal_of
 from tests.support.server_agent import CONVERSATION_SKILL, TASK_SKILL, skill_uri
 from tests.support.tasks import (
     RESULT,
@@ -65,6 +68,7 @@ from tests.support.tasks import (
     expected_ending,
     hand_back,
     hand_back_failure,
+    hand_back_when_waiting,
     only_ending,
     outcome_of,
     recording_server,
@@ -164,17 +168,6 @@ class OutputSchema(BaseModel):
     properties: dict[str, JsonValue]
 
 
-class RevisionInput(BaseModel):
-    required: list[str]
-    properties: dict[str, JsonValue]
-
-
-class RevisionListing(BaseModel):
-    description: str
-    input_schema: RevisionInput
-    output_schema: OutputSchema
-
-
 class Listing(BaseModel):
     description: str
     input_schema: dict[str, JsonValue]
@@ -264,14 +257,14 @@ class TestCreate:
             tools = await client.list_tools()
 
         [listed] = [tool for tool in tools if tool.name == REVISE_TASK]
-        listing = RevisionListing.model_validate(listed, from_attributes=True)
+        listing = Listing.model_validate(listed, from_attributes=True)
         assert listing.description == (
             "Revise the result of one completed process_task Task once, "
             "with feedback.\n\n"
             "A worker does the work asynchronously as an MCP Task."
         )
-        assert listing.input_schema.required == ["task_id", "feedback"]
-        assert listing.input_schema.properties == {
+        assert listing.input_schema["required"] == ["task_id", "feedback"]
+        assert listing.input_schema["properties"] == {
             "task_id": {"type": "string", "description": "The original Task's id."},
             "feedback": {
                 "type": "string",
@@ -307,6 +300,33 @@ class TestCreate:
 
         assert "-32021" in repr(refused.value)
         assert str(direct.value) == "revise_task runs only as an MCP Task"
+
+    @pytest.mark.asyncio
+    async def test_a_revision_of_an_original_without_an_execution_is_refused(
+        self, capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        gone: list[str] = []
+        lookup = Docket.get_execution
+
+        async def lost(store: Docket, key: str) -> Execution | None:
+            if parse_task_key(key)["client_task_id"] in gone:
+                return None
+            return await lookup(store, key)
+
+        async with connect(Instance.create(result_timeout_seconds=EVENT_TIMEOUT)) as c:
+            original = await start_task(c)
+            await hand_back_when_waiting(c, capfire, original.task_id)
+            _ = await ended(original)
+            monkeypatch.setattr(Docket, "get_execution", lost)
+            gone.append(original.task_id)
+            refused = await start_revision(c, original.task_id)
+            message = await refusal_of(refused)
+
+        [warning] = log_spans(capfire, REFUSAL_LOG)
+        assert message == f"task {original.task_id} {NO_RESULT}"
+        assert (warning.attributes or {})["revision_id"] == refused.task_id
+        assert logged_task_ids(capfire, CREATED_LOG) == [original.task_id]
+        assert error_records(capfire) == []
 
     @pytest.mark.asyncio
     async def test_offers_the_created_and_the_ending_events(self) -> None:

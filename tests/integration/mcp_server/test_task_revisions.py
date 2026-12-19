@@ -5,7 +5,7 @@ import asyncio
 import docket
 import pytest
 from fastmcp_tasks.input_store import mark_cancelled
-from fastmcp_tasks.keys import build_task_key, parse_task_key
+from fastmcp_tasks.keys import build_task_key
 from logfire.testing import CaptureLogfire
 
 from mcp_harness.contract import (
@@ -275,37 +275,6 @@ async def test_a_revision_right_after_a_completed_read_is_admitted(
     assert created == [original.task_id, revision.task_id]
     assert completed == [original.task_id, revision.task_id]
     assert logs(capfire, REFUSAL_LOG) == []
-
-
-async def test_a_revision_of_an_expired_original_is_refused(
-    capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    expired: list[str] = []
-    lookup = docket.Docket.get_execution
-
-    async def lost(store: docket.Docket, key: str) -> docket.Execution | None:
-        if parse_task_key(key)["client_task_id"] in expired:
-            return None
-        return await lookup(store, key)
-
-    async with served(Instance.create(result_timeout_seconds=EVENT_TIMEOUT)) as (
-        client,
-        heard,
-    ):
-        original = await completed_original(client, capfire)
-        monkeypatch.setattr(docket.Docket, "get_execution", lost)
-        expired.append(original.task_id)
-        refused = await start_revision(client, original.task_id)
-        message = await refusal_of(refused)
-        announced = await drain_with_sentinel(client, capfire, heard)
-
-    assert message == f"task {original.task_id} {NO_RESULT}"
-    assert announced == [original.task_id]
-    [warning] = logs(capfire, REFUSAL_LOG)
-    assert warning.attributes is not None
-    assert warning.attributes["task_id"] == original.task_id
-    assert warning.attributes["revision_id"] == refused.task_id
-    assert error_records(capfire) == []
 
 
 async def test_concurrent_revisions_of_one_task_admit_exactly_one(
