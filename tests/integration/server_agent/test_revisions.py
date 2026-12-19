@@ -8,7 +8,8 @@ from logfire.testing import CaptureLogfire
 from opentelemetry.sdk.trace import ReadableSpan
 
 from mcp_harness import telemetry
-from mcp_harness.contract import Session
+from mcp_harness.contract import SKILL_FILE, Session
+from mcp_harness.mcp_server.server import SKILLS_DIR
 from mcp_harness.server_agent import __main__ as entry
 from tests.conftest import tolerate_unclosed_push_stream
 from tests.spans import error_records, logs
@@ -19,8 +20,10 @@ from tests.support.server_agent import (
     HOST_POLICY,
     REVISION_POLICY,
     SERVER,
+    TASK_SKILL,
     RecordingModel,
     event_agent,
+    guided,
     wait_for_lost_stream,
 )
 from tests.support.tasks import (
@@ -41,6 +44,12 @@ pytestmark = [
     ),
 ]
 
+SHIPPED_BODY = (
+    (SKILLS_DIR / TASK_SKILL / SKILL_FILE)
+    .read_text(encoding="utf-8")
+    .split("\n---\n", 1)[1]
+    .strip()
+)
 FEEDBACK = "Name the release."
 REVISION_PROMPT = (
     '{"description":"Some text.","original_result":'
@@ -177,13 +186,15 @@ async def test_the_event_not_the_text_selects_the_revision_policy(
         lookalike = await start_task(client, REVISION_PROMPT)
         plain_outcome = outcome_of(await ended(lookalike))
 
-    [first, second, third] = [text or "" for text in model.instructions]
     assert model.prompts == [TEXT, REVISION_PROMPT, REVISION_PROMPT]
     assert model.selection_prompts == [TEXT, TEXT, REVISION_PROMPT]
-    assert first.startswith(f"{HOST_POLICY}\n\nServer: {SERVER}")
-    assert second.startswith(f"{REVISION_POLICY}\n\nServer: {SERVER}")
-    assert third == first
-    assert revised_outcome.structured_content == plain_outcome.structured_content
+    assert model.instructions == [
+        guided(SHIPPED_BODY),
+        guided(SHIPPED_BODY, policy=REVISION_POLICY),
+        guided(SHIPPED_BODY),
+    ]
+    assert revised_outcome.structured_content == model.result
+    assert plain_outcome.structured_content == model.result
     assert linked_to(capfire, revision.task_id, RECORDS["ran"]) == original.task_id
     assert linked_to(capfire, revision.task_id, RECORDS["received"]) == original.task_id
     assert linked_to(capfire, lookalike.task_id, RECORDS["ran"]) is None

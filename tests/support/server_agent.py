@@ -87,9 +87,9 @@ def skill_uri(name: str) -> str:
     return f"skill://{name}/SKILL.md"
 
 
-def guided(body: str, skill: str = TASK_SKILL) -> str:
+def guided(body: str, skill: str = TASK_SKILL, policy: str = HOST_POLICY) -> str:
     """The whole instructions of a run guided by `skill` with `body`."""
-    return f"{HOST_POLICY}\n\nServer: {SERVER}\nURI: {skill_uri(skill)}\n\n{body}"
+    return f"{policy}\n\nServer: {SERVER}\nURI: {skill_uri(skill)}\n\n{body}"
 
 
 RESULT = TaskResult(summary="A short summary.", keywords=["alpha", "beta", "gamma"])
