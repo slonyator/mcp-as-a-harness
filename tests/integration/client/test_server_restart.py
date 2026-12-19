@@ -28,7 +28,7 @@ from mcp_harness.client.tasks import Receipt
 from mcp_harness.contract import PROTOCOL_ERROR, Session
 from mcp_harness.mcp_server import Instance
 from mcp_harness.mcp_server import __main__ as server_entry
-from tests.conftest import EVENT_TIMEOUT
+from tests.conftest import EVENT_TIMEOUT, tolerate_unclosed_push_stream
 from tests.integration.client.responses import (
     WAIT_SPAN,
     assert_unavailable,
@@ -42,10 +42,10 @@ from tests.support.client import (
     WARN,
     FastPolls,
     StartTaskModel,
-    connection_logs,
     instrumentation_undone,
     logged_task_ids,
     wait_for_logs,
+    waits_connection_logs,
 )
 from tests.support.following import (
     CANCEL,
@@ -75,7 +75,7 @@ RECEIVED: Final = "event received {event_type} {task_id}"
 @pytest.fixture(autouse=True)
 def traced_requests(monkeypatch: pytest.MonkeyPatch) -> Generator[None]:
     """Trace every app's requests as `__main__` does, undone after the test."""
-    with instrumentation_undone(monkeypatch):
+    with tolerate_unclosed_push_stream(), instrumentation_undone(monkeypatch):
         yield
 
 
@@ -165,7 +165,7 @@ async def test_a_restart_that_no_request_hits_keeps_the_client(
     assert logged_task_ids(capfire, CREATED_LOG) == [task_id]
     assert logged_task_ids(capfire, RESULT_LOG) == [task_id]
     assert logs(capfire, WAIT_SPAN)
-    assert connection_logs(capfire) == []
+    assert waits_connection_logs(capfire) == []
 
 
 async def test_a_server_that_answers_404_to_a_status_read_gets_503_then_recovers(
@@ -388,7 +388,7 @@ async def test_a_read_or_cancel_answered_with_an_error_response_gets_503(
         await release_agent(r, capfire)
     assert_unavailable(response)
     assert recovered.status_code == recovered_status
-    assert connection_logs(capfire)[0][0] == LOST
+    assert waits_connection_logs(capfire)[0][0] == LOST
     assert agent_run_errors(capfire) == []
     assert {span.name for span in error_records(capfire)} == {
         f"MCP send {mcp_method}",

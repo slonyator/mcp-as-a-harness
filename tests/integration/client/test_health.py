@@ -19,6 +19,7 @@ from logfire.testing import CaptureLogfire
 from mcp_harness.client import dependencies
 from mcp_harness.client.api import App
 from mcp_harness.contract import HEALTH_BODY, HEALTH_PATH, Session
+from tests.conftest import tolerate_unclosed_push_stream
 from tests.integration.client.responses import assert_unavailable
 from tests.spans import error_records
 from tests.support.asgi import BASE_URL, Served, serving
@@ -38,7 +39,7 @@ WAIT_SECONDS = 1.5
 
 @pytest.fixture(autouse=True)
 def traced_requests(monkeypatch: pytest.MonkeyPatch) -> Generator[None]:
-    with instrumentation_undone(monkeypatch):
+    with tolerate_unclosed_push_stream(), instrumentation_undone(monkeypatch):
         yield
 
 
