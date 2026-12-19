@@ -1,0 +1,162 @@
+"""An ending event wakes a Task's wait; the Task's status decides the outcome.
+
+The MCP server is real: Streamable HTTP on a loopback port. A held pause that
+ends while its barrier is closed was ended by a wake, not by a poll.
+"""
+
+import pytest
+from logfire.testing import CaptureLogfire
+from opentelemetry.sdk.trace import ReadableSpan
+
+from mcp_harness.client.gateway import Snapshot
+from mcp_harness.contract import Session, TaskCompleted
+from tests.integration.client.responses import WAIT_SPAN, frame_of
+from tests.spans import descends_from, error_records, finished, logs
+from tests.support.client import wait_for_logs
+from tests.support.endings import Endings
+from tests.support.following import (
+    CANCELLED_LOG,
+    FAILED_LOG,
+    Rig,
+    post,
+    rig,
+)
+from tests.support.server_agent import wait_for_completed
+from tests.support.tasks import hand_back_failure_when_waiting
+
+pytestmark = [
+    pytest.mark.asyncio,
+    pytest.mark.filterwarnings(
+        "ignore:Unclosed <MemoryObjectSendStream:ResourceWarning"
+    ),
+]
+
+FOLLOWED = "task endings followed {event_type}"
+SUBSCRIBED = "subscribed to {event_type}"
+WOKEN = "task woken {task_id}"
+RESULT = "task result {task_id}"
+SEND_GET = "MCP send tasks/get"
+ENDINGS = 3
+
+
+async def ready(capfire: CaptureLogfire) -> None:
+    await wait_for_logs(capfire, FOLLOWED, ENDINGS)
+    await wait_for_logs(capfire, SUBSCRIBED, 1)
+
+
+async def started_held(r: Rig, capfire: CaptureLogfire) -> str:
+    """POST a Task with the barrier armed and return its id once paused."""
+    await ready(capfire)
+    r.polls.arm()
+    task_id = await post(r.served)
+    await r.polls.entered()
+    return task_id
+
+
+def wait_of(capfire: CaptureLogfire, task_id: str) -> ReadableSpan:
+    [wait] = [
+        span
+        for span in logs(capfire, WAIT_SPAN)
+        if (span.attributes or {}).get("task_id") == task_id
+    ]
+    return wait
+
+
+def wakes_of(capfire: CaptureLogfire, task_id: str) -> list[str]:
+    return [
+        str((span.attributes or {}).get("event_type"))
+        for span in logs(capfire, WOKEN)
+        if (span.attributes or {}).get("task_id") == task_id
+    ]
+
+
+def reads_of(capfire: CaptureLogfire, wait: ReadableSpan) -> list[ReadableSpan]:
+    return [
+        span
+        for span in finished(capfire, SEND_GET)
+        if descends_from(capfire, span, wait)
+    ]
+
+
+async def test_a_completed_task_wakes_its_wait(capfire: CaptureLogfire) -> None:
+    async with rig() as r, r.served.events(graceful=True) as stream:
+        task_id = await started_held(r, capfire)
+        r.gate.set()
+        event = await stream.next_event()
+        r.polls.release()
+        await wait_for_completed(capfire, task_id)
+    wait = wait_of(capfire, task_id)
+    assert event["event"] == "task.completed"
+    assert frame_of(event).status == "completed"
+    assert wakes_of(capfire, task_id) == ["task.completed"]
+    assert len(reads_of(capfire, wait)) == 2
+    assert [
+        (span.attributes or {}).get("task_id") for span in logs(capfire, RESULT)
+    ] == [task_id]
+    assert error_records(capfire) == []
+
+
+async def test_a_failed_task_wakes_its_wait(capfire: CaptureLogfire) -> None:
+    async with rig() as r, r.served.events(graceful=True) as stream:
+        task_id = await started_held(r, capfire)
+        async with Session.http(r.mcp.url) as worker:
+            await hand_back_failure_when_waiting(worker, capfire, task_id, "boom")
+        event = await stream.next_event()
+        r.polls.release()
+    assert event["event"] == "task.failed"
+    assert frame_of(event).status == "failed"
+    assert frame_of(event).error == "boom"
+    assert wakes_of(capfire, task_id) == ["task.failed"]
+    assert len(logs(capfire, FAILED_LOG)) == 1
+    assert error_records(capfire) == []
+
+
+async def test_a_cancelled_task_wakes_its_wait(capfire: CaptureLogfire) -> None:
+    async with rig() as r, r.served.events(graceful=True) as stream:
+        task_id = await started_held(r, capfire)
+        response = await r.served.http.delete(f"/tasks/{task_id}")
+        event = await stream.next_event()
+        r.polls.release()
+    assert response.status_code == 204
+    assert frame_of(event) == Snapshot(task_id=task_id, status="cancelled")
+    assert wakes_of(capfire, task_id) == ["task.cancelled"]
+    assert len(logs(capfire, CANCELLED_LOG)) == 1
+    assert error_records(capfire) == []
+
+
+async def test_the_status_decides_when_the_event_says_otherwise(
+    capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    endings = Endings()
+    endings.patch(monkeypatch)
+    async with rig() as r, r.served.events(graceful=True) as stream:
+        task_id = await started_held(r, capfire)
+        endings.relabel(task_id, TaskCompleted)
+        _ = await r.served.http.delete(f"/tasks/{task_id}")
+        event = await stream.next_event()
+        r.polls.release()
+    assert frame_of(event) == Snapshot(task_id=task_id, status="cancelled")
+    assert wakes_of(capfire, task_id) == ["task.completed"]
+    assert len(logs(capfire, CANCELLED_LOG)) == 1
+    assert logs(capfire, RESULT) == []
+    assert error_records(capfire) == []
+
+
+async def test_a_lost_signal_is_reconciled_by_polling(
+    capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    endings = Endings()
+    endings.patch(monkeypatch)
+    async with rig() as r, r.served.events(graceful=True) as stream:
+        await ready(capfire)
+        r.polls.arm()
+        task_id = await post(r.served)
+        endings.drop(task_id)
+        await r.polls.entered()
+        r.gate.set()
+        await endings.dropped_ending(task_id)
+        r.polls.release()
+        event = await stream.next_event()
+    assert event["event"] == "task.completed"
+    assert wakes_of(capfire, task_id) == []
+    assert error_records(capfire) == []
