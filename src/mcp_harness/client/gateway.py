@@ -304,16 +304,25 @@ class TaskServer:
                         await reader
 
     async def _paused(self, seconds: float, wake: _Wake) -> bool:
-        """Pause `seconds` or until `wake` is set; whether the wake ended it."""
+        """Pause `seconds` or until `wake` is set; whether the wake ended it.
+
+        The first of the timer and the wake to finish ends the pause. A timer
+        that fails ends it with its error, and a cancel of the caller is never
+        swallowed by the cleanup of the loser.
+        """
         over = asyncio.Event()
 
         async def elapse() -> None:
-            await self._sleep(seconds)
-            over.set()
+            try:
+                await self._sleep(seconds)
+            finally:
+                over.set()
 
         async def listen() -> None:
-            _ = await wake.event.wait()
-            over.set()
+            try:
+                _ = await wake.event.wait()
+            finally:
+                over.set()
 
         racers = (asyncio.create_task(elapse()), asyncio.create_task(listen()))
         try:
@@ -321,10 +330,29 @@ class TaskServer:
         finally:
             for racer in racers:
                 _ = racer.cancel()
-            for racer in racers:
-                with suppress(asyncio.CancelledError):
-                    await racer
+            await self._joined(racers)
+        self._raise_failure(racers)
         return wake.event.is_set()
+
+    @staticmethod
+    async def _joined(racers: tuple[asyncio.Task[None], ...]) -> None:
+        pending = set(racers)
+        gone = asyncio.Event()
+
+        def leave(racer: asyncio.Task[None]) -> None:
+            pending.discard(racer)
+            if not pending:
+                gone.set()
+
+        for racer in racers:
+            racer.add_done_callback(leave)
+        _ = await gone.wait()
+
+    @staticmethod
+    def _raise_failure(racers: tuple[asyncio.Task[None], ...]) -> None:
+        for racer in racers:
+            if not racer.cancelled() and (failure := racer.exception()) is not None:
+                raise failure
 
     async def _reading(
         self,

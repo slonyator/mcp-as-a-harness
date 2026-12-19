@@ -466,6 +466,64 @@ class TestFollow:
         assert logged_task_ids(capfire, "task woken {task_id}") == []
 
     @pytest.mark.asyncio
+    async def test_a_pause_that_fails_ends_the_wait_with_its_error(self) -> None:
+        mcp = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
+
+        async def broken_pause(seconds: float) -> None:
+            msg = f"the {seconds} second pause failed"
+            raise RuntimeError(msg)
+
+        async with (
+            Session(lambda: connect(mcp), attempts=1) as session,
+            connect(mcp) as client,
+        ):
+            server = TaskServer(session, sleep=broken_pause)
+            task_id = await server.start(client, TEXT)
+            with pytest.raises(RuntimeError, match="pause failed") as failure:
+                async with asyncio.timeout(EVENT_TIMEOUT):
+                    _ = await server.follow(
+                        task_id, lost=ignore_loss, woken=ignore_wake
+                    )
+
+        assert failure.type is RuntimeError
+
+    @pytest.mark.asyncio
+    async def test_a_cancel_while_a_woken_pause_cleans_up_is_not_swallowed(
+        self, capfire: CaptureLogfire
+    ) -> None:
+        cleaning = asyncio.Event()
+
+        async def slow_to_cancel(seconds: float) -> None:
+            try:
+                await asyncio.sleep(seconds)
+            except asyncio.CancelledError:
+                cleaning.set()
+                await asyncio.sleep(EVENT_TIMEOUT)
+                raise
+
+        mcp = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
+        with tolerate_unclosed_push_stream():
+            async with (
+                Session(lambda: connect(mcp), attempts=1) as session,
+                connect(mcp) as client,
+            ):
+                server = TaskServer(session, sleep=slow_to_cancel)
+                async with server.listening():
+                    task_id = await server.start(client, TEXT)
+                    following = asyncio.create_task(
+                        server.follow(task_id, lost=ignore_loss, woken=ignore_wake)
+                    )
+                    await hand_back_when_waiting(client, capfire, task_id)
+                    async with asyncio.timeout(EVENT_TIMEOUT):
+                        _ = await cleaning.wait()
+                    _ = following.cancel()
+                    with pytest.raises(asyncio.CancelledError):
+                        async with asyncio.timeout(EVENT_TIMEOUT):
+                            _ = await following
+
+        assert following.cancelled()
+
+    @pytest.mark.asyncio
     async def test_an_ending_before_the_wait_is_dropped(
         self, capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
     ) -> None:
