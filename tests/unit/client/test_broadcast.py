@@ -188,7 +188,12 @@ class TestStart:
 
         [span] = wait_spans(capfire)
         [woken] = logs(capfire, WOKEN_LOG)
+        [result] = logs(capfire, RESULT_LOG)
         assert received == Snapshot(task_id=task_id, status="completed", result=RESULT)
+        assert levels(capfire, WOKEN_LOG) == [INFO]
+        assert woken.end_time is not None
+        assert result.start_time is not None
+        assert woken.end_time <= result.start_time
         assert woken.attributes is not None
         assert woken.attributes["event_type"] == "task.completed"
         assert woken.attributes["task_id"] == task_id

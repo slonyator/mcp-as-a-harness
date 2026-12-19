@@ -48,7 +48,7 @@ from tests.conftest import (
     tolerate_unclosed_push_stream,
 )
 from tests.spans import error_records, exception_types, finished, logs
-from tests.support.client import FastPolls, logged_task_ids, wait_for_logs
+from tests.support.client import INFO, WARN, FastPolls, logged_task_ids, wait_for_logs
 from tests.support.endings import Endings
 from tests.support.http_server import RestartableMcpServer, serve_holding
 from tests.support.sessions import STALL_TIMEOUT, session_on
@@ -650,6 +650,9 @@ class TestListening:
         assert {attribute(log, "event_type") for log in logs(capfire, FOLLOWED)} == set(
             ENDING_TYPES
         )
+        assert {
+            attribute(log, "logfire.level_num") for log in logs(capfire, FOLLOWED)
+        } == {str(INFO)}
         assert {attribute(span, "event_type") for span in spans} == set(ENDING_TYPES)
         assert all(span.parent is None for span in spans)
         assert all(
@@ -692,6 +695,7 @@ class TestListening:
         assert {attribute(log, "event_type") for log in unheard} == set(ENDING_TYPES)
         assert len(unheard) == len(ENDING_TYPES)
         assert all(attribute(log, "reason") for log in unheard)
+        assert {attribute(log, "logfire.level_num") for log in unheard} == {str(WARN)}
         assert logs(capfire, FOLLOWED) == []
         assert {
             attribute(span, "mcp.method.name") for span in error_records(capfire)
@@ -728,6 +732,9 @@ class TestListening:
         assert snapshot == Snapshot(task_id=task_id, status="completed", result=RESULT)
         assert woken == ["task.completed"]
         assert [attribute(log, "event_type") for log in unreadable] == [TASK_COMPLETED]
+        assert [attribute(log, "logfire.level_num") for log in unreadable] == [
+            str(WARN)
+        ]
         assert error_records(capfire) == []
 
     @pytest.mark.asyncio
