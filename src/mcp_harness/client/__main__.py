@@ -5,6 +5,7 @@ import os
 from typing import Final
 
 import logfire
+from fastmcp_events import EventsClientExtension
 
 from mcp_harness import telemetry
 from mcp_harness.client.api import App
@@ -33,7 +34,9 @@ def main() -> None:
     attempts = int(os.environ.get("CONNECT_ATTEMPTS", str(DEFAULT_CONNECT_ATTEMPTS)))
     host = os.environ.get("CLIENT_HOST", DEFAULT_HOST)
     port = int(os.environ.get("CLIENT_PORT", str(DEFAULT_PORT)))
-    connect = functools.partial(Session.http, url, timeout=TIMEOUT_SECONDS)
+    connect = functools.partial(
+        Session.http, url, EventsClientExtension(), timeout=TIMEOUT_SECONDS
+    )
     try:
         App(connect, url, model, attempts=attempts).serve(host, port)
     finally:
