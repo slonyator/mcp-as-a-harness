@@ -2,7 +2,7 @@
 
 import asyncio
 from collections.abc import AsyncGenerator, Awaitable, Sequence
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from functools import partial
 from typing import Literal, Protocol, final, override
 
@@ -714,7 +714,13 @@ class TestRun:
                 await first.cancel()
                 await settle(cleaning.wait())
                 (await opened.nth(TASK_CANCELLED)).fail(error)
-                with pytest.raises(connection.PROTOCOL_ERROR, match="rejected"):
-                    await asyncio.wait_for(listening, EVENT_TIMEOUT)
+                try:
+                    with pytest.raises(connection.PROTOCOL_ERROR, match="rejected"):
+                        await asyncio.wait_for(asyncio.shield(listening), EVENT_TIMEOUT)
+                finally:
+                    _ = listening.cancel()
+                    with suppress(asyncio.CancelledError, connection.PROTOCOL_ERROR):
+                        await asyncio.wait_for(listening, EVENT_TIMEOUT)
         assert (await opened.nth(TASK_CANCELLED)).released
         assert (await opened.nth(TASK_CREATED)).released
+        assert logs(capfire, STOPPED) == []
