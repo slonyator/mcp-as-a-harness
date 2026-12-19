@@ -384,7 +384,10 @@ async def test_a_read_or_cancel_answered_with_an_error_response_gets_503(
             r.errors.arm(mcp_method, 1)
             response = await request(r, http_method, task_id)
             recovered = await request(r, http_method, task_id)
-        await release_agent(r, capfire)
+        if http_method == "DELETE":
+            await wait_for_logs(capfire, "task stopped {task_id}", 1)
+        else:
+            await release_agent(r, capfire)
     assert_unavailable(response)
     assert recovered.status_code == recovered_status
     assert connection_logs(capfire)[0][0] == LOST
