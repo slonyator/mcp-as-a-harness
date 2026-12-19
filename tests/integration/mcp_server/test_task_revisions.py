@@ -60,6 +60,7 @@ from tests.support.tasks import (
 
 pytestmark = pytest.mark.asyncio
 WARN = 13
+COMPLETED = "task completed {task_id}"
 SLOT_SETTLE_SECONDS = 0.25
 
 
@@ -244,10 +245,15 @@ async def test_a_revision_right_after_a_completed_read_is_admitted(
         await wait_created(capfire, revision.task_id)
         _ = await hand_back(client, revision.task_id, RESULT_TWO)
         _ = await ended(revision)
+        created = logged_task_ids(capfire, CREATED)
+        completed = logged_task_ids(capfire, COMPLETED)
         announced = await drain_with_sentinel(client, capfire, heard)
 
     assert final.status == "completed"
     assert announced == [original.task_id, revision.task_id]
+    assert created == [original.task_id, revision.task_id]
+    assert completed == [original.task_id, revision.task_id]
+    assert logs(capfire, REFUSAL_LOG) == []
 
 
 async def test_a_revision_of_an_expired_original_is_refused(
@@ -295,19 +301,44 @@ async def test_concurrent_revisions_of_one_task_admit_exactly_one(
         )
         tasks = [first, second]
         outcomes = [await refusal_or_none(task, client, capfire) for task in tasks]
+        created = logged_task_ids(capfire, CREATED)
+        completed = logged_task_ids(capfire, COMPLETED)
         announced = await drain_with_sentinel(client, capfire, heard)
 
-    refused = [message for message in outcomes if message is not None]
-    assert refused == [f"task {original.task_id} was already revised"]
-    assert len(announced) == 2
-    assert announced[0] == original.task_id
+    [admitted] = [t.task_id for t, o in zip(tasks, outcomes, strict=True) if o is None]
+    [refused] = [
+        t.task_id for t, o in zip(tasks, outcomes, strict=True) if o is not None
+    ]
+    [warning] = logs(capfire, REFUSAL_LOG)
+    assert [o for o in outcomes if o is not None] == [
+        f"task {original.task_id} was already revised"
+    ]
+    assert announced == [original.task_id, admitted]
+    assert created == [original.task_id, admitted]
+    assert completed == [original.task_id, admitted]
+    assert warning.attributes is not None
+    assert warning.attributes["task_id"] == original.task_id
+    assert warning.attributes["revision_id"] == refused
+    assert error_records(capfire) == []
 
 
-@pytest.mark.parametrize("ending", ["failed", "timed-out", "cancelled"])
+@pytest.mark.parametrize(
+    ("ending", "handed_back", "status", "failure"),
+    [
+        ("failed", [False], "completed", (True, "no")),
+        ("timed-out", [], "completed", (True, "no result within 1s")),
+        ("cancelled", [], "cancelled", None),
+    ],
+)
 async def test_an_ended_attempt_keeps_the_original_claimed(
-    capfire: CaptureLogfire, ending: str
+    capfire: CaptureLogfire,
+    ending: str,
+    handed_back: list[bool],
+    status: str,
+    failure: tuple[bool, str] | None,
 ) -> None:
     timeout = 1.0 if ending == "timed-out" else EVENT_TIMEOUT
+    accepted: list[bool] = []
     async with served(Instance.create(result_timeout_seconds=timeout)) as (
         client,
         heard,
@@ -318,15 +349,21 @@ async def test_an_ended_attempt_keeps_the_original_claimed(
         attempt = await start_revision(client, original.task_id)
         await wait_created(capfire, attempt.task_id)
         if ending == "failed":
-            _ = await hand_back_failure(client, attempt.task_id, "no")
+            result = await hand_back_failure(client, attempt.task_id, "no")
+            accepted.append(result.is_error)
         if ending == "cancelled":
             await attempt.cancel()
+            last = await attempt.status()
         else:
-            _ = await ended(attempt)
+            last = await ended(attempt)
         again = await start_revision(client, original.task_id)
         message = await refusal_of(again)
         announced = await drain_with_sentinel(client, capfire, heard)
 
+    assert accepted == handed_back
+    assert last.status == status
+    outcome = outcome_of(last) if last.status == "completed" else None
+    assert (None if outcome is None else (outcome.is_error, outcome.text)) == failure
     assert message == f"task {original.task_id} was already revised"
     assert announced == [original.task_id, attempt.task_id]
 

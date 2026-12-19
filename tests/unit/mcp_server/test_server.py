@@ -23,7 +23,7 @@ from logfire.testing import CaptureLogfire
 from mcp import MCPError
 from mcp.types import INTERNAL_ERROR, INVALID_PARAMS
 from opentelemetry.sdk.trace import ReadableSpan
-from pydantic import BaseModel, JsonValue
+from pydantic import BaseModel, JsonValue, TypeAdapter
 
 from mcp_harness.contract import (
     COMPLETE_TASK,
@@ -73,6 +73,7 @@ from tests.support.tasks import (
     start_task,
 )
 
+CREATED_DATA = TypeAdapter(dict[str, JsonValue])
 RESULT_ONE = TaskResult(summary="One sentence.", keywords=["x", "y", "z"])
 RESULT_TWO = TaskResult(summary="Another one.", keywords=["p", "q", "r"])
 CREATED_LOG = "task created {task_id}"
@@ -355,9 +356,9 @@ class TestCreate:
         assert TaskCreated.parse(occurrence) == TaskCreated(
             task_id=task.task_id, description=TEXT
         )
-        assert occurrence.model_dump_json(include={"data"}) == (
-            f'{{"data":{{"task_id":"{task.task_id}","description":"{TEXT}"}}}}'
-        )
+        assert CREATED_DATA.validate_json(
+            occurrence.model_dump_json(include={"data"})
+        ) == {"data": {"task_id": task.task_id, "description": TEXT}}
         assert accepted.is_error is False
         assert final.status == "completed"
         assert outcome_of(final).structured_content == RESULT
