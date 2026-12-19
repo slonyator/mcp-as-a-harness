@@ -1,9 +1,9 @@
 # server_agent
 
-The event agent. It subscribes to `task.created`, selects a skill
-and loads it over MCP for each task, runs a Pydantic AI agent on the event's
-description and hands the outcome back through the server's tools. It is an MCP
-client only.
+The event agent. It subscribes to `task.created` and `task.cancelled`, selects
+a skill and loads it over MCP for each task, runs a Pydantic AI agent on the
+event's description and hands the outcome back through the server's tools. It
+is an MCP client only.
 
 ## Rules
 
@@ -37,3 +37,8 @@ client only.
   subscription.
 - **A repeated event is processed once** for the life of the process.
 - **A gap in the event stream is logged, not repaired.**
+- **A cancelled task is stopped, best effort, and the stop is no failure.** A
+  task cancelled before its hand-back is sent hands nothing back and is not
+  processed further; a hand-back already sent is not retried and its answer is
+  not awaited; a cancellation that arrives later changes nothing. The server's
+  status decides.
