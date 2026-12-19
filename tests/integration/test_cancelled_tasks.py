@@ -58,14 +58,16 @@ async def test_a_cancelled_task_ends_cancelled_and_the_event_agent_stops(
         r.served.events(graceful=True) as stream,
     ):
         await wait_for_logs(capfire, SUBSCRIBED, 2)
-        task_id = await post(r.served)
-        async with asyncio.timeout(EVENT_TIMEOUT):
-            _ = await model.entered.wait()
-        await cancelled(r, task_id)
-        await wait_for_logs(capfire, STOPPED, 1)
-        event = await stream.next_event()
-        read = await r.served.http.get(f"/tasks/{task_id}")
-        model.release.set()
+        try:
+            task_id = await post(r.served)
+            async with asyncio.timeout(EVENT_TIMEOUT):
+                _ = await model.entered.wait()
+            await cancelled(r, task_id)
+            await wait_for_logs(capfire, STOPPED, 1)
+            event = await stream.next_event()
+            read = await r.served.http.get(f"/tasks/{task_id}")
+        finally:
+            model.release.set()
     assert await stream.rest() == ""
     assert event["event"] == "task.cancelled"
     assert Snapshot.model_validate_json(event["data"]) == Snapshot(
@@ -108,18 +110,21 @@ async def test_a_cancelled_task_ends_cancelled_and_its_late_hand_back_is_rejecte
     ):
         await wait_for_logs(capfire, SUBSCRIBED, 2)
         relay = await asyncio.wait_for(relays.get(), EVENT_TIMEOUT)
-        task_id = await post(r.served)
-        await wait_for_logs(capfire, RECEIVED, 1)
-        await cancelled(r, task_id)
-        async with asyncio.timeout(EVENT_TIMEOUT):
-            _ = await relay.holding.wait()
-        event = await stream.next_event()
-        r.gate.set()
-        await wait_for_logs(capfire, REJECTED, 1)
-        read = await r.served.http.get(f"/tasks/{task_id}")
-        relay.release.set()
-        async with asyncio.timeout(EVENT_TIMEOUT):
+        try:
+            task_id = await post(r.served)
+            await wait_for_logs(capfire, RECEIVED, 1)
+            await cancelled(r, task_id)
+            async with asyncio.timeout(EVENT_TIMEOUT):
+                _ = await relay.holding.wait()
+            event = await stream.next_event()
+            r.gate.set()
+            await wait_for_logs(capfire, REJECTED, 1)
+            read = await r.served.http.get(f"/tasks/{task_id}")
+            relay.release.set()
             await relay.delivered(f"{task_id}:ended")
+        finally:
+            relay.release.set()
+            r.gate.set()
     assert await stream.rest() == ""
     assert logged_task_ids(capfire, CANCELLED_LOG) == [task_id]
     assert read.status_code == 200

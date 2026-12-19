@@ -200,7 +200,8 @@ class HeldModel:
         counts.update(user_prompts(messages))
         if stage == self.stage:
             self.entered.set()
-            _ = await self.release.wait()
+            async with asyncio.timeout(EVENT_TIMEOUT):
+                _ = await self.release.wait()
         return self.recording(messages, info)
 
     def worker(self) -> Worker:

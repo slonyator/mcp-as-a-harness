@@ -14,6 +14,9 @@ from mcp.types import INTERNAL_ERROR, INVALID_REQUEST
 
 from mcp_harness.contract import Subscription, Unconfirmed
 
+HOLD_SECONDS: Final = 5.0
+"""How long a held stream waits for its release before the test fails."""
+
 OPEN_SUBSCRIPTION: Final = Subscription.open
 """The production `Subscription.open`, kept for fakes while a test patches it."""
 
@@ -243,9 +246,10 @@ class Relayed[TransportT: ClientTransport](Tracked[TransportT]):
 
     async def delivered(self, event_id: str, times: int = 1) -> None:
         """Wait until the reader asked for the next occurrence after `times` yields."""
-        while self._resumed[event_id] < times:
-            self._progress.clear()
-            _ = await self._progress.wait()
+        async with asyncio.timeout(HOLD_SECONDS):
+            while self._resumed[event_id] < times:
+                self._progress.clear()
+                _ = await self._progress.wait()
 
     async def _pump(self) -> None:
         async with aclosing(super().__aiter__()) as occurrences:
@@ -257,7 +261,8 @@ class Relayed[TransportT: ClientTransport](Tracked[TransportT]):
     async def __aiter__(self) -> AsyncGenerator[EventOccurrence]:
         if not self.start.is_set():
             self.started.set()
-            _ = await self.start.wait()
+            async with asyncio.timeout(HOLD_SECONDS):
+                _ = await self.start.wait()
         pumping = asyncio.create_task(self._pump())
         try:
             while (occurrence := await self._arrivals.get()) is not None:
@@ -276,5 +281,6 @@ class Relayed[TransportT: ClientTransport](Tracked[TransportT]):
     async def _copies(self, occurrence: EventOccurrence) -> int:
         if not self.release.is_set():
             self.holding.set()
-            _ = await self.release.wait()
+            async with asyncio.timeout(HOLD_SECONDS):
+                _ = await self.release.wait()
         return 2 if occurrence.event_id == self._repeated else 1

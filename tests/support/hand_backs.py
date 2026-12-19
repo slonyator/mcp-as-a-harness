@@ -16,6 +16,7 @@ from pydantic import BaseModel
 
 from mcp_harness.contract import COMPLETE_TASK, FAIL_TASK
 from mcp_harness.mcp_server import Instance
+from tests.conftest import EVENT_TIMEOUT
 from tests.support.unreachable import Fault, ToolFault
 
 HAND_BACK_TOOLS: Final = frozenset({COMPLETE_TASK, FAIL_TASK})
@@ -76,5 +77,6 @@ class HandBackRecorder(Middleware):
             if self._holding:
                 self._holding = False
                 self.held.set()
-                _ = await self._gate.wait()
+                async with asyncio.timeout(EVENT_TIMEOUT):
+                    _ = await self._gate.wait()
         return await call_next(context)
