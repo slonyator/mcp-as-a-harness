@@ -6,6 +6,7 @@ from collections.abc import AsyncGenerator
 from contextlib import aclosing, suppress
 from typing import Final, final, override
 
+import pytest
 from fastmcp import Client
 from fastmcp.client.transports import ClientTransport
 from fastmcp_events import EventOccurrence, EventSubscription
@@ -219,6 +220,7 @@ class Relayed[TransportT: ClientTransport](Tracked[TransportT]):
         cursor: str | None,
     ) -> None:
         super().__init__(client, event_type, cursor=cursor)
+        self.opened_from: str | None = cursor
         self.start = asyncio.Event()
         self.start.set()
         self.started = asyncio.Event()
@@ -284,3 +286,21 @@ class Relayed[TransportT: ClientTransport](Tracked[TransportT]):
             async with asyncio.timeout(HOLD_SECONDS):
                 _ = await self.release.wait()
         return 2 if occurrence.event_id == self._repeated else 1
+
+
+def relaying[TransportT: ClientTransport](
+    monkeypatch: pytest.MonkeyPatch, *event_types: str
+) -> list[Relayed[TransportT]]:
+    """Open `event_types` subscriptions as `Relayed`; the list fills as they open."""
+    relays: list[Relayed[TransportT]] = []
+
+    def opener(
+        client: Client[TransportT], name: str, *, cursor: str | None
+    ) -> EventSubscription | Relayed[TransportT]:
+        if name not in event_types:
+            return OPEN_SUBSCRIPTION(client, name, cursor=cursor)
+        relays.append(Relayed(client, name, cursor=cursor))
+        return relays[-1]
+
+    monkeypatch.setattr(Subscription, "open", opener)
+    return relays

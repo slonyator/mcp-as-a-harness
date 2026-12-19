@@ -5,6 +5,7 @@ from typing import Final
 
 import pytest
 from fastmcp import FastMCP
+from fastmcp.client.transports import FastMCPTransport
 from logfire.testing import CaptureLogfire
 from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.trace import StatusCode
@@ -12,17 +13,24 @@ from opentelemetry.util.types import AttributeValue
 
 from mcp_harness.client.broadcast import StoppedError, Waits
 from mcp_harness.client.gateway import Snapshot, TaskServer
-from mcp_harness.contract import Session
+from mcp_harness.contract import TASK_COMPLETED, Session, Subscription
 from mcp_harness.mcp_server import Instance
-from tests.conftest import EVENT_TIMEOUT, InMemoryClient, connect
-from tests.spans import error_records, exception_types, logs
+from tests.conftest import (
+    EVENT_TIMEOUT,
+    InMemoryClient,
+    connect,
+    tolerate_unclosed_push_stream,
+)
+from tests.spans import descends_from, error_records, exception_types, logs
 from tests.support.client import (
     INFO,
     WARN,
     FastPolls,
     logged_task_ids,
     request_link,
+    wait_for_logs,
 )
+from tests.support.streams import Relayed, Tracked, relaying
 from tests.support.tasks import (
     RESULT,
     TEXT,
@@ -30,11 +38,14 @@ from tests.support.tasks import (
     ending_tasks,
     hand_back_failure_when_waiting,
     hand_back_when_waiting,
+    start_task,
 )
 from tests.support.unreachable import Unanswered
 
 RESULT_LOG: Final = "task result {task_id}"
 CANCELLED_LOG: Final = "task cancelled {task_id}"
+FOLLOWED: Final = "task endings followed {event_type}"
+WOKEN_LOG: Final = "task woken {task_id}"
 WAIT_SPAN: Final = "task wait {task_id}"
 FAILED_LOG: Final = "task result failed {task_id}"
 SETTLE_STEPS: Final = 20
@@ -52,12 +63,13 @@ async def following(
 ) -> AsyncGenerator[tuple[Waits, InMemoryClient]]:
     """Waits running on a session to `mcp`, and a client that starts Tasks."""
     waits = Waits()
-    async with (
-        Session(lambda: connect(mcp), attempts=1) as session,
-        connect(mcp) as client,
-        waits.running(TaskServer(session, sleep=polls)),
-    ):
-        yield waits, client
+    with tolerate_unclosed_push_stream():
+        async with (
+            Session(lambda: connect(mcp), attempts=1) as session,
+            connect(mcp) as client,
+            waits.running(TaskServer(session, sleep=polls)),
+        ):
+            yield waits, client
 
 
 async def next_snapshot(stream: AsyncGenerator[Snapshot]) -> Snapshot | None:
@@ -102,8 +114,92 @@ class TestRunning:
         assert exception_types(span) == []
         assert error_records(capfire) == []
 
+    @pytest.mark.asyncio
+    async def test_releases_every_ending_feed_and_ends_its_span_without_an_error(
+        self, capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        polls = FastPolls()
+        mcp = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
+        tracked: list[Tracked[FastMCPTransport]] = []
+
+        def open_tracked(
+            client: InMemoryClient, name: str, *, cursor: str | None
+        ) -> Tracked[FastMCPTransport]:
+            tracked.append(Tracked(client, name, cursor=cursor))
+            return tracked[-1]
+
+        monkeypatch.setattr(Subscription, "open", open_tracked)
+        async with following(mcp, polls) as (waits, client):
+            await wait_for_logs(capfire, FOLLOWED, 3)
+            _ = await waits.start(client, TEXT, request_link())
+            await polled(polls)
+
+        spans = logs(capfire, "task endings {event_type}")
+        assert len(tracked) == 3
+        assert all(feed.released for feed in tracked)
+        assert len(spans) == 3
+        assert all(span.end_time is not None for span in spans)
+        assert all(span.status.status_code is StatusCode.UNSET for span in spans)
+        assert [exception_types(span) for span in spans] == [[]] * 3
+        assert error_records(capfire) == []
+
+    @pytest.mark.asyncio
+    async def test_an_ending_of_a_task_started_elsewhere_wakes_nothing(
+        self, capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        polls = FastPolls()
+        mcp = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
+        relays: list[Relayed[FastMCPTransport]] = relaying(monkeypatch, TASK_COMPLETED)
+        async with following(mcp, polls) as (waits, client), connect(mcp) as other:
+            stream = waits.open()
+            await wait_for_logs(capfire, FOLLOWED, 3)
+            polls.arm()
+            local = await waits.start(client, TEXT, request_link())
+            await polls.entered()
+            foreign = await start_task(other, TEXT)
+            await hand_back_when_waiting(other, capfire, foreign.task_id)
+            await relays[0].delivered(f"{foreign.task_id}:ended")
+            await hand_back_when_waiting(client, capfire, local)
+            received = await next_snapshot(stream)
+            polls.release()
+
+        assert received == Snapshot(task_id=local, status="completed", result=RESULT)
+        assert logged_task_ids(capfire, WOKEN_LOG) == [local]
+        assert [
+            (e.name, dict(e.attributes or {})) for e in error_records(capfire)
+        ] == []
+
 
 class TestStart:
+    @pytest.mark.asyncio
+    async def test_a_wake_is_logged_in_the_wait_before_the_outcome(
+        self, capfire: CaptureLogfire
+    ) -> None:
+        polls = FastPolls()
+        mcp = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
+        async with following(mcp, polls) as (waits, client):
+            stream = waits.open()
+            polls.arm()
+            task_id = await waits.start(client, TEXT, request_link())
+            await polls.entered()
+            await hand_back_when_waiting(client, capfire, task_id)
+            received = await next_snapshot(stream)
+        polls.release()
+
+        [span] = wait_spans(capfire)
+        [woken] = logs(capfire, WOKEN_LOG)
+        [result] = logs(capfire, RESULT_LOG)
+        assert received == Snapshot(task_id=task_id, status="completed", result=RESULT)
+        assert levels(capfire, WOKEN_LOG) == [INFO]
+        assert woken.end_time is not None
+        assert result.start_time is not None
+        assert woken.end_time <= result.start_time
+        assert woken.attributes is not None
+        assert woken.attributes["event_type"] == "task.completed"
+        assert woken.attributes["task_id"] == task_id
+        assert descends_from(capfire, woken, span)
+        assert error_records(capfire) == []
+
     @pytest.mark.asyncio
     async def test_follows_a_task_to_its_result(self, capfire: CaptureLogfire) -> None:
         polls = FastPolls()

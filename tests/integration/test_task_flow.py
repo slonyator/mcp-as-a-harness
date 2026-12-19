@@ -60,6 +60,8 @@ RUN = "agent run {task_id}"
 COMPLETED = "task completed {task_id}"
 RESULT_RECEIVED = "task result {task_id}"
 WAIT: Final = "task wait {task_id}"
+ENDINGS_FOLLOWED = "task endings followed {event_type}"
+WOKEN = "task woken {task_id}"
 EVENT_TASK = "event agent task {task_id}"
 SHORTENED: Final = "Summarize the release notes."
 SUBMITTED: Final = "Summarize the release notes, and leave out every price."
@@ -120,13 +122,15 @@ async def event_agent(
                 await running
 
 
-def client_app(server: FastMCP[None], model: FunctionModel) -> FastAPI:
+def client_app(
+    server: FastMCP[None], model: FunctionModel, polls: FastPolls
+) -> FastAPI:
     return App(
         lambda: connect(server),
         server,
         model,
         attempts=1,
-        sleep=FastPolls(),
+        sleep=polls,
     ).build()
 
 
@@ -151,7 +155,8 @@ async def test_posted_text_is_processed_and_streamed(
     model = RecordingModel()
     scripted = StartTaskModel()
     server = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
-    app = client_app(server, scripted.model)
+    polls = FastPolls()
+    app = client_app(server, scripted.model, polls)
     with tolerate_unclosed_push_stream(), instrumentation_undone(monkeypatch):
         _ = logfire.instrument_fastapi(app)
         async with (
@@ -159,11 +164,15 @@ async def test_posted_text_is_processed_and_streamed(
             serving(app) as served,
             served.events(graceful=True) as stream,
         ):
+            await wait_for_logs(capfire, ENDINGS_FOLLOWED, 3)
+            polls.arm()
             posted = await served.post_task({"text": TEXT})
             task_id = STRINGS.validate_json(posted.content)["task_id"]
+            await polls.entered()
             working = await served.http.get(f"/tasks/{task_id}")
             gate.set()
             event = await stream.next_event()
+            polls.release()
             await wait_for_logs(capfire, EVENT_TASK, 1)
             fetched = await served.http.get(f"/tasks/{task_id}")
     [request] = request_spans(capfire, "POST /tasks")
@@ -178,6 +187,15 @@ async def test_posted_text_is_processed_and_streamed(
     assert Snapshot.model_validate_json(event["data"]) == completed(task_id)
     assert Snapshot.model_validate_json(fetched.content) == completed(task_id)
     assert_flow(capfire, task_id)
+    assert {
+        str((log.attributes or {}).get("event_type"))
+        for log in logs(capfire, ENDINGS_FOLLOWED)
+    } == {"task.completed", "task.failed", "task.cancelled"}
+    [woken] = logs(capfire, WOKEN)
+    [outcome] = logs(capfire, RESULT_RECEIVED)
+    assert (woken.attributes or {}).get("event_type") == "task.completed"
+    assert descends_from(capfire, woken, span)
+    assert (woken.start_time or 0) <= (outcome.start_time or 0)
     assert span.parent is None
     assert [link.context for link in span.links] == [request.get_span_context()]
     assert error_records(capfire) == []
@@ -250,7 +268,7 @@ async def test_a_model_that_drops_a_clause_still_submits_the_whole_text(
             served_agent(mcp, model.worker()),
         ):
             client = App(
-                functools.partial(Session.http, mcp.url),
+                functools.partial(Session.http, mcp.url, EventsClientExtension()),
                 mcp.url,
                 FunctionModel(drops_a_clause),
                 attempts=1,

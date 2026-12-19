@@ -32,6 +32,7 @@ from mcp_harness.contract import (
 )
 
 EXPECTED_OUTCOMES: Final = (
+    telemetry.Outcome("events/stream", "-32000"),
     *(
         outcome
         for method in ("tasks/get", "tasks/cancel")

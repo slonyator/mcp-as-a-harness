@@ -45,9 +45,13 @@ from mcp_harness.contract import (
 )
 from mcp_harness.contract.upstream.tasks import ToolCall
 from tests.conftest import EVENT_TIMEOUT, listen
-from tests.spans import logs
+from tests.spans import finished, logs, span_context
 
 REPLY = "created"
+ENDING_TYPES: Final = ("task.completed", "task.failed", "task.cancelled")
+ENDINGS: Final = len(ENDING_TYPES)
+REOPEN_POLL: Final = 0.05
+ENDINGS_SPAN: Final = "task endings {event_type}"
 LOST: Final = "MCP connection lost"
 REOPENED: Final = "MCP connection reopened"
 INFO: Final = 9
@@ -159,6 +163,28 @@ def connection_logs(
     ]
 
 
+def waits_connection_logs(
+    capfire: CaptureLogfire,
+) -> list[tuple[str, AttributeValue, AttributeValue | None]]:
+    """The connection logs outside the traces of the `task endings` readers."""
+    readers = {
+        span_context(span).trace_id
+        for span in capfire.exporter.exported_spans
+        if span.name == ENDINGS_SPAN
+    }
+    return [
+        (
+            span.name,
+            span.attributes["logfire.level_num"],
+            span.attributes.get("attempt"),
+        )
+        for span in capfire.exporter.exported_spans
+        if span.name in {LOST, REOPENED}
+        and span.attributes is not None
+        and span_context(span).trace_id not in readers
+    ]
+
+
 def tool_calls(
     tool_name: str, arguments: Sequence[Mapping[str, JsonValue]]
 ) -> ModelResponse:
@@ -255,6 +281,29 @@ class FastPolls:
         self._free = asyncio.Event()
         self._free.set()
         self._counted: list[tuple[int, asyncio.Event]] = []
+        self._barrier: asyncio.Event | None = None
+        self._barrier_entries = 0
+        self._barrier_counted: list[tuple[int, asyncio.Event]] = []
+
+    def arm(self) -> None:
+        """Hold every pause entered from now on until `release`."""
+        self._barrier = asyncio.Event()
+        self._barrier_entries = 0
+        self._barrier_counted = []
+
+    def release(self) -> None:
+        """Let every held pause, and every later one, run its course."""
+        if self._barrier is not None:
+            self._barrier.set()
+
+    async def entered(self, pauses: int = 1) -> None:
+        """Wait until `pauses` pauses were entered since `arm`."""
+        if self._barrier_entries >= pauses:
+            return
+        reached = asyncio.Event()
+        self._barrier_counted.append((pauses, reached))
+        async with asyncio.timeout(EVENT_TIMEOUT):
+            _ = await reached.wait()
 
     async def after(self, pauses: int) -> None:
         """Wait until the wait has paused at least `pauses` times."""
@@ -272,9 +321,23 @@ class FastPolls:
                 reached.set()
         self.polled.set()
         self._asleep.set()
-        await asyncio.sleep(seconds / 100)
-        _ = await self._free.wait()
-        self._asleep.clear()
+        try:
+            await self._held()
+            await asyncio.sleep(seconds / 100)
+            _ = await self._free.wait()
+        finally:
+            self._asleep.clear()
+
+    async def _held(self) -> None:
+        barrier = self._barrier
+        if barrier is None or barrier.is_set():
+            return
+        self._barrier_entries += 1
+        for pauses, reached in self._barrier_counted:
+            if self._barrier_entries >= pauses:
+                reached.set()
+        async with asyncio.timeout(EVENT_TIMEOUT):
+            _ = await barrier.wait()
 
     @asynccontextmanager
     async def between(self) -> AsyncGenerator[None]:
@@ -286,3 +349,39 @@ class FastPolls:
             yield
         finally:
             self._free.set()
+
+
+def stream_opens(capfire: CaptureLogfire) -> dict[str, int]:
+    """How many event streams of each ending type were opened so far."""
+    return {
+        event_type: len(
+            {
+                span_context(span).span_id
+                for span in capfire.exporter.exported_spans
+                if span.name == f"MCP send events/stream {event_type}"
+                and (span.attributes or {}).get("logfire.span_type") == "pending_span"
+            }
+        )
+        for event_type in ENDING_TYPES
+    }
+
+
+async def reopened_streams(capfire: CaptureLogfire, before: dict[str, int]) -> None:
+    """Wait until every ending type opened a stream after the `before` counts."""
+    for _ in range(int(EVENT_TIMEOUT / REOPEN_POLL)):
+        opened = stream_opens(capfire)
+        if all(opened[event_type] > before[event_type] for event_type in ENDING_TYPES):
+            return
+        await asyncio.sleep(REOPEN_POLL)
+    msg = "an ending feed was never reopened"
+    raise AssertionError(msg)
+
+
+async def skill_read(capfire: CaptureLogfire) -> None:
+    """Wait until the event agent has read the skill, so it only waits on its model."""
+    for _ in range(int(EVENT_TIMEOUT / REOPEN_POLL)):
+        if finished(capfire, "resources/read"):
+            return
+        await asyncio.sleep(REOPEN_POLL)
+    msg = "the event agent never read the skill"
+    raise AssertionError(msg)

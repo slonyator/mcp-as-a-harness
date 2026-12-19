@@ -1,8 +1,8 @@
 """Follow every started Task to its end once for the whole application.
 
-One wait per Task polls it, logs its outcome and publishes it to every open
-stream. This module knows no MCP type: everything it asks about Tasks goes
-through a `TaskServer`.
+One wait per Task follows it, woken by the server's ending events and polling
+it, logs its outcome and publishes it to every open stream. This module knows
+no MCP type: everything it asks about Tasks goes through a `TaskServer`.
 """
 
 import asyncio
@@ -87,16 +87,17 @@ class Waits:
         A wait that already failed recorded that on its span, so it does not
         fail the exit.
         """
-        self._server = server
-        try:
-            yield
-        finally:
-            self._server = None
-            for scope in self._waits.values():
-                scope.cancel()
-            for wait in tuple(self._waits):
-                with suppress(Exception):
-                    await wait
+        async with server.listening():
+            self._server = server
+            try:
+                yield
+            finally:
+                self._server = None
+                for scope in self._waits.values():
+                    scope.cancel()
+                for wait in tuple(self._waits):
+                    with suppress(Exception):
+                        await wait
 
     async def _run_wait(
         self,
@@ -117,7 +118,9 @@ class Waits:
             scope,
         ):
             try:
-                snapshot = await server.follow(task_id, lost=self._lost(task_id))
+                snapshot = await server.follow(
+                    task_id, lost=self._lost(task_id), woken=self._woken(task_id)
+                )
             except Exception as error:
                 self._report(
                     Snapshot(
@@ -128,6 +131,13 @@ class Waits:
                 )
                 raise
             self._report(snapshot)
+
+    @staticmethod
+    def _woken(task_id: str) -> Callable[[str], None]:
+        def log(event_type: str) -> None:
+            logfire.info("task woken {task_id}", task_id=task_id, event_type=event_type)
+
+        return log
 
     @staticmethod
     def _lost(task_id: str) -> Callable[[Exception], None]:

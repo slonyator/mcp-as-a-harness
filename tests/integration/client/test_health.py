@@ -13,36 +13,43 @@ import pytest
 import uvicorn
 from fastapi import FastAPI
 from fastmcp.client.transports import StreamableHttpTransport
+from fastmcp_events import EventsClientExtension
 from logfire.testing import CaptureLogfire
 
 from mcp_harness.client import dependencies
 from mcp_harness.client.api import App
 from mcp_harness.contract import HEALTH_BODY, HEALTH_PATH, Session
+from tests.conftest import tolerate_unclosed_push_stream
 from tests.integration.client.responses import assert_unavailable
 from tests.spans import error_records
 from tests.support.asgi import BASE_URL, Served, serving
 from tests.support.client import (
     FastPolls,
     StartTaskModel,
-    connection_logs,
     instrumentation_undone,
+    waits_connection_logs,
 )
 from tests.support.http_server import RestartableMcpServer, entry_point_app
 from tests.support.unreachable import silent_health_app
 
-pytestmark = pytest.mark.asyncio
+pytestmark = [
+    pytest.mark.asyncio,
+    pytest.mark.filterwarnings(
+        "ignore:Unclosed <MemoryObjectSendStream:ResourceWarning"
+    ),
+]
 
 WAIT_SECONDS = 1.5
 
 
 @pytest.fixture(autouse=True)
 def traced_requests(monkeypatch: pytest.MonkeyPatch) -> Generator[None]:
-    with instrumentation_undone(monkeypatch):
+    with tolerate_unclosed_push_stream(), instrumentation_undone(monkeypatch):
         yield
 
 
 def client_app(mcp: RestartableMcpServer) -> App[StreamableHttpTransport]:
-    connect = functools.partial(Session.http, mcp.url)
+    connect = functools.partial(Session.http, mcp.url, EventsClientExtension())
     return App(connect, mcp.url, StartTaskModel().model, attempts=1, sleep=FastPolls())
 
 
@@ -118,7 +125,7 @@ async def test_a_stopped_server_gets_503_and_no_telemetry(
     assert recovered == (200, HEALTH_BODY)
     assert health_records(capfire) == []
     assert error_records(capfire) == []
-    assert connection_logs(capfire) == []
+    assert waits_connection_logs(capfire) == []
 
 
 async def test_a_server_that_never_answers_gets_503_at_the_deadline(

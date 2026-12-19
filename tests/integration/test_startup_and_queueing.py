@@ -7,6 +7,7 @@ from functools import partial
 from typing import Final, final
 
 import pytest
+from fastmcp_events import EventsClientExtension
 from logfire.testing import CaptureLogfire
 from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.trace import SpanKind
@@ -97,7 +98,7 @@ async def client_and_server() -> AsyncGenerator[
     server = Instance.create(result_timeout_seconds=BOUND_SECONDS)
     async with serving_server(server.http_app(path="/mcp")) as mcp:
         client = App(
-            partial(Session.http, mcp.url),
+            partial(Session.http, mcp.url, EventsClientExtension()),
             mcp.url,
             StartTaskModel().model,
             attempts=1,

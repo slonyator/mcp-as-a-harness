@@ -14,6 +14,7 @@ import httpx2
 import logfire
 import pytest
 from fastapi import FastAPI
+from fastmcp_events import EventsClientExtension
 from logfire.testing import CaptureLogfire
 from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.trace import SpanKind, StatusCode
@@ -27,23 +28,36 @@ from mcp_harness.client.tasks import Receipt
 from mcp_harness.contract import PROTOCOL_ERROR, Session
 from mcp_harness.mcp_server import Instance
 from mcp_harness.mcp_server import __main__ as server_entry
-from tests.conftest import EVENT_TIMEOUT
+from tests.conftest import EVENT_TIMEOUT, tolerate_unclosed_push_stream
 from tests.integration.client.responses import (
     WAIT_SPAN,
     assert_unavailable,
     frame_of,
 )
-from tests.spans import error_records, exception_types, is_error, logs, span_context
+from tests.spans import (
+    descends_from,
+    error_records,
+    exception_types,
+    finished,
+    is_error,
+    logs,
+    span_context,
+)
 from tests.support.asgi import Served, serving
 from tests.support.client import (
+    ENDING_TYPES,
+    ENDINGS,
+    ENDINGS_SPAN,
     LOST,
+    REOPEN_POLL,
     REOPENED,
     WARN,
     FastPolls,
     StartTaskModel,
-    connection_logs,
     instrumentation_undone,
     logged_task_ids,
+    reopened_streams,
+    stream_opens,
     wait_for_logs,
 )
 from tests.support.following import (
@@ -62,10 +76,20 @@ from tests.support.http_server import RestartableMcpServer
 from tests.support.tasks import RejectTaskReads, hand_back_when_waiting
 from tests.support.unreachable import silent_app
 
-pytestmark = pytest.mark.asyncio
+pytestmark = [
+    pytest.mark.asyncio,
+    pytest.mark.filterwarnings(
+        "ignore:Unclosed <MemoryObjectSendStream:ResourceWarning"
+    ),
+]
 
-SUBMISSION: Final = TypeAdapter(Receipt)
 RESULT_LOG: Final = "task result {task_id}"
+UNHEARD_LOG: Final = "task endings unheard {event_type}"
+GAP_LOG: Final = "event stream has a gap {event_type}"
+STREAM_CLOSED: Final = "-32000"
+WOKEN_LOG: Final = "task woken {task_id}"
+FOLLOWED: Final = "task endings followed {event_type}"
+SUBMISSION: Final = TypeAdapter(Receipt)
 CREATED_LOG: Final = "task created {task_id}"
 STATUS_READ: Final = "MCP send tasks/get"
 RECEIVED: Final = "event received {event_type} {task_id}"
@@ -74,14 +98,18 @@ RECEIVED: Final = "event received {event_type} {task_id}"
 @pytest.fixture(autouse=True)
 def traced_requests(monkeypatch: pytest.MonkeyPatch) -> Generator[None]:
     """Trace every app's requests as `__main__` does, undone after the test."""
-    with instrumentation_undone(monkeypatch):
+    with tolerate_unclosed_push_stream(), instrumentation_undone(monkeypatch):
         yield
 
 
-def app_for(mcp: RestartableMcpServer) -> FastAPI:
-    connect = functools.partial(Session.http, mcp.url)
+def app_for(mcp: RestartableMcpServer, polls: FastPolls | None = None) -> FastAPI:
+    connect = functools.partial(Session.http, mcp.url, EventsClientExtension())
     app = App(
-        connect, mcp.url, StartTaskModel().model, attempts=1, sleep=FastPolls()
+        connect,
+        mcp.url,
+        StartTaskModel().model,
+        attempts=1,
+        sleep=polls or FastPolls(),
     ).build()
     _ = logfire.instrument_fastapi(app)
     return app
@@ -154,17 +182,99 @@ async def test_a_post_after_an_outage_creates_a_task(
     assert error_records(capfire) == []
 
 
-async def test_a_restart_that_no_request_hits_keeps_the_client(
-    capfire: CaptureLogfire,
-) -> None:
-    async with RestartableMcpServer() as mcp, serving(app_for(mcp)) as served:
+async def test_an_idle_restart_keeps_waking_tasks(capfire: CaptureLogfire) -> None:
+    polls = FastPolls()
+    async with (
+        RestartableMcpServer() as mcp,
+        serving(app_for(mcp, polls)) as served,
+        served.events(graceful=True) as stream,
+    ):
+        await wait_for_logs(capfire, FOLLOWED, ENDINGS)
+        opened = stream_opens(capfire)
         await mcp.stop()
         await mcp.start()
-        task_id = await completed_and_followed(mcp, served, capfire, "After it.")
-    assert logged_task_ids(capfire, CREATED_LOG) == [task_id]
+        await reopened_streams(capfire, opened)
+        polls.arm()
+        task_id = await post(served)
+        await polls.entered()
+        async with Session.http(mcp.url) as worker:
+            await hand_back_when_waiting(worker, capfire, task_id)
+        event = await stream.next_event()
+        polls.release()
+    assert event["event"] == "task.completed"
+    assert event["id"] == task_id
     assert logged_task_ids(capfire, RESULT_LOG) == [task_id]
-    assert logs(capfire, WAIT_SPAN)
-    assert connection_logs(capfire) == []
+    assert sorted(
+        str((log.attributes or {}).get("event_type")) for log in logs(capfire, GAP_LOG)
+    ) == sorted(ENDING_TYPES)
+    assert sorted(
+        span.name
+        for span in capfire.exporter.exported_spans
+        if (span.attributes or {}).get("error.type") == STREAM_CLOSED
+    ) == sorted(f"MCP send events/stream {event_type}" for event_type in ENDING_TYPES)
+    assert [
+        (log.attributes or {}).get("event_type") for log in logs(capfire, WOKEN_LOG)
+    ] == ["task.completed"]
+    assert logged_task_ids(capfire, CREATED_LOG) == [task_id]
+    assert [
+        span
+        for span in logs(capfire, WAIT_SPAN)
+        if (span.attributes or {}).get("task_id") == task_id
+    ]
+    assert {
+        str((log.attributes or {}).get("logfire.level_num"))
+        for log in logs(capfire, GAP_LOG)
+    } == {str(WARN)}
+    assert {
+        str((span.attributes or {}).get("logfire.level_num"))
+        for span in capfire.exporter.exported_spans
+        if (span.attributes or {}).get("error.type") == STREAM_CLOSED
+    } == {str(WARN)}
+    assert error_records(capfire) == []
+
+
+async def every_ending_unheard(capfire: CaptureLogfire) -> None:
+    """Wait until each ending type has been logged unheard."""
+    for _ in range(int(EVENT_TIMEOUT / REOPEN_POLL)):
+        heard = {
+            str((log.attributes or {}).get("event_type"))
+            for log in logs(capfire, UNHEARD_LOG)
+        }
+        if heard == set(ENDING_TYPES):
+            return
+        await asyncio.sleep(REOPEN_POLL)
+    msg = "an ending type was never logged unheard"
+    raise AssertionError(msg)
+
+
+async def test_an_exhausted_session_follows_again_and_wakes_a_new_task(
+    capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(gateway, "RETRY_INTERVAL_SECONDS", 0.05)
+    polls = FastPolls()
+    async with (
+        RestartableMcpServer() as mcp,
+        serving(app_for(mcp, polls)) as served,
+        served.events(graceful=True) as stream,
+    ):
+        await wait_for_logs(capfire, FOLLOWED, ENDINGS)
+        opened = stream_opens(capfire)
+        await mcp.stop()
+        await every_ending_unheard(capfire)
+        await mcp.start()
+        await reopened_streams(capfire, opened)
+        polls.arm()
+        task_id = await post(served)
+        await polls.entered()
+        async with Session.http(mcp.url) as worker:
+            await hand_back_when_waiting(worker, capfire, task_id)
+        event = await stream.next_event()
+        polls.release()
+    assert event["event"] == "task.completed"
+    assert event["id"] == task_id
+    assert [
+        (log.attributes or {}).get("event_type") for log in logs(capfire, WOKEN_LOG)
+    ] == ["task.completed"]
 
 
 async def test_a_server_that_answers_404_to_a_status_read_gets_503_then_recovers(
@@ -250,36 +360,46 @@ async def test_a_restart_with_a_waiting_task_fails_it_without_error(
     capfire: CaptureLogfire,
 ) -> None:
     async with rig() as r, r.served.events(graceful=True) as stream:
+        r.polls.arm()
         task_id = await post_created(r, capfire)
-        async with r.polls.between():
-            await r.mcp.stop()
-        await wait_for_logs(capfire, LOST_LOG, 1)
+        await r.polls.entered()
+        await r.mcp.stop()
+        r.polls.release()
+        await wait_for_logs(capfire, LOST, 1)
         await r.mcp.start()
         event = await stream.next_event()
         read = await get(r.served, f"/tasks/{task_id}")
         r.gate.set()
         again = await post(r.served)
         completed = await stream.next_event()
+    [wait] = [
+        span
+        for span in logs(capfire, WAIT_SPAN)
+        if (span.attributes or {}).get("task_id") == task_id
+    ]
+    owners = [wait, *logs(capfire, ENDINGS_SPAN)]
+    reopened = [
+        span
+        for span in finished(capfire, "MCP connection reopened")
+        if any(descends_from(capfire, span, owner) for owner in owners)
+    ]
+    under_the_wait = [
+        span.name
+        for span in capfire.exporter.exported_spans
+        if span.name == FAILED_LOG
+        and (span.attributes or {}).get("task_id", task_id) == task_id
+        and (span.attributes or {}).get("logfire.span_type") != "pending_span"
+        and span.parent is not None
+        and span.parent.span_id == span_context(wait).span_id
+    ]
     assert frame_of(event) == Snapshot(
         task_id=task_id, status="failed", error=LOST_TASK
     )
     assert event["event"] == "task.failed"
     assert read.status_code == 404
     assert (completed["event"], completed["id"]) == ("task.completed", again)
-    [wait] = [
-        span
-        for span in logs(capfire, WAIT_SPAN)
-        if (span.attributes or {}).get("task_id") == task_id
-    ]
-    assert [
-        span.name
-        for span in capfire.exporter.exported_spans
-        if span.name in {LOST_LOG, "MCP connection reopened", FAILED_LOG}
-        and (span.attributes or {}).get("task_id", task_id) == task_id
-        and (span.attributes or {}).get("logfire.span_type") != "pending_span"
-        and span.parent is not None
-        and span.parent.span_id == span_context(wait).span_id
-    ] == [LOST_LOG, "MCP connection reopened", FAILED_LOG]
+    assert under_the_wait == [FAILED_LOG]
+    assert len(reopened) == 1
     assert error_records(capfire) == []
 
 
@@ -390,7 +510,10 @@ async def test_a_read_or_cancel_answered_with_an_error_response_gets_503(
             await release_agent(r, capfire)
     assert_unavailable(response)
     assert recovered.status_code == recovered_status
-    assert connection_logs(capfire)[0][0] == LOST
+    [failing, _recovering] = finished(capfire, f"{http_method} /tasks/")
+    assert [
+        descends_from(capfire, span, failing) for span in finished(capfire, LOST)
+    ] == [True]
     assert agent_run_errors(capfire) == []
     assert {span.name for span in error_records(capfire)} == {
         f"MCP send {mcp_method}",

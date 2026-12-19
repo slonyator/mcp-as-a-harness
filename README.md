@@ -16,8 +16,9 @@ flowchart LR
 
 - **`client-agent`** is a FastAPI app. Its PydanticAI agent can only call
   `process_task` and starts one MCP Task per successful `POST /tasks`. The
-  service follows every Task it starts to its end and streams the outcomes
-  to `/events`.
+  service follows every Task it starts to its end, woken by the ending
+  events and polling `tasks/get` as fallback, and streams the outcomes to
+  `/events`.
 - **`mcp-server`** runs `process_task` as an MCP Task in an in-memory Docket
   store with 10 processing slots. It emits `task.created`, serves the skills
   and takes results back through `complete_task` or `fail_task`.
