@@ -2,7 +2,7 @@
 
 import asyncio
 from collections.abc import AsyncGenerator, Awaitable, Callable
-from contextlib import asynccontextmanager, suppress
+from contextlib import asynccontextmanager
 from functools import partial
 from typing import Final, Literal, final
 
@@ -298,10 +298,13 @@ class TaskServer:
         finally:
             for scope in scopes:
                 scope.cancel()
-            with suppress(Exception):
+            try:
                 async with asyncio.timeout(TIMEOUT_SECONDS):
-                    for reader in readers:
-                        await reader
+                    await self._joined(tuple(readers))
+            finally:
+                for reader in readers:
+                    _ = reader.cancel()
+            self._raise_failure(tuple(readers))
 
     async def _paused(self, seconds: float, wake: _Wake) -> bool:
         """Pause `seconds` or until `wake` is set; whether the wake ended it.
@@ -346,6 +349,8 @@ class TaskServer:
 
         for racer in racers:
             racer.add_done_callback(leave)
+        if not pending:
+            gone.set()
         _ = await gone.wait()
 
     @staticmethod
@@ -371,22 +376,43 @@ class TaskServer:
             ),
             scope,
         ):
-            feed: _Followed | None = None
-            while True:
-                try:
-                    feed = feed or await self._follow(event_type)
-                    announcing = asyncio.create_task(self._announce(feed, event_type))
-                    try:
-                        async for occurrence in feed.occurrences():
-                            self._wake(event_type, parse, occurrence)
-                    finally:
-                        _ = announcing.cancel()
-                except UnavailableError as error:
-                    self._unheard(event_type, error)
-                    await asyncio.sleep(RETRY_INTERVAL_SECONDS)
-                except PROTOCOL_ERROR as error:
-                    self._unheard(event_type, error)
-                    return
+            announcements: list[asyncio.Task[None]] = []
+            try:
+                await self._listen(event_type, parse, announcements)
+            finally:
+                for announcing in announcements:
+                    _ = announcing.cancel()
+                with anyio.CancelScope(shield=True):
+                    await self._joined(tuple(announcements))
+
+    async def _listen(
+        self,
+        event_type: str,
+        parse: Ending,
+        announcements: list[asyncio.Task[None]],
+    ) -> None:
+        feed: _Followed | None = None
+        while True:
+            try:
+                feed = feed or await self._follow(event_type)
+                self._announce_once(announcements, feed, event_type)
+                async for occurrence in feed.occurrences():
+                    self._wake(event_type, parse, occurrence)
+            except UnavailableError as error:
+                self._unheard(event_type, error)
+                await asyncio.sleep(RETRY_INTERVAL_SECONDS)
+            except PROTOCOL_ERROR as error:
+                self._unheard(event_type, error)
+                return
+
+    def _announce_once(
+        self,
+        announcements: list[asyncio.Task[None]],
+        feed: _Followed,
+        event_type: str,
+    ) -> None:
+        if not announcements:
+            announcements.append(asyncio.create_task(self._announce(feed, event_type)))
 
     @staticmethod
     async def _announce(feed: _Followed, event_type: str) -> None:

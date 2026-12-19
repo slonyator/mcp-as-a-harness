@@ -39,7 +39,7 @@ from mcp_harness.contract import (
     UnavailableError,
     connection,
 )
-from mcp_harness.contract.connection import ERROR_RESPONSE_MESSAGE, MCP_ERROR
+from mcp_harness.contract.connection import ERROR_RESPONSE_MESSAGE, MCP_ERROR, Feed
 from mcp_harness.mcp_server import Instance
 from tests.conftest import (
     EVENT_TIMEOUT,
@@ -775,6 +775,39 @@ class TestListening:
         assert len(ended) == len(ENDING_TYPES)
         assert reopened_from == advanced
         assert all(advanced[name] for name in ENDING_TYPES)
+        assert len(logs(capfire, FOLLOWED)) == len(ENDING_TYPES)
+
+    @pytest.mark.asyncio
+    async def test_an_unexpected_reader_failure_is_raised_when_listening_ends(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        mcp = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
+        failed = asyncio.Event()
+        count: list[str] = []
+
+        async def broken_follow(
+            _session: Session[FastMCPTransport], event_type: str
+        ) -> Feed[FastMCPTransport]:
+            count.append(event_type)
+            if len(count) == len(ENDING_TYPES):
+                failed.set()
+            msg = f"the {event_type} feed broke"
+            raise RuntimeError(msg)
+
+        monkeypatch.setattr(Session, "follow", broken_follow)
+        async with Session(lambda: connect(mcp), attempts=1) as session:
+            server = TaskServer(session)
+
+            async def listen_until_broken() -> None:
+                async with server.listening():
+                    async with asyncio.timeout(EVENT_TIMEOUT):
+                        _ = await failed.wait()
+
+            with pytest.raises(RuntimeError, match="feed broke") as failure:
+                await listen_until_broken()
+
+        assert failure.type is RuntimeError
+        assert sorted(count) == sorted(ENDING_TYPES)
 
     @pytest.mark.asyncio
     async def test_a_feed_that_could_not_open_opens_later(
