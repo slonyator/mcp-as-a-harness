@@ -1,6 +1,6 @@
 """Shared MCP contract: task schemas, event payloads and protocol names."""
 
-from typing import Annotated, Final, Self, final
+from typing import Annotated, Final, Literal, Self, final
 
 from fastmcp import Client
 from fastmcp.client.transports import ClientTransport
@@ -18,6 +18,7 @@ TASK_COMPLETED: Final = "task.completed"
 TASK_FAILED: Final = "task.failed"
 TASK_CANCELLED: Final = "task.cancelled"
 
+CLAIM_TASK: Final = "claim_task"
 COMPLETE_TASK: Final = "complete_task"
 PROCESS_TASK: Final = "process_task"
 REVISE_TASK: Final = "revise_task"
@@ -46,6 +47,12 @@ class Revision(BaseModel):
     def is_absent(revision: Revision | None) -> bool:
         """Whether there is no revision, so a payload leaves the field out."""
         return revision is None
+
+
+class TaskClaim(BaseModel):
+    """The server's answer to a worker that claims a task."""
+
+    outcome: Literal["granted", "taken", "not_waiting"]
 
 
 class TaskCreated(BaseModel):
@@ -143,17 +150,27 @@ class Payload:
         return {"task_id": task_id, "feedback": feedback}
 
     @staticmethod
-    def fail(task_id: str, message: str) -> dict[str, JsonValue]:
-        """Build fail_task arguments."""
-        return {"task_id": task_id, "message": message}
+    def claim(task_id: str, claimant: str) -> dict[str, JsonValue]:
+        """Build claim_task arguments."""
+        return {"task_id": task_id, "claimant": claimant}
 
     @staticmethod
-    def complete(task_id: str, result: TaskResult) -> dict[str, JsonValue]:
+    def fail(
+        task_id: str, message: str, claimant: str | None = None
+    ) -> dict[str, JsonValue]:
+        """Build fail_task arguments."""
+        return {"task_id": task_id, "message": message, "claimant": claimant}
+
+    @staticmethod
+    def complete(
+        task_id: str, result: TaskResult, claimant: str | None = None
+    ) -> dict[str, JsonValue]:
         """Build complete_task arguments with the result as a JSON object."""
         keywords: list[JsonValue] = [*result.keywords]
         return {
             "task_id": task_id,
             "result": {"summary": result.summary, "keywords": keywords},
+            "claimant": claimant,
         }
 
 

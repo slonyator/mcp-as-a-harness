@@ -176,7 +176,7 @@ class TestComplete:
             [task] = await started_tasks(client, 1)
             [occurrence] = await asyncio.wait_for(received, EVENT_TIMEOUT)
             accepted = await client.call_tool(
-                COMPLETE_TASK, Payload.complete(task.task_id, RESULT)
+                COMPLETE_TASK, Payload.complete(task.task_id, RESULT, "worker-a")
             )
             final = await ended(task)
 
@@ -193,6 +193,14 @@ class TestIsAbsent:
 
         assert Revision.is_absent(None) is True
         assert Revision.is_absent(revision) is False
+
+
+class TestClaim:
+    def test_builds_the_claim_task_arguments(self) -> None:
+        assert Payload.claim("t1", "worker-a") == {
+            "task_id": "t1",
+            "claimant": "worker-a",
+        }
 
 
 class TestRevise:

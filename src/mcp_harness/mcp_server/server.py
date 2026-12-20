@@ -5,9 +5,18 @@ import contextvars
 import functools
 import secrets
 from contextlib import aclosing
+from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path
-from typing import Annotated, ClassVar, Final, NamedTuple, final, override
+from typing import (
+    Annotated,
+    ClassVar,
+    Final,
+    Literal,
+    NamedTuple,
+    final,
+    override,
+)
 
 import logfire
 from docket import Docket, ExecutionState
@@ -38,6 +47,7 @@ from mcp_harness.contract import (
     NonEmptyStr,
     Revision,
     TaskCancelled,
+    TaskClaim,
     TaskCompleted,
     TaskCreated,
     TaskFailed,
@@ -55,6 +65,14 @@ SOURCE_TEXT: Final = (
 )
 
 
+@dataclass(slots=True)
+class Waiter:
+    """A task body waiting for a hand-back, and the worker that claimed it."""
+
+    future: asyncio.Future[TaskResult | str]
+    claimant: str | None = None
+
+
 @final
 class Waiters:
     """The task bodies waiting for a hand-back, one per server instance."""
@@ -63,7 +81,7 @@ class Waiters:
         """Bind the waiters to the server's events extension and the wait bound."""
         self._events = events
         self._timeout_seconds = timeout_seconds
-        self._futures: dict[str, asyncio.Future[TaskResult | str]] = {}
+        self._waiting: dict[str, Waiter] = {}
 
     @staticmethod
     def task_id(tool: str) -> str:
@@ -78,7 +96,7 @@ class Waiters:
         """Announce the running MCP Task and wait for its hand-back."""
         task_id = created.task_id
         future = asyncio.Future[TaskResult | str]()
-        self._futures[task_id] = future
+        self._waiting[task_id] = Waiter(future)
         try:
             if created.revision is None:
                 logfire.info("task created {task_id}", task_id=task_id)
@@ -96,7 +114,7 @@ class Waiters:
             msg = f"no result within {self._timeout_seconds:g}s"
             raise ToolError(msg) from None
         finally:
-            del self._futures[task_id]
+            del self._waiting[task_id]
         if isinstance(outcome, str):
             raise ToolError(outcome)
         return outcome
@@ -115,12 +133,49 @@ class Waiters:
         logfire.warning("task errored {task_id}", task_id=task_id)
         return True
 
+    def claim(self, task_id: str, claimant: str) -> TaskClaim:
+        """Claim the waiting task for one claimant, until the task ends.
+
+        Nothing is awaited between the check and the claim, so of two racing
+        claimants exactly one is granted.
+        """
+        waiter = self._find(task_id)
+        if waiter is None:
+            return self._refuse(task_id, claimant, "not_waiting")
+        if waiter.claimant is None:
+            waiter.claimant = claimant
+            logfire.info("task claimed {task_id}", task_id=task_id, claimant=claimant)
+        if waiter.claimant != claimant:
+            return self._refuse(task_id, claimant, "taken")
+        return TaskClaim(outcome="granted")
+
+    def is_claimed_by_another(self, task_id: str, claimant: str | None) -> bool:
+        """Whether the task waits for a claimant other than this one."""
+        waiter = self._find(task_id)
+        return waiter is not None and waiter.claimant not in (None, claimant)
+
     def _resolve(self, task_id: str, outcome: TaskResult | str) -> bool:
-        future = self._futures.get(task_id)
-        if future is None or future.done():
+        waiter = self._find(task_id)
+        if waiter is None:
             return False
-        future.set_result(outcome)
+        waiter.future.set_result(outcome)
         return True
+
+    def _find(self, task_id: str) -> Waiter | None:
+        waiter = self._waiting.get(task_id)
+        return None if waiter is None or waiter.future.done() else waiter
+
+    @staticmethod
+    def _refuse(
+        task_id: str, claimant: str, outcome: Literal["taken", "not_waiting"]
+    ) -> TaskClaim:
+        logfire.info(
+            "task claim refused {task_id}",
+            task_id=task_id,
+            claimant=claimant,
+            outcome=outcome,
+        )
+        return TaskClaim(outcome=outcome)
 
 
 class _Read(BaseModel):
@@ -367,13 +422,21 @@ class Instance:
         mcp.add_middleware(FollowTasks(endings))
         Instance._add_process_task(mcp, waiters, ledger)
         Instance._add_revise_task(mcp, waiters, ledger)
-        Instance._add_hand_back_tools(mcp, waiters)
+        Instance._add_claim_tool(mcp, waiters)
+        Instance._add_complete_tool(mcp, waiters)
+        Instance._add_fail_tool(mcp, waiters)
 
         return mcp
 
     @staticmethod
     def _not_waiting(task_id: str) -> ToolResult:
         return ToolResult(content=f"task {task_id} is not waiting", is_error=True)
+
+    @staticmethod
+    def _claimed_by_another(task_id: str) -> ToolResult:
+        return ToolResult(
+            content=f"task {task_id} is claimed by another worker", is_error=True
+        )
 
     @staticmethod
     def _add_process_task(mcp: FastMCP[None], waiters: Waiters, ledger: Ledger) -> None:
@@ -424,18 +487,41 @@ class Instance:
         _ = mcp.tool(revise_task, task=TaskConfig(mode="required"))
 
     @staticmethod
-    def _add_hand_back_tools(mcp: FastMCP[None], waiters: Waiters) -> None:
-        def complete_task(task_id: str, result: TaskResult) -> ToolResult:
+    def _add_claim_tool(mcp: FastMCP[None], waiters: Waiters) -> None:
+        def claim_task(task_id: str, claimant: NonEmptyStr) -> TaskClaim:
+            """Claim a waiting task for one worker before processing it.
+
+            `claimant` is the worker's own id, unique to it and the same on every
+            call. The claim lasts until the task ends.
+            """
+            return waiters.claim(task_id, claimant)
+
+        _ = mcp.tool(claim_task, run_in_thread=False)
+
+    @staticmethod
+    def _add_complete_tool(mcp: FastMCP[None], waiters: Waiters) -> None:
+        def complete_task(
+            task_id: str, result: TaskResult, claimant: NonEmptyStr | None = None
+        ) -> ToolResult:
             """Hand a result to a waiting task."""
+            if waiters.is_claimed_by_another(task_id, claimant):
+                return Instance._claimed_by_another(task_id)
             if waiters.complete(task_id, result):
                 return ToolResult(content=f"task {task_id} completed")
             return Instance._not_waiting(task_id)
 
-        def fail_task(task_id: str, message: NonEmptyStr) -> ToolResult:
+        _ = mcp.tool(complete_task, run_in_thread=False)
+
+    @staticmethod
+    def _add_fail_tool(mcp: FastMCP[None], waiters: Waiters) -> None:
+        def fail_task(
+            task_id: str, message: NonEmptyStr, claimant: NonEmptyStr | None = None
+        ) -> ToolResult:
             """Fail a waiting task with a message."""
+            if waiters.is_claimed_by_another(task_id, claimant):
+                return Instance._claimed_by_another(task_id)
             if waiters.fail(task_id, message):
                 return ToolResult(content=f"task {task_id} failed")
             return Instance._not_waiting(task_id)
 
-        _ = mcp.tool(complete_task, run_in_thread=False)
         _ = mcp.tool(fail_task, run_in_thread=False)

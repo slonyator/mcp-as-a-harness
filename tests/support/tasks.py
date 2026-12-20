@@ -27,6 +27,7 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter
 from mcp_harness import telemetry
 from mcp_harness.client.gateway import TaskServer
 from mcp_harness.contract import (
+    CLAIM_TASK,
     COMPLETE_TASK,
     FAIL_TASK,
     PROCESS_TASK,
@@ -39,6 +40,7 @@ from mcp_harness.contract import (
     Payload,
     Session,
     TaskCancelled,
+    TaskClaim,
     TaskCompleted,
     TaskCreated,
     TaskFailed,
@@ -57,6 +59,9 @@ from tests.support.http_server import RestartableMcpServer
 
 RESULT = TaskResult(summary="One sentence.", keywords=["a", "b", "c"])
 TEXT = "Some text."
+TOOL_NAMES: Final = frozenset(
+    {CLAIM_TASK, COMPLETE_TASK, FAIL_TASK, PROCESS_TASK, REVISE_TASK}
+)
 
 
 class Block(BaseModel):
@@ -87,6 +92,10 @@ class _Finished(BaseModel):
 
 class _Content(BaseModel):
     content: list[Block]
+
+
+class _Claimed(BaseModel):
+    structured_content: TaskClaim
 
 
 _TOOL_RESULT: Final = TypeAdapter(CallToolResult)
@@ -223,11 +232,17 @@ async def drain_with_sentinel(
 
 
 async def hand_back[TransportT: ClientTransport](
-    client: Client[TransportT], task_id: str, result: TaskResult = RESULT
+    client: Client[TransportT],
+    task_id: str,
+    result: TaskResult = RESULT,
+    *,
+    claimant: str | None = None,
 ) -> CallToolResult:
     """Call complete_task, returning a tool error result instead of raising."""
     return await client.call_tool(
-        COMPLETE_TASK, Payload.complete(task_id, result), raise_on_error=False
+        COMPLETE_TASK,
+        Payload.complete(task_id, result, claimant),
+        raise_on_error=False,
     )
 
 
@@ -263,11 +278,15 @@ async def wait_created(capfire: CaptureLogfire, task_id: str) -> None:
 
 
 async def hand_back_failure[TransportT: ClientTransport](
-    client: Client[TransportT], task_id: str, message: str
+    client: Client[TransportT],
+    task_id: str,
+    message: str,
+    *,
+    claimant: str | None = None,
 ) -> CallToolResult:
     """Call fail_task, returning a tool error result instead of raising."""
     return await client.call_tool(
-        FAIL_TASK, Payload.fail(task_id, message), raise_on_error=False
+        FAIL_TASK, Payload.fail(task_id, message, claimant), raise_on_error=False
     )
 
 
@@ -294,6 +313,15 @@ def text_of(result: CallToolResult) -> str:
     raw = _TOOL_RESULT.dump_json(result, include={"content"})
     [block] = _Content.model_validate_json(raw).content
     return block.text
+
+
+async def claim[TransportT: ClientTransport](
+    client: Client[TransportT], task_id: str, claimant: str
+) -> str:
+    """Call claim_task and return the outcome it answers."""
+    result = await client.call_tool(CLAIM_TASK, Payload.claim(task_id, claimant))
+    raw = _TOOL_RESULT.dump_json(result, include={"structured_content"})
+    return _Claimed.model_validate_json(raw).structured_content.outcome
 
 
 def known_by_id[TransportT: ClientTransport](
