@@ -215,6 +215,58 @@ def user_prompt(request: ModelRequest) -> str | None:
 
 
 @final
+class ScriptedReview:
+    """Scripted review: accepts, or asks for a revision with `feedback`.
+
+    With `error`, the model raises it. With `held`, each answer waits for
+    `release`; `entered` is set once a review asks. `prompts`, `instructions`
+    and `function_tools` record what each review was given.
+    """
+
+    def __init__(
+        self,
+        feedback: str | None = None,
+        error: Exception | None = None,
+        *,
+        held: bool = False,
+    ) -> None:
+        self.feedback = feedback
+        self.error = error
+        self.prompts: list[str] = []
+        self.instructions: list[str | None] = []
+        self.function_tools: list[list[str]] = []
+        self.entered = asyncio.Event()
+        self.release = asyncio.Event()
+        if not held:
+            self.release.set()
+        self.model = FunctionModel(self.answer)
+
+    @staticmethod
+    def asked(info: AgentInfo) -> bool:
+        """Whether a request is a review's: it offers the `accept` output tool."""
+        return any(tool.name == "accept" for tool in info.output_tools)
+
+    async def answer(
+        self, messages: list[ModelMessage], info: AgentInfo
+    ) -> ModelResponse:
+        opening = messages[0]
+        assert opening.kind == "request"
+        prompt = user_prompt(opening)
+        assert prompt is not None
+        self.prompts.append(prompt)
+        self.instructions.append(info.instructions)
+        self.function_tools.append([tool.name for tool in info.function_tools])
+        self.entered.set()
+        async with asyncio.timeout(EVENT_TIMEOUT):
+            _ = await self.release.wait()
+        if self.error is not None:
+            raise self.error
+        if self.feedback is None:
+            return tool_calls("accept", [{}])
+        return tool_calls("request_revision", [{"feedback": self.feedback}])
+
+
+@final
 class StartTaskModel:
     """Scripted model: each response makes that many process_task calls, then a reply.
 
