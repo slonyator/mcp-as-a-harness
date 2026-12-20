@@ -29,6 +29,12 @@ def exception_types(span: ReadableSpan) -> list[str]:
     ]
 
 
+def scope_name(span: ReadableSpan) -> str | None:
+    """The name of the instrumentation scope that produced the span."""
+    scope = span.instrumentation_scope
+    return scope.name if scope is not None else None
+
+
 def logs(capfire: CaptureLogfire, template: str) -> list[ReadableSpan]:
     """Finished spans and logs with the given template, without pending spans."""
     return [
