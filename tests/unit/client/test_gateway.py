@@ -216,6 +216,27 @@ class Reachable:
             yield client
 
 
+@final
+class StubbornTimer:
+    """A pause that survives cancellation until `release` or its safety deadline."""
+
+    def __init__(self, safety_seconds: float) -> None:
+        self.entered = asyncio.Event()
+        self.release = asyncio.Event()
+        self._safety_seconds = safety_seconds
+
+    async def __call__(self, seconds: float) -> None:
+        self.entered.set()
+        while not self.release.is_set():
+            try:
+                await asyncio.sleep(seconds)
+            except asyncio.CancelledError:
+                with suppress(TimeoutError):
+                    async with asyncio.timeout(self._safety_seconds):
+                        _ = await self.release.wait()
+                return
+
+
 def task_reads(capfire: CaptureLogfire) -> list[str]:
     return [
         span.name
@@ -545,18 +566,7 @@ class TestFollow:
         self, capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setattr(gateway, "TIMEOUT_SECONDS", SETTLE)
-        entered = asyncio.Event()
-        release = asyncio.Event()
-
-        async def stubborn(seconds: float) -> None:
-            entered.set()
-            while not release.is_set():
-                try:
-                    await asyncio.sleep(seconds)
-                except asyncio.CancelledError:
-                    with suppress(TimeoutError):
-                        async with asyncio.timeout(SAFETY_SECONDS):
-                            _ = await release.wait()
+        stubborn = StubbornTimer(SAFETY_SECONDS)
 
         mcp = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
         waited = 0.0
@@ -573,7 +583,7 @@ class TestFollow:
                             server.follow(task_id, lost=ignore_loss, woken=ignore_wake)
                         )
                         async with asyncio.timeout(EVENT_TIMEOUT):
-                            _ = await entered.wait()
+                            _ = await stubborn.entered.wait()
                         await hand_back_when_waiting(client, capfire, task_id)
                         started = time.monotonic()
                         with pytest.raises(TimeoutError):
@@ -581,9 +591,26 @@ class TestFollow:
                                 _ = await following
                         waited = time.monotonic() - started
                 finally:
-                    release.set()
+                    stubborn.release.set()
 
         assert waited < EVENT_TIMEOUT / 2
+
+    @pytest.mark.asyncio
+    async def test_a_stubborn_timer_ends_at_its_safety_deadline_with_the_gate_closed(
+        self,
+    ) -> None:
+        stubborn = StubbornTimer(SETTLE)
+        pausing = asyncio.create_task(stubborn(EVENT_TIMEOUT))
+        async with asyncio.timeout(EVENT_TIMEOUT):
+            _ = await stubborn.entered.wait()
+        _ = pausing.cancel()
+        try:
+            async with asyncio.timeout(SETTLE * 10):
+                await pausing
+        finally:
+            stubborn.release.set()
+            await pausing
+        assert pausing.done()
 
     @pytest.mark.asyncio
     async def test_an_ending_before_the_wait_is_dropped(
