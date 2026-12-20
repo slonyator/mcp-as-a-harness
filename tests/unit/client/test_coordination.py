@@ -9,6 +9,7 @@ from fastmcp import FastMCP
 from fastmcp_events import EventsClientExtension
 from logfire.testing import CaptureLogfire
 from opentelemetry.sdk.trace import ReadableSpan
+from opentelemetry.util.types import AttributeValue
 
 from mcp_harness.client import gateway
 from mcp_harness.client.coordination import Coordinator
@@ -103,7 +104,7 @@ def cancelled(task_id: str) -> Snapshot:
     return Snapshot(task_id=task_id, status="cancelled")
 
 
-def attributes(records: list[ReadableSpan]) -> list[tuple[object, ...]]:
+def attributes(records: list[ReadableSpan]) -> list[tuple[AttributeValue | None, ...]]:
     return [
         tuple(
             (record.attributes or {}).get(name)
