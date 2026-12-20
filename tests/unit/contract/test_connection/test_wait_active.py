@@ -26,13 +26,6 @@ from tests.support.streams import Gated
 SETTLE: Final = 0.1
 
 
-pytestmark = [
-    pytest.mark.filterwarnings(
-        "ignore:Unclosed <MemoryObjectSendStream:ResourceWarning"
-    ),
-]
-
-
 class TestWaitActive:
     @pytest.mark.asyncio
     async def test_returns_once_the_server_has_activated_the_stream(self) -> None:

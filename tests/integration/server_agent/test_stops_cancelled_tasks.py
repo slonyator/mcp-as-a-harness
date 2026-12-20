@@ -38,9 +38,6 @@ from tests.support.unreachable import Unanswered
 
 pytestmark = [
     pytest.mark.asyncio,
-    pytest.mark.filterwarnings(
-        "ignore:Unclosed <MemoryObjectSendStream:ResourceWarning"
-    ),
 ]
 
 SUBSCRIBED = "subscribed to {event_type}"

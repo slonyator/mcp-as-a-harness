@@ -45,9 +45,6 @@ from tests.support.tasks import ended, outcome_of, start_task
 
 pytestmark = [
     pytest.mark.asyncio,
-    pytest.mark.filterwarnings(
-        "ignore:Unclosed <MemoryObjectSendStream:ResourceWarning"
-    ),
 ]
 
 SUBSCRIBED: Final = "subscribed to {event_type}"

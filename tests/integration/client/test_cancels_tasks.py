@@ -28,9 +28,6 @@ from tests.support.server_agent import wait_for_completed
 
 pytestmark = [
     pytest.mark.asyncio,
-    pytest.mark.filterwarnings(
-        "ignore:Unclosed <MemoryObjectSendStream:ResourceWarning"
-    ),
 ]
 
 RECEIVED = "event received {event_type} {task_id}"

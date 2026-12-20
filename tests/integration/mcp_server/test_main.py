@@ -293,7 +293,6 @@ def lifecycle(capfire: CaptureLogfire) -> list[tuple[str, str]]:
 
 
 @pytest.mark.asyncio
-@pytest.mark.filterwarnings("ignore:Unclosed <MemoryObjectSendStream:ResourceWarning")
 async def test_a_health_probe_is_answered_while_a_task_waits(
     monkeypatch: pytest.MonkeyPatch, capfire: CaptureLogfire
 ) -> None:

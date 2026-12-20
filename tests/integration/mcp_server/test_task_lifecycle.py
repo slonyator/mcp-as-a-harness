@@ -24,9 +24,6 @@ from tests.support.tasks import (
 
 pytestmark = [
     pytest.mark.asyncio,
-    pytest.mark.filterwarnings(
-        "ignore:Unclosed <MemoryObjectSendStream:ResourceWarning"
-    ),
 ]
 BOUND_SECONDS: Final = 0.5
 WARN: Final = 13
