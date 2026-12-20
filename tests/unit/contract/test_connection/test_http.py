@@ -23,12 +23,6 @@ from tests.support.unreachable import STALL, stalling_app
 
 LIST_TOOLS: Final = "tools/list"
 
-pytestmark = [
-    pytest.mark.filterwarnings(
-        "ignore:Unclosed <MemoryObjectSendStream:ResourceWarning"
-    ),
-]
-
 
 class TestHttp:
     @pytest.mark.asyncio

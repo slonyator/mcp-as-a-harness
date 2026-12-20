@@ -37,13 +37,6 @@ from tests.support.unreachable import STALL
 TIMED_OUT: Final = "Request 'tools/call' timed out"
 
 
-pytestmark = [
-    pytest.mark.filterwarnings(
-        "ignore:Unclosed <MemoryObjectSendStream:ResourceWarning"
-    ),
-]
-
-
 class TestRepeat:
     @pytest.mark.asyncio
     async def test_gives_up_after_as_many_consecutive_losses_as_connect_attempts(

@@ -61,9 +61,6 @@ from tests.support.unreachable import Fault
 
 pytestmark = [
     pytest.mark.asyncio,
-    pytest.mark.filterwarnings(
-        "ignore:Unclosed <MemoryObjectSendStream:ResourceWarning"
-    ),
 ]
 
 HAND_BACK_SECONDS: Final = 0.2

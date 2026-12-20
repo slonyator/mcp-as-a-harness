@@ -29,12 +29,6 @@ from tests.support.sessions import (
     tool_names,
 )
 
-pytestmark = [
-    pytest.mark.filterwarnings(
-        "ignore:Unclosed <MemoryObjectSendStream:ResourceWarning"
-    ),
-]
-
 
 class TestOnce:
     @pytest.mark.asyncio

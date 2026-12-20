@@ -81,9 +81,6 @@ from tests.support.unreachable import silent_app
 
 pytestmark = [
     pytest.mark.asyncio,
-    pytest.mark.filterwarnings(
-        "ignore:Unclosed <MemoryObjectSendStream:ResourceWarning"
-    ),
 ]
 
 RESULT_LOG: Final = "task result {task_id}"

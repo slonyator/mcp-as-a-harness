@@ -31,9 +31,6 @@ from tests.support.server_agent import HeldModel, WorkerConnections, wait_for_pe
 from tests.support.streams import OPEN_SUBSCRIPTION, Relayed
 
 pytestmark = [
-    pytest.mark.filterwarnings(
-        "ignore:Unclosed <MemoryObjectSendStream:ResourceWarning"
-    ),
     pytest.mark.asyncio,
 ]
 

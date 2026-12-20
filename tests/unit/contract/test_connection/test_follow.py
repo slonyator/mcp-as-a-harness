@@ -54,12 +54,6 @@ from tests.support.streams import (
 
 GAP = "event stream has a gap {event_type}"
 
-pytestmark = [
-    pytest.mark.filterwarnings(
-        "ignore:Unclosed <MemoryObjectSendStream:ResourceWarning"
-    ),
-]
-
 
 class TestFollow:
     @pytest.mark.asyncio

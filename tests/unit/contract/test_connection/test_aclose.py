@@ -14,12 +14,6 @@ from tests.support.sessions import (
     stop_under_open_feed,
 )
 
-pytestmark = [
-    pytest.mark.filterwarnings(
-        "ignore:Unclosed <MemoryObjectSendStream:ResourceWarning"
-    ),
-]
-
 
 class TestAclose:
     @pytest.mark.asyncio

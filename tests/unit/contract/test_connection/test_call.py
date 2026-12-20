@@ -53,12 +53,6 @@ from tests.support.sessions import (
 )
 from tests.support.unreachable import STALL, silent_app
 
-pytestmark = [
-    pytest.mark.filterwarnings(
-        "ignore:Unclosed <MemoryObjectSendStream:ResourceWarning"
-    ),
-]
-
 
 class InternalError(Middleware):
     """Answer every `tools/list` with the server's own -32603."""

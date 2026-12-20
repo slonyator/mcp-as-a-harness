@@ -38,9 +38,6 @@ from tests.support.tasks import (
 pytestmark = [
     pytest.mark.asyncio,
     pytest.mark.filterwarnings(
-        "ignore:Unclosed <MemoryObjectSendStream:ResourceWarning"
-    ),
-    pytest.mark.filterwarnings(
         "ignore:Unclosed <MemoryObjectReceiveStream:ResourceWarning"
     ),
 ]

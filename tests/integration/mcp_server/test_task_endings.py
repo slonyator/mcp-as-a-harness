@@ -53,9 +53,6 @@ from tests.support.tasks import (
 
 pytestmark = [
     pytest.mark.asyncio,
-    pytest.mark.filterwarnings(
-        "ignore:Unclosed <MemoryObjectSendStream:ResourceWarning"
-    ),
 ]
 MARK_CANCELLED: Final = "fastmcp_tasks.handlers.mark_cancelled"
 TERMINAL: Final = frozenset(
