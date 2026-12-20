@@ -79,3 +79,5 @@ async def test_completed_task_has_summary_and_three_keywords(
         if message in line
     ]
     assert observed == list(expected)
+    verdicts = (f"review accepted {task_id}", f"revision requested {task_id}")
+    assert sum(verdict in ordered for verdict in verdicts) == 1

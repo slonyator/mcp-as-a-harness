@@ -9,7 +9,7 @@ Philipp Schmid's [Why I'm Bullish on MCP for 2027](https://www.philschmid.de/mcp
 ```mermaid
 flowchart LR
     U[User] -->|HTTP| C[Client Agent]
-    C -->|"process_task as an MCP Task; tasks/get, tasks/cancel"| M[MCP Server]
+    C -->|"process_task and revise_task as MCP Tasks; tasks/get, tasks/cancel"| M[MCP Server]
     M -->|task.created, task.cancelled| S[Server / Event Agent]
     S -->|complete_task / fail_task, skills/list, skills/get| M
 ```
@@ -17,7 +17,9 @@ flowchart LR
 - **`client-agent`** is a FastAPI app. Its PydanticAI agent can only call
   `process_task` and starts one MCP Task per successful `POST /tasks`. The
   service follows every Task it starts to its end, woken by the ending
-  events and polling `tasks/get` as fallback, and streams the outcomes to
+  events and polling `tasks/get` as fallback. Its model then reviews a
+  completed result against the posted text and accepts it or asks for one
+  revision through `revise_task`. One outcome per text is streamed to
   `/events`.
 - **`mcp-server`** runs `process_task` as an MCP Task in an in-memory Docket
   store with 10 processing slots. It emits `task.created`, serves the skills
@@ -70,10 +72,10 @@ only `contract` and `telemetry`.
 | Request | Response |
 |---|---|
 | `POST /tasks` with `{"text": "..."}` | `201` with `{"task_id": "...", "reply": "..."}`, where `reply` is `null` when the model's reply failed after the Task started. Blank text is `422`. A run that ends without starting a task is `502`, including one whose every start the server rejected. A model error before any start is `500`. An MCP server that cannot be reached before a Task starts is `503`. |
-| `GET /tasks/{task_id}` | `200` with a snapshot containing `task_id`, `status` (`working\|completed\|failed\|cancelled`) and, when available, `result` (a summary and three keywords) or `error` (the failure message). Unknown ID is `404` and an unavailable MCP server is `503`. |
-| `DELETE /tasks/{task_id}` | `204` for a known Task, including one that has already ended. Unknown ID is `404` and an unavailable MCP server is `503`. |
+| `GET /tasks/{task_id}` | `200` with a snapshot containing `task_id`, `status` (`working\|completed\|failed\|cancelled`) and, when available, `result` (a summary and three keywords) or `error` (the failure message). A text is `working` until its outcome is final. Unknown ID is `404` and an unavailable MCP server is `503`. |
+| `DELETE /tasks/{task_id}` | `204` for a known Task, including one that has already ended. It stops a text that is still `working`, its review and its revision included. Unknown ID is `404` and an unavailable MCP server is `503`. |
 | `GET /health` | `200` with `{"status":"ok"}` when the MCP server answers its own `GET /health` within a 2 s deadline with no retry. Otherwise `503` with `{"detail": "MCP server unavailable"}`. A health request leaves no span or log in Logfire. |
-| `GET /events` | Server-Sent Events with frames `task.completed\|task.failed\|task.cancelled`. Each `id` is the Task ID and `data` is the GET snapshot, so a failure carries `error`. The stream stays open through MCP outages, has no replay and ends when the client agent shuts down. |
+| `GET /events` | Server-Sent Events with frames `task.completed\|task.failed\|task.cancelled`. Each `id` is the Task ID and `data` is the GET snapshot, so a failure carries `error`. The stream stays open through MCP outages, has no replay and ends when the client agent shuts down. Each posted text gets one frame, once its outcome is final. |
 
 A Task cancelled while waiting for a processing slot never reaches the event
 agent. Each MCP call made by an HTTP request has a 10 s deadline and no retry.
