@@ -1,11 +1,12 @@
 # mcp_server
 
 The MCP server over Streamable HTTP. It runs the processing and revision tools
-as MCP Tasks, takes results back through the hand-back tools, emits
-`task.created` and an ending event for each task that ends while it runs, serves
-the skills under `src/mcp_harness/mcp_server/skills/` and answers a health probe
-over plain HTTP; waiting tasks live in memory. The tool, event and skill
-contract is in `README.md` and `src/mcp_harness/contract/`.
+as MCP Tasks, grants claims on waiting tasks, takes results back through the
+hand-back tools, emits `task.created` and an ending event for each task that
+ends while it runs, serves the skills under
+`src/mcp_harness/mcp_server/skills/` and answers a health probe over plain
+HTTP; waiting tasks live in memory. The tool, event and skill contract is in
+`README.md` and `src/mcp_harness/contract/`.
 
 ## Rules
 
@@ -17,7 +18,10 @@ contract is in `README.md` and `src/mcp_harness/contract/`.
   revision is never revised.**
 - **The processing tool runs only as an MCP Task.** A client that cannot run
   tasks gets an error, never a blocking call.
-- **A waiting task takes the first hand-back.** A later or unknown hand-back is
+- **A waiting task has at most one claimant, until the task ends.** Losing a
+  claim is an answer, not an error.
+- **A claimed task takes a hand-back only from its claimant, an unclaimed one
+  takes the first from anyone.** A later or unknown hand-back is
   a tool error result, not a raised exception, and records no error.
 - **A waiting task is bounded.** It ends with an error when no hand-back arrives
   in time; an invalid bound stops the process with a message naming the

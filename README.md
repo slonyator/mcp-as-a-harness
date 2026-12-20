@@ -39,8 +39,9 @@ only `contract` and `telemetry`.
 |---|---|---|
 | `process_task` | `description` | Task mode is `required`. The result is a `TaskResult`. The body waits for a hand-back for at most `RESULT_TIMEOUT_SECONDS`. |
 | `revise_task` | `task_id`, `feedback` | Task mode is `required`. The result is a `TaskResult`. Revises one completed `process_task` Task once, as a new Task linked to it. A Task that cannot be revised ends with a tool error. |
-| `complete_task` | `task_id`, `result` | The first hand-back for a waiting Task wins. Any hand-back without a waiter returns the tool error `task {task_id} is not waiting`. |
-| `fail_task` | `task_id`, `message` | Acknowledges the hand-back and ends the waiting MCP Task as `completed` with an error result. The client reports `failed` with the message as `error`. The same first-hand-back rule applies. |
+| `claim_task` | `task_id`, `claimant` | Claims a waiting Task for one worker until the Task ends. Answers `granted`, `taken` or `not_waiting`. |
+| `complete_task` | `task_id`, `result`, optional `claimant` | A claimed Task takes a hand-back only from its `claimant`; anyone else gets the tool error `task {task_id} is claimed by another worker`. An unclaimed Task takes the first hand-back from anyone. Any hand-back without a waiter returns the tool error `task {task_id} is not waiting`. |
+| `fail_task` | `task_id`, `message`, optional `claimant` | Acknowledges the hand-back and ends the waiting MCP Task as `completed` with an error result. The client reports `failed` with the message as `error`. The same hand-back rules apply. |
 
 - The MCP event `task.created` carries `{task_id, description}` and, for a
   revision, `revision` with `original_task_id`, `original_result` and

@@ -3,12 +3,6 @@ from typing import Final
 
 import pytest
 
-from mcp_harness.contract import (
-    COMPLETE_TASK,
-    FAIL_TASK,
-    PROCESS_TASK,
-    REVISE_TASK,
-)
 from mcp_harness.contract.connection import (
     PROTOCOL_ERROR,
     Session,
@@ -19,6 +13,7 @@ from tests.support.sessions import (
     STALL_TIMEOUT,
     tool_names,
 )
+from tests.support.tasks import TOOL_NAMES
 from tests.support.unreachable import STALL, stalling_app
 
 LIST_TOOLS: Final = "tools/list"
@@ -33,7 +28,7 @@ class TestHttp:
             connected = client.is_connected()
             names = await tool_names(client)
         assert connected
-        assert names == {COMPLETE_TASK, PROCESS_TASK, REVISE_TASK, FAIL_TASK}
+        assert names == TOOL_NAMES
         assert not client.is_connected()
 
     @pytest.mark.asyncio
@@ -49,7 +44,7 @@ class TestHttp:
                 held.release()
                 async with asyncio.timeout(EVENT_TIMEOUT):
                     names = await listing
-        assert names == {COMPLETE_TASK, PROCESS_TASK, REVISE_TASK, FAIL_TASK}
+        assert names == TOOL_NAMES
 
     @pytest.mark.asyncio
     async def test_ends_an_unanswered_request_with_a_request_timeout(self) -> None:

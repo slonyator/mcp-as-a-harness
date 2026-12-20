@@ -12,6 +12,7 @@ from mcp_harness.contract.connection import (
 )
 from mcp_harness.contract.health import HEALTH_BODY, HEALTH_PATH, Probe
 from mcp_harness.contract.tasks import (
+    CLAIM_TASK,
     COMPLETE_TASK,
     FAIL_TASK,
     PROCESS_TASK,
@@ -27,6 +28,7 @@ from mcp_harness.contract.tasks import (
     Revision,
     Subscription,
     TaskCancelled,
+    TaskClaim,
     TaskCompleted,
     TaskCreated,
     TaskFailed,
@@ -35,6 +37,7 @@ from mcp_harness.contract.tasks import (
 )
 
 __all__ = [
+    "CLAIM_TASK",
     "COMPLETE_TASK",
     "FAIL_TASK",
     "HEALTH_BODY",
@@ -60,6 +63,7 @@ __all__ = [
     "Sleep",
     "Subscription",
     "TaskCancelled",
+    "TaskClaim",
     "TaskCompleted",
     "TaskCreated",
     "TaskFailed",

@@ -16,5 +16,6 @@ Do not add anything else to the result.
 
 A client starts the work with `process_task`, and can ask once for a revision of a completed result with
 `revise_task`, which arrives as a task with the earlier result and the feedback. The program that runs you hands your result back with
-`complete_task`, or the reason for a failure with `fail_task`. You call none of them; you only return the
+`complete_task`, or the reason for a failure with `fail_task`. A worker can claim a waiting task with
+`claim_task`, so that no other worker takes it. You call none of them; you only return the
 result.

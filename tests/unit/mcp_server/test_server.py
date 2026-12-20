@@ -12,11 +12,7 @@ from fastmcp import Client, FastMCP
 from fastmcp.client.transports import FastMCPTransport
 from fastmcp.exceptions import ToolError
 from fastmcp.skills import SkillsClientExtension
-from fastmcp_events import (
-    EventsClientExtension,
-    EventsExtension,
-    models,
-)
+from fastmcp_events import EventsClientExtension, EventsExtension, models
 from fastmcp_tasks.client import ToolTask
 from fastmcp_tasks.keys import parse_task_key
 from fastmcp_tasks.models import GetTaskResult
@@ -42,10 +38,7 @@ from mcp_harness.contract import (
     TaskResult,
 )
 from mcp_harness.mcp_server import Instance
-from mcp_harness.mcp_server.server import (
-    SKILLS_DIR,
-    Waiters,
-)
+from mcp_harness.mcp_server.server import SKILLS_DIR, Waiters
 from tests.conftest import EVENT_TIMEOUT, connect, listen
 from tests.spans import (
     attribute_levels,
@@ -63,6 +56,8 @@ from tests.support.tasks import (
     RESULT,
     SENTINEL,
     TEXT,
+    TOOL_NAMES,
+    claim,
     conflicting_docket_environment,
     ended,
     error_logs,
@@ -212,12 +207,7 @@ class TestCreate:
         async with connect(Instance.create()) as client:
             tools = await client.list_tools()
 
-        assert {tool.name for tool in tools} == {
-            COMPLETE_TASK,
-            PROCESS_TASK,
-            REVISE_TASK,
-            FAIL_TASK,
-        }
+        assert {tool.name for tool in tools} == TOOL_NAMES
 
     @pytest.mark.asyncio
     async def test_process_task_listing_says_what_it_takes_and_returns(self) -> None:
@@ -422,8 +412,8 @@ class TestCreate:
         """A future is resolved only on the thread that runs its loop."""
         resolving_threads: list[int] = []
 
-        def record_thread(text: str, *, task_id: str) -> None:
-            if text == message and task_id:
+        def record_thread(text: str, *, task_id: str, **_: str) -> None:
+            if text in ("task claimed {task_id}", message) and task_id:
                 resolving_threads.append(threading.get_ident())
 
         monkeypatch.setattr(server_logfire, "info", record_thread)
@@ -434,17 +424,20 @@ class TestCreate:
             received = await listen(client, TASK_CREATED)
             task = await start_task(client)
             [occurrence] = await asyncio.wait_for(received, EVENT_TIMEOUT)
+            _ = await claim(client, task.task_id, "worker")
             accepted = (
-                await hand_back_failure(client, task.task_id, "model refused")
+                await hand_back_failure(
+                    client, task.task_id, "model refused", claimant="worker"
+                )
                 if failing
-                else await hand_back(client, task.task_id)
+                else await hand_back(client, task.task_id, claimant="worker")
             )
             final = await ended(task)
 
         assert occurrence.event_id == task.task_id
         assert accepted.is_error is False
         assert final.status == "completed"
-        assert resolving_threads == [threading.get_ident()]
+        assert resolving_threads == [threading.get_ident()] * 2
 
     @pytest.mark.asyncio
     async def test_a_task_without_a_hand_back_ends_at_the_bound(
