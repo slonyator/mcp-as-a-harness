@@ -19,13 +19,16 @@ from pydantic_ai.models import Model
 
 from mcp_harness import telemetry
 from mcp_harness.client.broadcast import Waits
+from mcp_harness.client.coordination import Coordinator
 from mcp_harness.client.dependencies import State
 from mcp_harness.client.gateway import TaskServer
+from mcp_harness.client.review import Reviewer
 from mcp_harness.client.routes import Events, Health, Tasks
 from mcp_harness.client.tasks import Launcher, Source
 from mcp_harness.contract import (
     HEALTH_PATH,
     PROCESS_TASK,
+    REVISE_TASK,
     Session,
     Sleep,
     UnavailableError,
@@ -54,6 +57,9 @@ EXPECTED_OUTCOMES: Final = (
     telemetry.Outcome(name="tools/call", code="-32000"),
     telemetry.Outcome(
         name=f"MCP send tools/call {PROCESS_TASK}", raised=(TimeoutError,)
+    ),
+    telemetry.Outcome(
+        name=f"MCP send tools/call {REVISE_TASK}", raised=(TimeoutError,)
     ),
     telemetry.Outcome(name=f"execute_tool {PROCESS_TASK}", raised=(UnavailableError,)),
     telemetry.Outcome(name="invoke_agent agent", raised=(UnavailableError,)),
@@ -136,6 +142,7 @@ class App[TransportT: ClientTransport]:
         self.connect = connect
         self.url = url
         self.launcher: Callable[[], Launcher] = lambda: Launcher(url, model)
+        self.reviewer: Callable[[], Reviewer] = lambda: Reviewer(model)
         self.attempts = attempts
         self.sleep = sleep
         self.waits = Waits()
@@ -171,10 +178,11 @@ class App[TransportT: ClientTransport]:
         with telemetry.ExpectedOutcomes(EXPECTED_OUTCOMES):
             async with Session(self.connect, attempts=self.attempts) as session:
                 task_server = TaskServer(session, sleep=self.sleep)
-                async with self.waits.running(task_server):
+                coordinator = Coordinator(task_server, self.reviewer())
+                async with self.waits.running(task_server, coordinator):
                     yield {
                         "launcher": self.launcher(),
-                        "server": task_server,
+                        "coordinator": coordinator,
                         "url": self.url,
                         "waits": self.waits,
                     }

@@ -9,10 +9,10 @@ from fastapi.sse import EventSourceResponse, ServerSentEvent
 from pydantic import BaseModel, StringConstraints
 
 from mcp_harness.client.dependencies import (
+    CoordinatorDep,
     HealthDep,
     LauncherDep,
     StreamDep,
-    TaskServerDep,
     WaitsDep,
 )
 from mcp_harness.client.gateway import NotFoundError, Snapshot
@@ -45,13 +45,13 @@ class Tasks:
 
     @staticmethod
     @router.get("/{task_id}", response_model=Snapshot, response_model_exclude_none=True)
-    async def read(task_id: str, server: TaskServerDep) -> Snapshot | JSONResponse:
-        """Return the status of a task this service started, read once.
+    async def read(task_id: str, texts: CoordinatorDep) -> Snapshot | JSONResponse:
+        """Return the status of a posted text, reading its task once.
 
         An expected miss is returned: Logfire records whatever a route raises.
         """
         try:
-            return await server.read(task_id)
+            return await texts.read(task_id)
         except NotFoundError as error:
             body: dict[str, str] = {"detail": str(error)}
             return JSONResponse(body, status.HTTP_404_NOT_FOUND)
@@ -60,13 +60,13 @@ class Tasks:
     @router.delete(
         "/{task_id}", status_code=status.HTTP_204_NO_CONTENT, response_model=None
     )
-    async def cancel(task_id: str, server: TaskServerDep) -> Response:
+    async def cancel(task_id: str, texts: CoordinatorDep) -> Response:
         """Cancel a task this service started, once.
 
         An expected miss is returned: Logfire records whatever a route raises.
         """
         try:
-            await server.cancel(task_id)
+            await texts.cancel(task_id)
         except NotFoundError as error:
             body: dict[str, str] = {"detail": str(error)}
             return JSONResponse(body, status.HTTP_404_NOT_FOUND)

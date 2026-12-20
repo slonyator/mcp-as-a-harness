@@ -6,7 +6,8 @@ from typing import Annotated, Final, TypedDict
 from fastapi import Depends, Request
 
 from mcp_harness.client.broadcast import Waits
-from mcp_harness.client.gateway import Snapshot, TaskServer
+from mcp_harness.client.coordination import Coordinator
+from mcp_harness.client.gateway import Snapshot
 from mcp_harness.client.tasks import Launcher, Source
 from mcp_harness.contract import Probe, UnavailableError
 
@@ -18,7 +19,7 @@ class State(TypedDict):
     """What the lifespan makes available to every request."""
 
     launcher: Launcher
-    server: TaskServer
+    coordinator: Coordinator
     url: Source
     waits: Waits
 
@@ -53,9 +54,9 @@ class Provider:
         await Probe.check(address, PROBE_TIMEOUT_SECONDS)
 
     @staticmethod
-    def task_server(request: StateRequest) -> TaskServer:
-        """Return the task server over the connected client."""
-        return request.state["server"]
+    def coordinator(request: StateRequest) -> Coordinator:
+        """Return the coordinator of the posted texts."""
+        return request.state["coordinator"]
 
     @staticmethod
     def waits(request: StateRequest) -> Waits:
@@ -72,6 +73,6 @@ class Provider:
 
 type LauncherDep = Annotated[Launcher, Depends(Provider.launcher)]
 type HealthDep = Annotated[None, Depends(Provider.health)]
-type TaskServerDep = Annotated[TaskServer, Depends(Provider.task_server)]
+type CoordinatorDep = Annotated[Coordinator, Depends(Provider.coordinator)]
 type WaitsDep = Annotated[Waits, Depends(Provider.waits)]
 type StreamDep = Annotated[AsyncGenerator[Snapshot], Depends(Provider.stream)]

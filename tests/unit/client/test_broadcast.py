@@ -12,7 +12,9 @@ from opentelemetry.trace import StatusCode
 from opentelemetry.util.types import AttributeValue
 
 from mcp_harness.client.broadcast import StoppedError, Waits
+from mcp_harness.client.coordination import Coordinator
 from mcp_harness.client.gateway import Snapshot, TaskServer
+from mcp_harness.client.review import Reviewer
 from mcp_harness.contract import TASK_COMPLETED, Session, Subscription
 from mcp_harness.mcp_server import Instance
 from tests.conftest import (
@@ -26,6 +28,7 @@ from tests.support.client import (
     INFO,
     WARN,
     FastPolls,
+    ScriptedReview,
     logged_task_ids,
     request_link,
     wait_for_logs,
@@ -57,6 +60,10 @@ async def settle() -> None:
         await asyncio.sleep(0)
 
 
+def coordinated(server: TaskServer) -> tuple[TaskServer, Coordinator]:
+    return server, Coordinator(server, Reviewer(ScriptedReview().model))
+
+
 @asynccontextmanager
 async def following(
     mcp: FastMCP[None], polls: FastPolls
@@ -67,7 +74,7 @@ async def following(
         async with (
             Session(lambda: connect(mcp), attempts=1) as session,
             connect(mcp) as client,
-            waits.running(TaskServer(session, sleep=polls)),
+            waits.running(*coordinated(TaskServer(session, sleep=polls))),
         ):
             yield waits, client
 
@@ -275,7 +282,9 @@ class TestStart:
             connect(mcp) as client,
             ending_tasks(mcp, capfire),
         ):
-            async with waits.running(TaskServer(session, sleep=FastPolls())):
+            async with waits.running(
+                *coordinated(TaskServer(session, sleep=FastPolls()))
+            ):
                 held.hold("tools/call")
                 starting = asyncio.create_task(
                     waits.start(client, TEXT, request_link())

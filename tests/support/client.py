@@ -281,14 +281,22 @@ class StartTaskModel:
         before_tool_call: BeforeToolCall | None = None,
         calls_per_response: Sequence[int] = (1,),
         reply_error: Exception | None = None,
+        review: ScriptedReview | None = None,
     ) -> None:
         self._calls_per_response = calls_per_response
         self._reply_error = reply_error
+        self._review = review or ScriptedReview()
         self.prompts: list[str] = []
         self.tool_names: list[list[str]] = []
         self.returns: list[list[str]] = []
         self._before_tool_call = before_tool_call
-        self.model = FunctionModel(self._respond)
+        self.model = FunctionModel(self._answer)
+
+    async def _answer(
+        self, messages: list[ModelMessage], info: AgentInfo
+    ) -> ModelResponse:
+        answer = self._review.answer if self._review.asked(info) else self._respond
+        return await answer(messages, info)
 
     async def _respond(
         self, messages: list[ModelMessage], info: AgentInfo
