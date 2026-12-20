@@ -27,6 +27,7 @@ from tests.conftest import (
     EVENT_TIMEOUT,
     connect,
 )
+from tests.spans import logs
 from tests.support.client import logged_task_ids, wait_for_logs
 from tests.support.http_server import RestartableMcpServer, serve_holding
 from tests.support.sessions import STALL_TIMEOUT, session_on
@@ -38,6 +39,7 @@ from tests.support.tasks import (
     hand_back_failure_when_waiting,
     hand_back_when_waiting,
     rejected_task,
+    wait_created,
 )
 from tests.support.unreachable import Rejecting, error_responses
 
@@ -293,3 +295,32 @@ class TestCancel:
             with pytest.raises(PROTOCOL_ERROR, match="bad params for test"):
                 await server.cancel(task_id)
             rejecting.armed = False
+
+
+class TestRevise:
+    @pytest.mark.asyncio
+    async def test_starts_a_revision_linked_to_the_original(
+        self, capfire: CaptureLogfire
+    ) -> None:
+        mcp = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
+        async with (
+            Session(lambda: connect(mcp), attempts=1) as session,
+            connect(mcp) as client,
+            ending_tasks(mcp, capfire),
+        ):
+            server = TaskServer(session)
+            original = await server.start(client, TEXT)
+            await hand_back_when_waiting(client, capfire, original)
+            _ = await settled(server, original)
+            revision = await server.revise(original, "Name both.")
+            await wait_created(capfire, revision)
+            snapshot = await server.read(revision)
+
+        [created] = [
+            log
+            for log in logs(capfire, "task created {task_id}")
+            if (log.attributes or {}).get("task_id") == revision
+        ]
+        assert revision != original
+        assert (created.attributes or {}).get("revision_of") == original
+        assert snapshot == Snapshot(task_id=revision, status="working")
