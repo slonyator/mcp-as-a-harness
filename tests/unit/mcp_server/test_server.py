@@ -401,7 +401,7 @@ class TestCreate:
         assert outcome_of(final).is_error is True
         assert outcome_of(final).text == "model refused"
         assert attribute_levels(capfire, "task errored {task_id}", "task_id") == [
-            (task.task_id, WARN)
+            (task.task_id, WARN, True)
         ]
         assert [span.name for span in error_records(capfire)] == [
             f"tools/call {FAIL_TASK}"
@@ -459,7 +459,7 @@ class TestCreate:
         assert outcome_of(final).is_error is True
         assert outcome_of(final).text == "no result within 0.05s"
         assert attribute_levels(capfire, "task timed out {task_id}", "task_id") == [
-            (task.task_id, WARN)
+            (task.task_id, WARN, True)
         ]
         assert [exception_types(span) for span in error_records(capfire)] == [[]]
         assert error_logs(caplog) == []
@@ -575,7 +575,7 @@ class TestCreate:
             task.task_id, TASK_FAILED, "completed", is_error=True
         )
         assert attribute_levels(capfire, "task ended {task_id}", "outcome") == [
-            ("failed", INFO)
+            ("failed", INFO, True)
         ]
 
     @pytest.mark.asyncio
@@ -703,7 +703,7 @@ class TestCreate:
         assert task.task_id not in recorder.records
         assert attribute_levels(
             capfire, "task ended without state {task_id}", "task_id"
-        ) == [(task.task_id, INFO)]
+        ) == [(task.task_id, INFO, True)]
         assert error_records(capfire) == []
 
     @pytest.mark.asyncio
