@@ -36,9 +36,10 @@ ValueErrors, and failed tool calls raise ToolError.
 """
 
 CALL_TIMEOUT_SECONDS: Final = 10.0
-"""The bound of one claim or hand-back call.
+"""The response timeout of one claim or hand-back attempt.
 
-The session itself has no request timeout.
+The clock starts after the write, so it bounds the wait for the answer, not the
+whole call. The session itself has no request timeout.
 """
 
 _HOST_POLICY: Final = (

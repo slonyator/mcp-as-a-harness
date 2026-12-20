@@ -12,6 +12,8 @@ from typing import Final, override
 
 import logfire
 import pytest
+from fastmcp import Client
+from fastmcp.client.transports import StreamableHttpTransport
 from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
 from fastmcp.tools import ToolResult
 from logfire.testing import CaptureLogfire
@@ -390,6 +392,36 @@ class _Claiming(BaseModel):
     arguments: _Claimant
 
 
+REJECTIONS: Final = {False: "not waiting", True: "claimed by another worker"}
+
+
+async def take_over(
+    capfire: CaptureLogfire,
+    client: Client[StreamableHttpTransport],
+    task_id: str,
+    gate: asyncio.Event,
+    *,
+    foreign: bool,
+) -> str:
+    """Hand the task back ahead of the worker, as its claimant or as an intruder.
+
+    Returns the claim outcome of the intruder, or `granted` when the worker's own
+    claimant handed back.
+    """
+    if not foreign:
+        [claimed] = logs(capfire, "task claimed {task_id}")
+        claimant = str((claimed.attributes or {})["claimant"])
+        _ = await hand_back(client, task_id, EARLIER, claimant=claimant)
+        gate.set()
+        await wait_for_logs(capfire, "hand-back rejected {task_id}", 1)
+        return "granted"
+    outcome = await claim(client, task_id, INTRUDER)
+    gate.set()
+    await wait_for_logs(capfire, "hand-back rejected {task_id}", 1)
+    _ = await hand_back(client, task_id, EARLIER, claimant=INTRUDER)
+    return outcome
+
+
 @pytest.mark.parametrize(
     "foreign", [False, True], ids=["not-waiting", "claimed-by-another"]
 )
@@ -424,28 +456,13 @@ async def test_a_rejected_hand_back_is_a_warning(
                 await wait_for_logs(
                     capfire, "skill loaded {skill_uri} for {task_id}", 1
                 )
-                if foreign:
-                    assert await claim(client, task.task_id, INTRUDER) == "granted"
-                    gate.set()
-                    await wait_for_logs(capfire, "hand-back rejected {task_id}", 1)
-                    _ = await hand_back(
-                        client, task.task_id, EARLIER, claimant=INTRUDER
-                    )
-                else:
-                    [claimed] = logs(capfire, "task claimed {task_id}")
-                    claimant = str((claimed.attributes or {})["claimant"])
-                    _ = await hand_back(
-                        client, task.task_id, EARLIER, claimant=claimant
-                    )
-                    gate.set()
-                    await wait_for_logs(capfire, "hand-back rejected {task_id}", 1)
+                accepted = await take_over(
+                    capfire, client, task.task_id, gate, foreign=foreign
+                )
                 outcome = outcome_of(await ended(task))
                 await wait_for_logs(capfire, "event agent task {task_id}", 1)
-    reason = (
-        f"task {task.task_id} is claimed by another worker"
-        if foreign
-        else f"task {task.task_id} is not waiting"
-    )
+    reason = f"task {task.task_id} is " + REJECTIONS[foreign]
+    assert accepted == "granted"
     assert outcome.structured_content == EARLIER
     [rejected] = logs(capfire, "hand-back rejected {task_id}")
     assert (rejected.attributes or {}).get("logfire.level_num") == WARN

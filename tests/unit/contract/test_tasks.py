@@ -214,6 +214,7 @@ class AnswerClaims(Middleware):
 class StallListings(Middleware):
     def __init__(self) -> None:
         self.listings = 0
+        self.stalling = False
 
     @override
     async def on_list_tools(
@@ -221,8 +222,9 @@ class StallListings(Middleware):
         context: MiddlewareContext[ListToolsRequest],
         call_next: CallNext[ListToolsRequest, Sequence[Tool]],
     ) -> Sequence[Tool]:
-        self.listings += 1
-        await asyncio.sleep(EVENT_TIMEOUT)
+        if self.stalling:
+            self.listings += 1
+            await asyncio.sleep(EVENT_TIMEOUT)
         return await call_next(context)
 
 
@@ -236,18 +238,19 @@ class TestAsk:
             received = await listen(client, TASK_CREATED)
             [task] = await started_tasks(client, 1)
             [occurrence] = await asyncio.wait_for(received, EVENT_TIMEOUT)
-            before = listings.listings
-            async with asyncio.timeout(1.0):
-                claim = await TaskClaim.ask(
-                    client, task.task_id, "worker-a", seconds=EVENT_TIMEOUT
-                )
-            during = listings.listings
+            async with connect(instance) as claimer:
+                listings.stalling = True
+                async with asyncio.timeout(1.0):
+                    claim = await TaskClaim.ask(
+                        claimer, task.task_id, "worker-a", seconds=EVENT_TIMEOUT
+                    )
+                listings.stalling = False
             _ = await hand_back(client, task.task_id, claimant="worker-a")
             _ = await ended(task)
 
         assert occurrence.event_id == task.task_id
         assert claim == TaskClaim(outcome="granted")
-        assert during == before
+        assert listings.listings == 0
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(

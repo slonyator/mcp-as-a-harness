@@ -59,10 +59,11 @@ class TaskClaim(BaseModel):
     async def ask[TransportT: ClientTransport](
         client: Client[TransportT], task_id: str, claimant: str, *, seconds: float
     ) -> TaskClaim:
-        """Claim `task_id` for `claimant` in one request bounded by `seconds`.
+        """Claim `task_id` for `claimant` with a response timeout of `seconds`.
 
-        The request goes through the session, as `events/poll` does, so the
-        answer is read here and the client fetches no tool schema to check it.
+        The clock starts after the request is written. The request goes through
+        the session, as `events/poll` does, so the answer is read here and the
+        client fetches no tool schema to check it.
 
         Raises:
             ValidationError: The answer is a tool error or carries no claim.

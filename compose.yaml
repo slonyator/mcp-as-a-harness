@@ -62,6 +62,8 @@ services:
     depends_on:
       mcp-server:
         condition: service_healthy
+    deploy:
+      replicas: 2
     restart: on-failure
     init: true
     networks: [harness]

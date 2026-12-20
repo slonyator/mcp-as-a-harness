@@ -65,6 +65,7 @@ async def test_completed_task_has_summary_and_three_keywords(
 
     expected = (
         f"task created {task_id}",
+        f"task claimed {task_id}",
         f"event received task.created {task_id}",
         f"skill selection {task_id}",
         f"skill loaded {skill_uri(skill)} for {task_id}",

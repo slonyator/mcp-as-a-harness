@@ -110,10 +110,14 @@ async def test_two_workers_run_the_model_once_per_task(
     [refused] = claimants(capfire, REFUSED)
     [skipped] = logs(capfire, SKIPPED)
     [refusal] = logs(capfire, REFUSED)
+    [run] = finished(capfire, "agent run {task_id}")
     [root_run] = [
         root
         for root in finished(capfire, EVENT_TASK)
-        if descends_from(capfire, finished(capfire, "agent run {task_id}")[0], root)
+        if descends_from(capfire, run, root)
+    ]
+    [root_skip] = [
+        root for root in finished(capfire, EVENT_TASK) if root is not root_run
     ]
     assert model.selections["First."] == 1
     assert model.runs["First."] == 1
@@ -126,6 +130,7 @@ async def test_two_workers_run_the_model_once_per_task(
     assert len(logs(capfire, "event received {event_type} {task_id}")) == 1
     assert len(finished(capfire, "invoke_agent skill_selector")) == 1
     assert len(finished(capfire, "invoke_agent agent")) == 1
+    assert descends_from(capfire, skipped, root_skip)
     assert not descends_from(capfire, skipped, root_run)
     assert error_records(capfire) == []
 
