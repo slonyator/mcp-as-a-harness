@@ -2,19 +2,22 @@
 
 The user-facing HTTP service. It turns posted text into MCP Tasks through an
 agent limited to starting them, follows every task it started to its end,
-woken by the server's ending events with polling as fallback, and streams each
-outcome to connected clients as Server-Sent Events. It is an MCP client only; the API contract is in `README.md`.
+woken by the server's ending events with polling as fallback, has a model review
+each completed result, and streams each outcome to connected clients as
+Server-Sent Events. It is an MCP client only; the API contract is in `README.md`.
 
 ## Rules
 
-- **The agent can start tasks and nothing else.** It sees only the processing
-  tool; starting it returns at once, and a run that starts no task is a
+- **The starting model can only start the processing task; the reviewing model
+  has no tool.** Starting returns at once, and a run that starts no task is a
   bad-gateway answer.
 - **Every unreachable MCP server is a 503.** Every MCP call a request makes is
   bounded at 10 s with no retry.
-- **Every started task is followed to its end.** One wait per task logs its
-  outcome once, whether or not a stream is connected, and fans it out to every
-  open stream.
+- **Every posted text ends with one outcome, under its original task's id.** It
+  is logged once and sent to every open stream, and reading the task never
+  contradicts it.
+- **A completed result is reviewed once, and a revision is never reviewed.** A
+  review or revision that fails ends the text as failed.
 - **Everything the service asks the MCP server about tasks goes through one
   adapter module.** The delivery code knows no MCP type.
 - **An ending event only wakes a task's wait; the task's status decides its

@@ -247,11 +247,14 @@ async def test_a_servers_own_poll_error_ends_the_task_failed_with_one_frame(
             event = await stream.next_event()
             polled_at_the_end = len(polls.seconds)
             await quiet()
+            rejecting.armed = False
+            fetched = await served.http.get(f"/tasks/{task_id}")
 
     frame = Snapshot.model_validate_json(event["data"])
     assert frame == Snapshot(
         task_id=task_id, status="failed", error="bad params for test"
     )
+    assert Snapshot.model_validate_json(fetched.content) == frame
     assert logged_task_ids(capfire, FAILED_LOG) == [task_id]
     assert [
         (log.attributes or {}).get("logfire.level_num")

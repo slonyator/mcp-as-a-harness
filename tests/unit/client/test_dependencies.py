@@ -9,12 +9,14 @@ from starlette.routing import Route
 
 from mcp_harness.client import dependencies
 from mcp_harness.client.broadcast import Waits
+from mcp_harness.client.coordination import Coordinator
 from mcp_harness.client.dependencies import (
     Provider,
     State,
     StateRequest,
 )
 from mcp_harness.client.gateway import Snapshot, TaskServer
+from mcp_harness.client.review import Reviewer
 from mcp_harness.client.tasks import Launcher, Source
 from mcp_harness.contract import HEALTH_BODY, HEALTH_PATH, Session, UnavailableError
 from mcp_harness.mcp_server import Instance
@@ -26,10 +28,11 @@ from tests.support.unreachable import silent_health_app
 
 
 def app_state(url: Source | None = None) -> State:
+    server = TaskServer(Session(lambda: connect(Instance.create()), attempts=1))
     return {
         "url": url or "http://mcp-server:8000/mcp",
         "launcher": Launcher(Instance.create(), "test"),
-        "server": TaskServer(Session(lambda: connect(Instance.create()), attempts=1)),
+        "coordinator": Coordinator(server, Reviewer("test")),
         "waits": Waits(),
     }
 
@@ -84,11 +87,11 @@ class TestHealth:
                     await Provider.health(mcp.url)
 
 
-class TestTaskServer:
-    def test_returns_the_server_the_lifespan_built(self) -> None:
+class TestCoordinator:
+    def test_returns_the_coordinator_the_lifespan_built(self) -> None:
         state = app_state()
 
-        assert Provider.task_server(request_of(state)) is state["server"]
+        assert Provider.coordinator(request_of(state)) is state["coordinator"]
 
 
 class TestWaits:
@@ -109,12 +112,14 @@ class TestStream:
             async with (
                 connect(mcp) as client,
                 Session(lambda: connect(mcp), attempts=1) as session,
-                waits.running(TaskServer(session, sleep=FastPolls())),
             ):
-                stream = Provider.stream(waits)
-                task_id = await waits.start(client, TEXT, request_link())
-                await hand_back_when_waiting(client, capfire, task_id)
-                async with asyncio.timeout(EVENT_TIMEOUT):
-                    received = await anext(stream, None)
+                server = TaskServer(session, sleep=FastPolls())
+                coordinator = Coordinator(server, Reviewer("test"))
+                async with waits.running(server, coordinator):
+                    stream = Provider.stream(waits)
+                    task_id = await waits.start(client, TEXT, request_link())
+                    await hand_back_when_waiting(client, capfire, task_id)
+                    async with asyncio.timeout(EVENT_TIMEOUT):
+                        received = await anext(stream, None)
 
         assert received == Snapshot(task_id=task_id, status="completed", result=RESULT)

@@ -23,6 +23,7 @@ from mcp_harness.contract import (
     PROCESS_TASK,
     PROTOCOL_ERROR,
     RETRY_INTERVAL_SECONDS,
+    REVISE_TASK,
     TASK_CANCELLED,
     TASK_COMPLETED,
     TASK_FAILED,
@@ -187,6 +188,9 @@ class TaskServer:
         self._cancel: Callable[[ClientCreateTaskResult], Awaitable[None]] = partial(
             self._cancel_on, session
         )
+        self._revise: Callable[[str, str], Awaitable[ClientCreateTaskResult]] = partial(
+            self._revise_on, session
+        )
         self._poll: Callable[
             [ClientCreateTaskResult, Callable[[Exception], None]],
             Awaitable[ClientGetTaskResult],
@@ -210,6 +214,19 @@ class TaskServer:
             )
         self._started[task.task_id] = task.create_result
         return task.task_id
+
+    async def revise(self, original_id: str, feedback: str) -> str:
+        """Start revise_task for `original_id` once, within `TIMEOUT_SECONDS`.
+
+        Returns the revision's id. The start is never retried: after a lost
+        answer the revision may exist and runs to its end unseen.
+
+        Raises:
+            UnavailableError: The server could not be reached within the bound.
+        """
+        created = await self._revise(original_id, feedback)
+        self._started[created.task_id] = created
+        return created.task_id
 
     async def read(self, task_id: str) -> Snapshot:
         """Read a Task this service started, once, within `TIMEOUT_SECONDS`.
@@ -507,6 +524,14 @@ class TaskServer:
         await session.once(partial(cls._cancelled, created), deadline=TIMEOUT_SECONDS)
 
     @classmethod
+    async def _revise_on[TransportT: ClientTransport](
+        cls, session: Session[TransportT], original_id: str, feedback: str
+    ) -> ClientCreateTaskResult:
+        return await session.once(
+            partial(cls._revised, original_id, feedback), deadline=TIMEOUT_SECONDS
+        )
+
+    @classmethod
     async def _poll_on[TransportT: ClientTransport](
         cls,
         session: Session[TransportT],
@@ -520,6 +545,14 @@ class TaskServer:
         created: ClientCreateTaskResult, client: Client[TransportT]
     ) -> ClientGetTaskResult:
         return await ToolTask(client, PROCESS_TASK, created).status()
+
+    @staticmethod
+    async def _revised[TransportT: ClientTransport](
+        original_id: str, feedback: str, client: Client[TransportT]
+    ) -> ClientCreateTaskResult:
+        arguments = Payload.revise(original_id, feedback)
+        task = await ToolCall.start(client, REVISE_TASK, arguments)
+        return task.create_result
 
     @staticmethod
     async def _cancelled[TransportT: ClientTransport](

@@ -38,6 +38,7 @@ from tests.support.asgi import serving
 from tests.support.client import (
     REPLY,
     FastPolls,
+    ScriptedReview,
     StartTaskModel,
     instrumentation_undone,
     request_spans,
@@ -191,6 +192,8 @@ async def test_posted_text_is_processed_and_streamed(
         str((log.attributes or {}).get("event_type"))
         for log in logs(capfire, ENDINGS_FOLLOWED)
     } == {"task.completed", "task.failed", "task.cancelled"}
+    [accepted] = logs(capfire, "review accepted {task_id}")
+    assert descends_from(capfire, accepted, span)
     [woken] = logs(capfire, WOKEN)
     [outcome] = logs(capfire, RESULT_RECEIVED)
     assert (woken.attributes or {}).get("event_type") == "task.completed"
@@ -250,7 +253,11 @@ def assert_trace(
     assert (run.end_time or 0) <= (hand_back.start_time or 0)
 
 
-def drops_a_clause(messages: list[ModelMessage], _info: AgentInfo) -> ModelResponse:
+async def drops_a_clause(
+    messages: list[ModelMessage], info: AgentInfo
+) -> ModelResponse:
+    if ScriptedReview.asked(info):
+        return await ScriptedReview().answer(messages, info)
     if any(message.kind == "response" for message in messages):
         return ModelResponse(parts=[TextPart(REPLY)])
     return tool_calls(PROCESS_TASK, [Payload.process(SHORTENED)])

@@ -79,6 +79,7 @@ async def rig(
     instrument: bool = False,
     worker: Worker | None = None,
     worker_connect: WorkerConnect | None = None,
+    scripted: StartTaskModel | None = None,
 ) -> AsyncGenerator[Rig]:
     """Serve the MCP server, run the event agent held on `gate`, and serve the app.
 
@@ -103,7 +104,7 @@ async def rig(
         client = App(
             connect,
             mcp.url,
-            StartTaskModel().model,
+            (scripted or StartTaskModel()).model,
             attempts=attempts,
             sleep=polls,
         ).build()

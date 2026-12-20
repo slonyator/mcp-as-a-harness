@@ -1,12 +1,12 @@
 """Follow every started Task to its end once for the whole application.
 
-One wait per Task follows it, woken by the server's ending events and polling
-it, logs its outcome and publishes it to every open stream. This module knows
-no MCP type: everything it asks about Tasks goes through a `TaskServer`.
+One wait per posted text sees it through to its outcome, logs it and publishes it
+to every open stream. This module knows no MCP type: everything it asks about
+Tasks goes through a `TaskServer` and a `Coordinator`.
 """
 
 import asyncio
-from collections.abc import AsyncGenerator, Callable
+from collections.abc import AsyncGenerator
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, suppress
 from typing import final
 
@@ -17,6 +17,7 @@ from fastmcp.client.transports import ClientTransport
 from opentelemetry import context
 from opentelemetry.trace import SpanContext
 
+from mcp_harness.client.coordination import Coordinator
 from mcp_harness.client.gateway import Snapshot, TaskServer
 
 
@@ -28,7 +29,7 @@ class StoppedError(Exception):
 class Waits:
     """One wait per started Task, and the open streams its outcomes go to.
 
-    Each wait follows its Task until it ends, then logs and publishes the outcome
+    Each wait lasts until its text has an outcome, then logs and publishes it
     once, whether or not a stream is open. A stream gets only what is published
     while it is open.
     """
@@ -36,13 +37,16 @@ class Waits:
     def __init__(self) -> None:
         """Hold no server until `running` opens."""
         self._server: TaskServer | None = None
+        self._coordinator: Coordinator | None = None
         self._waits: dict[asyncio.Task[None], anyio.CancelScope] = {}
         self._streams: set[asyncio.Queue[Snapshot | None]] = set()
         self._closed = False
 
-    def running(self, server: TaskServer) -> AbstractAsyncContextManager[None]:
-        """Follow Tasks on `server` for as long as the context is open."""
-        return self._running(server)
+    def running(
+        self, server: TaskServer, coordinator: Coordinator
+    ) -> AbstractAsyncContextManager[None]:
+        """Start Tasks on `server` and settle them while the context is open."""
+        return self._running(server, coordinator)
 
     async def start[TransportT: ClientTransport](
         self, client: Client[TransportT], description: str, link: SpanContext
@@ -54,14 +58,15 @@ class Waits:
         Raises:
             StoppedError: The waits are not running, or stopped during the start.
         """
-        server = self._server
-        if server is None:
+        server, coordinator = self._server, self._coordinator
+        if server is None or coordinator is None:
             raise StoppedError
         task_id = await server.start(client, description)
         if self._server is not server:
             raise StoppedError
+        coordinator.track(task_id, description)
         scope = anyio.CancelScope()
-        wait = asyncio.create_task(self._run_wait(server, task_id, link, scope))
+        wait = asyncio.create_task(self._run_wait(coordinator, task_id, link, scope))
         self._waits[wait] = scope
         wait.add_done_callback(self._ended)
         return task_id
@@ -81,18 +86,20 @@ class Waits:
             queue.put_nowait(None)
 
     @asynccontextmanager
-    async def _running(self, server: TaskServer) -> AsyncGenerator[None]:
+    async def _running(
+        self, server: TaskServer, coordinator: Coordinator
+    ) -> AsyncGenerator[None]:
         """Hold `server`; on exit end every wait and let it finish.
 
         A wait that already failed recorded that on its span, so it does not
         fail the exit.
         """
         async with server.listening():
-            self._server = server
+            self._server, self._coordinator = server, coordinator
             try:
                 yield
             finally:
-                self._server = None
+                self._server = self._coordinator = None
                 for scope in self._waits.values():
                     scope.cancel()
                 for wait in tuple(self._waits):
@@ -101,12 +108,12 @@ class Waits:
 
     async def _run_wait(
         self,
-        server: TaskServer,
+        coordinator: Coordinator,
         task_id: str,
         link: SpanContext,
         scope: anyio.CancelScope,
     ) -> None:
-        """Poll the Task until it ends, in a trace of its own linked to `link`.
+        """Settle the Task, in a trace of its own linked to `link`.
 
         The scope sits inside the span, so ending the wait ends the span
         without an error. An unexpected error ends the Task failed with one
@@ -118,9 +125,7 @@ class Waits:
             scope,
         ):
             try:
-                snapshot = await server.follow(
-                    task_id, lost=self._lost(task_id), woken=self._woken(task_id)
-                )
+                snapshot = await coordinator.settle(task_id)
             except Exception as error:
                 self._report(
                     Snapshot(
@@ -131,20 +136,6 @@ class Waits:
                 )
                 raise
             self._report(snapshot)
-
-    @staticmethod
-    def _woken(task_id: str) -> Callable[[str], None]:
-        def log(event_type: str) -> None:
-            logfire.info("task woken {task_id}", task_id=task_id, event_type=event_type)
-
-        return log
-
-    @staticmethod
-    def _lost(task_id: str) -> Callable[[Exception], None]:
-        def log(_error: Exception) -> None:
-            logfire.warning("task connection lost {task_id}", task_id=task_id)
-
-        return log
 
     def _report(self, snapshot: Snapshot) -> None:
         if snapshot.status == "completed":
