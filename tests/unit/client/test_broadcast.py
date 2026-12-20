@@ -3,10 +3,12 @@ from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from typing import Final
 
+import logfire
 import pytest
 from fastmcp import FastMCP
 from fastmcp.client.transports import FastMCPTransport
 from logfire.testing import CaptureLogfire
+from opentelemetry import trace
 from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.trace import StatusCode
 from opentelemetry.util.types import AttributeValue
@@ -30,7 +32,6 @@ from tests.support.client import (
     FastPolls,
     ScriptedReview,
     logged_task_ids,
-    request_link,
     wait_for_logs,
 )
 from tests.support.streams import Relayed, Tracked, relaying
@@ -107,9 +108,12 @@ class TestRunning:
     ) -> None:
         polls = FastPolls()
         mcp = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
-        async with ending_tasks(mcp, capfire), following(mcp, polls) as (waits, client):
+        async with (
+            ending_tasks(mcp, capfire),
+            following(mcp, polls) as (waits, _client),
+        ):
             stream = waits.open()
-            _ = await waits.start(client, TEXT, request_link())
+            _ = await waits.start(TEXT)
             await polled(polls)
         waits.close()
         received = await next_snapshot(stream)
@@ -136,9 +140,9 @@ class TestRunning:
             return tracked[-1]
 
         monkeypatch.setattr(Subscription, "open", open_tracked)
-        async with following(mcp, polls) as (waits, client):
+        async with following(mcp, polls) as (waits, _client):
             await wait_for_logs(capfire, FOLLOWED, 3)
-            _ = await waits.start(client, TEXT, request_link())
+            _ = await waits.start(TEXT)
             await polled(polls)
 
         spans = logs(capfire, "task endings {event_type}")
@@ -161,7 +165,7 @@ class TestRunning:
             stream = waits.open()
             await wait_for_logs(capfire, FOLLOWED, 3)
             polls.arm()
-            local = await waits.start(client, TEXT, request_link())
+            local = await waits.start(TEXT)
             await polls.entered()
             foreign = await start_task(other, TEXT)
             await hand_back_when_waiting(other, capfire, foreign.task_id)
@@ -187,7 +191,7 @@ class TestStart:
         async with following(mcp, polls) as (waits, client):
             stream = waits.open()
             polls.arm()
-            task_id = await waits.start(client, TEXT, request_link())
+            task_id = await waits.start(TEXT)
             await polls.entered()
             await hand_back_when_waiting(client, capfire, task_id)
             received = await next_snapshot(stream)
@@ -211,10 +215,11 @@ class TestStart:
     async def test_follows_a_task_to_its_result(self, capfire: CaptureLogfire) -> None:
         polls = FastPolls()
         mcp = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
-        link = request_link()
         async with following(mcp, polls) as (waits, client):
             stream = waits.open()
-            task_id = await waits.start(client, TEXT, link)
+            with logfire.span("request"):
+                link = trace.get_current_span().get_span_context()
+                task_id = await waits.start(TEXT)
             await polled(polls)
             await hand_back_when_waiting(client, capfire, task_id)
             received = await next_snapshot(stream)
@@ -237,7 +242,7 @@ class TestStart:
         mcp = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
         async with following(mcp, polls) as (waits, client):
             stream = waits.open()
-            task_id = await waits.start(client, TEXT, request_link())
+            task_id = await waits.start(TEXT)
             await hand_back_failure_when_waiting(client, capfire, task_id, "x")
             received = await next_snapshot(stream)
 
@@ -254,7 +259,7 @@ class TestStart:
         mcp = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
         async with following(mcp, polls) as (waits, client):
             stream = waits.open()
-            task_id = await waits.start(client, TEXT, request_link())
+            task_id = await waits.start(TEXT)
             await cancel_task(client, task_id)
             received = await next_snapshot(stream)
 
@@ -264,10 +269,8 @@ class TestStart:
 
     @pytest.mark.asyncio
     async def test_starts_nothing_outside_running(self) -> None:
-        mcp = Instance.create()
-        async with connect(mcp) as client:
-            with pytest.raises(StoppedError):
-                _ = await Waits().start(client, TEXT, request_link())
+        with pytest.raises(StoppedError):
+            _ = await Waits().start(TEXT)
 
     @pytest.mark.asyncio
     async def test_starts_no_wait_when_the_waits_stopped_during_the_start(
@@ -279,16 +282,14 @@ class TestStart:
         waits = Waits()
         async with (
             Session(lambda: connect(mcp), attempts=1) as session,
-            connect(mcp) as client,
+            connect(mcp),
             ending_tasks(mcp, capfire),
         ):
             async with waits.running(
                 *coordinated(TaskServer(session, sleep=FastPolls()))
             ):
                 held.hold("tools/call")
-                starting = asyncio.create_task(
-                    waits.start(client, TEXT, request_link())
-                )
+                starting = asyncio.create_task(waits.start(TEXT))
                 async with asyncio.timeout(EVENT_TIMEOUT):
                     _ = await held.held.wait()
             held.release()
@@ -308,7 +309,7 @@ class TestOpen:
         mcp = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
         async with following(mcp, polls) as (waits, client):
             streams = [waits.open(), waits.open()]
-            task_id = await waits.start(client, TEXT, request_link())
+            task_id = await waits.start(TEXT)
             await hand_back_when_waiting(client, capfire, task_id)
             received = [await next_snapshot(stream) for stream in streams]
 

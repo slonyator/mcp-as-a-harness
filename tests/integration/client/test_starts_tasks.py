@@ -20,27 +20,35 @@ from fastmcp_events import EventsClientExtension
 from logfire.testing import CaptureLogfire
 from opentelemetry.sdk.trace import ReadableSpan
 from pydantic import TypeAdapter
-from pydantic_ai.messages import ModelMessage, ModelResponse
-from pydantic_ai.models.function import AgentInfo, FunctionModel
+from pydantic_ai.models.function import FunctionModel
 from starlette.applications import Starlette
 
 from mcp_harness.client import gateway
 from mcp_harness.client.api import App
 from mcp_harness.client.gateway import Snapshot
-from mcp_harness.client.tasks import Receipt
+from mcp_harness.client.routes import Receipt
 from mcp_harness.contract import (
     PROCESS_TASK,
+    TASK_CREATED,
     Session,
+    TaskCreated,
 )
 from mcp_harness.mcp_server import Instance
-from tests.conftest import EVENT_TIMEOUT
+from tests.conftest import EVENT_TIMEOUT, listen
 from tests.integration.client.responses import WAIT_SPAN, assert_unavailable
-from tests.spans import error_records, exception_types, finished, is_error, logs
+from tests.spans import (
+    descends_from,
+    error_records,
+    exception_types,
+    finished,
+    is_error,
+    logs,
+)
 from tests.support.asgi import ASGIApp, Served, serving
 from tests.support.client import (
     WARN,
     FastPolls,
-    StartTaskModel,
+    ScriptedReview,
     instrumentation_undone,
     logged_task_ids,
     request_spans,
@@ -61,8 +69,8 @@ pytestmark = [
     pytest.mark.asyncio,
 ]
 
+STRINGS: Final = TypeAdapter(dict[str, str])
 SUBMISSION: Final = TypeAdapter(Receipt)
-OPTIONAL_STRINGS: Final = TypeAdapter(dict[str, str | None])
 CREATED: Final = "task created {task_id}"
 FAILED: Final = "task failed {task_id}"
 RESULT_FAILED: Final = "task result failed {task_id}"
@@ -71,7 +79,6 @@ DEADLINE: Final = 0.3
 LIST: Final = "tools/list"
 CALL: Final = "tools/call"
 COMPLETED: Final = "task completed {task_id}"
-REPLY_FAILED: Final = "reply failed {task_id}"
 
 
 def app_with(mcp: RestartableMcpServer, model: FunctionModel) -> FastAPI:
@@ -79,8 +86,8 @@ def app_with(mcp: RestartableMcpServer, model: FunctionModel) -> FastAPI:
     return App(connect, mcp.url, model, attempts=1, sleep=FastPolls()).build()
 
 
-def client_app(mcp: RestartableMcpServer, scripted: StartTaskModel) -> FastAPI:
-    return app_with(mcp, scripted.model)
+def client_app(mcp: RestartableMcpServer) -> FastAPI:
+    return app_with(mcp, ScriptedReview().model)
 
 
 @pytest.fixture(name="pydantic_ai_instrumented")
@@ -123,33 +130,47 @@ def descendant_names(capfire: CaptureLogfire, root: ReadableSpan) -> list[str]:
 async def test_overlapping_posts_start_their_own_tasks(
     capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    both_prompted = asyncio.Barrier(2)
-
-    async def rendezvous(_prompt: str) -> None:
-        async with asyncio.timeout(EVENT_TIMEOUT):
-            _ = await both_prompted.wait()
-
-    scripted = StartTaskModel(rendezvous)
-    server = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
-    async with serving_server(server.http_app(path="/mcp")) as mcp:
-        app = client_app(mcp, scripted)
+    held, app = holding_app()
+    held.hold(CALL, count=1)
+    async with (
+        serving_server(app) as mcp,
+        Session.http(mcp.url, EventsClientExtension()) as subscriber,
+    ):
+        client = client_app(mcp)
         with instrumentation_undone(monkeypatch):
-            _ = logfire.instrument_fastapi(app)
-            async with serving(app) as served:
-                first, second = await asyncio.gather(
-                    served.post_task({"text": "First."}),
-                    served.post_task({"text": "Second."}),
-                )
-    ids = [SUBMISSION.validate_json(r.content).task_id for r in (first, second)]
+            _ = logfire.instrument_fastapi(client)
+            async with serving(client) as served:
+                received = await listen(subscriber, TASK_CREATED, count=2)
+                try:
+                    async with asyncio.timeout(EVENT_TIMEOUT):
+                        blocked = asyncio.create_task(
+                            served.post_task({"text": "First."})
+                        )
+                        _ = await held.held.wait()
+                        second = await served.post_task({"text": "Second."})
+                        assert not blocked.done()
+                finally:
+                    held.release()
+                async with asyncio.timeout(EVENT_TIMEOUT):
+                    first = await blocked
+                    occurrences = await received
+    ids = {
+        "First.": SUBMISSION.validate_json(first.content).task_id,
+        "Second.": SUBMISSION.validate_json(second.content).task_id,
+    }
+    created = {
+        parsed.description: parsed.task_id
+        for parsed in map(TaskCreated.parse, occurrences)
+    }
     assert [first.status_code, second.status_code] == [201, 201]
-    assert len(set(ids)) == 2
-    assert sorted(scripted.prompts) == ["First.", "Second."]
-    assert sorted(logged_task_ids(capfire, CREATED)) == sorted(ids)
+    assert len(set(ids.values())) == 2
+    assert created == ids
+    assert sorted(logged_task_ids(capfire, CREATED)) == sorted(ids.values())
     requests = request_spans(capfire, "POST /tasks")
     assert len(requests) == 2
     for request in requests:
         names = descendant_names(capfire, request)
-        assert names.count("MCP send server/discover") == 1
+        assert names.count("MCP send server/discover") == 0
         assert names.count(f"MCP send tools/call {PROCESS_TASK}") == 1
 
 
@@ -157,11 +178,10 @@ async def failing_run(
     capfire: CaptureLogfire, model: RecordingModel, server: FastMCP[None]
 ) -> tuple[str, Snapshot, Snapshot]:
     """POST a text whose event-agent run fails; return the id, GET body and frame."""
-    scripted = StartTaskModel()
     async with (
         serving_server(server.http_app(path="/mcp")) as mcp,
         event_agent(mcp, model.worker()),
-        serving(client_app(mcp, scripted)) as served,
+        serving(client_app(mcp)) as served,
         served.events(graceful=True) as stream,
     ):
         await wait_for_logs(capfire, "subscribed to {event_type}", 1)
@@ -216,7 +236,7 @@ async def test_a_task_nobody_hands_back_fails_at_the_servers_bound(
     server = Instance.create(result_timeout_seconds=BOUND_SECONDS)
     async with (
         serving_server(server.http_app(path="/mcp")) as mcp,
-        serving(client_app(mcp, StartTaskModel())) as served,
+        serving(client_app(mcp)) as served,
         served.events(graceful=True) as stream,
     ):
         task_id = await post(served, "Nobody answers.")
@@ -246,14 +266,6 @@ async def started(
             _ = logfire.instrument_fastapi(client)
             async with serving(client) as served:
                 yield mcp, served
-
-
-def trace_id_of(span: ReadableSpan) -> int:
-    context = span.get_span_context()
-    assert context is not None
-    trace_id = context.trace_id
-    assert isinstance(trace_id, int)
-    return trace_id
 
 
 def post_request_span(capfire: CaptureLogfire) -> ReadableSpan:
@@ -287,62 +299,36 @@ def with_code(capfire: CaptureLogfire, code: str) -> list[ReadableSpan]:
     ]
 
 
-def fails_before_any_call(
-    _messages: list[ModelMessage], _info: AgentInfo
-) -> ModelResponse:
-    msg = "model down"
-    raise RuntimeError(msg)
-
-
-@pytest.mark.usefixtures("pydantic_ai_instrumented", "short_deadline")
+@pytest.mark.usefixtures("short_deadline")
 async def test_a_refused_start_gets_503_without_error(
     capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    scripted = StartTaskModel()
     app = Instance.create().http_app(path="/mcp")
-    async with started(app, scripted.model, monkeypatch) as (mcp, served):
+    async with started(app, ScriptedReview().model, monkeypatch) as (mcp, served):
         await mcp.stop()
         response, _ = await timed_post(served)
     assert_unavailable_without_error(capfire, response)
-    assert scripted.prompts == []
 
 
-@pytest.mark.usefixtures("pydantic_ai_instrumented", "short_deadline")
-async def test_a_handshake_that_never_answers_gets_503_without_error(
+@pytest.mark.usefixtures("short_deadline")
+async def test_a_server_that_never_answers_gets_503_without_error(
     capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    scripted = StartTaskModel()
     app = Instance.create().http_app(path="/mcp")
-    async with started(app, scripted.model, monkeypatch) as (mcp, served):
+    async with started(app, ScriptedReview().model, monkeypatch) as (mcp, served):
         await mcp.stop()
         await mcp.start(silent_app())
         response, elapsed = await timed_post(served)
     assert_unavailable_without_error(capfire, response)
     assert DEADLINE <= elapsed < EVENT_TIMEOUT
-    assert scripted.prompts == []
 
 
-@pytest.mark.usefixtures("pydantic_ai_instrumented", "short_deadline")
-async def test_a_stalled_discovery_gets_503_without_error(
-    capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    scripted = StartTaskModel()
-    held, app = holding_app()
-    async with started(app, scripted.model, monkeypatch) as (_, served):
-        held.hold(LIST)
-        response, elapsed = await timed_post(served)
-    assert_unavailable_without_error(capfire, response)
-    assert DEADLINE <= elapsed < EVENT_TIMEOUT
-    assert scripted.prompts == []
-    assert finished(capfire, "invoke_agent") == []
-
-
-@pytest.mark.usefixtures("pydantic_ai_instrumented", "short_deadline")
+@pytest.mark.usefixtures("short_deadline")
 async def test_an_unacknowledged_submission_gets_503_without_error(
     capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     held, app = holding_app()
-    async with started(app, StartTaskModel().model, monkeypatch) as (_, served):
+    async with started(app, ScriptedReview().model, monkeypatch) as (_, served):
         held.hold(CALL)
         response, elapsed = await timed_post(served)
     assert_unavailable_without_error(capfire, response)
@@ -352,7 +338,7 @@ async def test_an_unacknowledged_submission_gets_503_without_error(
     assert logs(capfire, WAIT_SPAN) == []
 
 
-@pytest.mark.usefixtures("pydantic_ai_instrumented", "short_deadline")
+@pytest.mark.usefixtures("short_deadline")
 async def test_a_dropped_acknowledgement_gets_503_and_the_task_still_completes(
     capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -362,9 +348,10 @@ async def test_a_dropped_acknowledgement_gets_503_and_the_task_still_completes(
         frozenset({PROCESS_TASK}),
     )
     async with (
-        started(app, StartTaskModel().model, monkeypatch) as (mcp, served),
+        started(app, ScriptedReview().model, monkeypatch) as (mcp, served),
         event_agent(mcp, RecordingModel().worker()),
     ):
+        await wait_for_logs(capfire, "subscribed to {event_type}", 1)
         response, _ = await timed_post(served)
         await wait_for_logs(capfire, COMPLETED, 1)
         [task_id] = logged_task_ids(capfire, CREATED)
@@ -380,63 +367,37 @@ async def test_a_dropped_acknowledgement_gets_503_and_the_task_still_completes(
     ] == []
 
 
-@pytest.mark.usefixtures("pydantic_ai_instrumented", "short_deadline")
-async def test_a_slow_model_still_starts_its_task(
-    capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    async def sleeping(_prompt: str) -> None:
-        await asyncio.sleep(3 * DEADLINE)
-
-    app = Instance.create(result_timeout_seconds=EVENT_TIMEOUT).http_app(path="/mcp")
-    model = StartTaskModel(sleeping).model
-    async with (
-        started(app, model, monkeypatch) as (_, served),
-        served.events(graceful=True),
-    ):
-        response, _ = await timed_post(served)
-    task_id = SUBMISSION.validate_json(response.content).task_id
-    assert response.status_code == 201
-    assert logged_task_ids(capfire, CREATED) == [task_id]
-
-
-@pytest.mark.usefixtures("pydantic_ai_instrumented", "short_deadline")
-async def test_a_forced_500_stays_an_error(
-    capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    app = Instance.create().http_app(path="/mcp")
-    model = FunctionModel(fails_before_any_call)
-    async with started(app, model, monkeypatch) as (_, served):
-        with pytest.raises(RuntimeError, match="model down"):
-            _ = await served.post_task({"text": "Fail."})
-    [agent] = finished(capfire, "invoke_agent")
-    assert is_error(post_request_span(capfire))
-    assert is_error(agent)
-    assert all(is_error(span) for span in finished(capfire, "chat"))
-
-
-@pytest.mark.usefixtures("pydantic_ai_instrumented", "short_deadline")
-async def test_a_run_whose_starts_are_all_rejected_gets_502(
+@pytest.mark.usefixtures("short_deadline")
+async def test_a_refused_start_gets_502_after_one_call(
     capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     server = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
-    server.add_middleware(Refusing())
+    refusing = Refusing()
+    server.add_middleware(refusing)
     app = server.http_app(path="/mcp")
-    async with started(app, StartTaskModel().model, monkeypatch) as (_, served):
+    async with started(app, ScriptedReview().model, monkeypatch) as (_, served):
         response, _ = await timed_post(served)
     request = post_request_span(capfire)
+    [refused] = logs(capfire, "start refused")
     assert response.status_code == 502
+    assert STRINGS.validate_json(response.content) == {
+        "detail": "The server answered the start with an error"
+    }
     assert (request.attributes or {})["http.status_code"] == 502
+    assert is_error(request)
+    assert refusing.refused == 1
+    assert descends_from(capfire, refused, request)
     assert logs(capfire, CREATED) == []
 
 
-@pytest.mark.usefixtures("pydantic_ai_instrumented", "short_deadline")
+@pytest.mark.usefixtures("short_deadline")
 async def test_another_protocol_error_on_the_start_stays_an_error(
     capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     server = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
     server.add_middleware(Rejecting(CALL))
     app = server.http_app(path="/mcp")
-    async with started(app, StartTaskModel().model, monkeypatch) as (_, served):
+    async with started(app, ScriptedReview().model, monkeypatch) as (_, served):
         response, _ = await timed_post(served)
     request = post_request_span(capfire)
     coded = with_code(capfire, "-32602")
@@ -445,62 +406,4 @@ async def test_another_protocol_error_on_the_start_stays_an_error(
     assert is_error(request)
     assert coded
     assert all(is_error(span) for span in coded)
-    assert all(is_error(span) for span in finished(capfire, "execute_tool"))
-    assert all(is_error(span) for span in finished(capfire, "invoke_agent"))
     assert logs(capfire, CREATED) == []
-
-
-@pytest.mark.usefixtures("pydantic_ai_instrumented", "short_deadline")
-async def test_a_protocol_error_on_discovery_gets_502(
-    capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    scripted = StartTaskModel()
-    server = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
-    server.add_middleware(Rejecting(LIST))
-    app = server.http_app(path="/mcp")
-    async with started(app, scripted.model, monkeypatch) as (_, served):
-        response, _ = await timed_post(served)
-    request = post_request_span(capfire)
-    coded = with_code(capfire, "-32602")
-    assert response.status_code == 502
-    assert (request.attributes or {})["http.status_code"] == 502
-    assert is_error(request)
-    assert coded
-    assert all(is_error(span) for span in coded)
-    assert scripted.prompts == []
-    assert finished(capfire, "invoke_agent") == []
-    assert logs(capfire, CREATED) == []
-
-
-@pytest.mark.usefixtures("pydantic_ai_instrumented", "short_deadline")
-async def test_a_model_that_fails_after_the_start_still_gets_201(
-    capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    scripted = StartTaskModel(reply_error=RuntimeError("model down"))
-    app = Instance.create(result_timeout_seconds=EVENT_TIMEOUT).http_app(path="/mcp")
-    async with (
-        started(app, scripted.model, monkeypatch) as (mcp, served),
-        event_agent(mcp, RecordingModel().worker()),
-        served.events(graceful=True) as stream,
-    ):
-        await wait_for_logs(capfire, "subscribed to {event_type}", 1)
-        response, _ = await timed_post(served)
-        event = await stream.next_event()
-        task_id = SUBMISSION.validate_json(response.content).task_id
-        read = await served.http.get(f"/tasks/{task_id}")
-    [warning] = logs(capfire, REPLY_FAILED)
-    request = post_request_span(capfire)
-    assert response.status_code == 201
-    assert OPTIONAL_STRINGS.validate_json(response.content) == {
-        "task_id": task_id,
-        "reply": None,
-    }
-    assert (warning.attributes or {})["logfire.level_num"] == WARN
-    assert exception_types(warning) == []
-    assert trace_id_of(warning) == trace_id_of(request)
-    assert (event["event"], event["id"]) == ("task.completed", task_id)
-    assert Snapshot.model_validate_json(read.content).status == "completed"
-    assert {span.name.split(" ")[0] for span in error_records(capfire)} == {
-        "chat",
-        "invoke_agent",
-    }

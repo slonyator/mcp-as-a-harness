@@ -576,10 +576,10 @@ async def rejected_task(
     mcp.add_middleware(rejecting)
     async with (
         Session(lambda: connect(mcp), attempts=attempts) as session,
-        connect(mcp) as client,
+        connect(mcp),
         ending_tasks(mcp, capfire),
     ):
         server = TaskServer(session)
-        task_id = await server.start(client, TEXT)
+        task_id = await server.start(TEXT)
         rejecting.armed = True
         yield server, task_id, rejecting

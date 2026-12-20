@@ -12,8 +12,10 @@ from mcp import MCPError
 from mcp.types import INTERNAL_ERROR, INVALID_PARAMS, REQUEST_TIMEOUT
 
 from mcp_harness.client.gateway import (
+    START_REFUSED,
     NotFoundError,
     Snapshot,
+    StartRefusedError,
     TaskServer,
 )
 from mcp_harness.contract import (
@@ -89,7 +91,7 @@ class TestStart:
             Session(lambda: connect(mcp), attempts=1) as session,
             connect(mcp) as client,
         ):
-            task_id = await TaskServer(session).start(client, TEXT)
+            task_id = await TaskServer(session).start(TEXT)
             await wait_for_logs(capfire, "task created {task_id}", 1)
             await cancel_task(client, task_id)
 
@@ -102,12 +104,9 @@ class TestStart:
         async with RestartableMcpServer() as mcp:
             held = await serve_holding(mcp)
             held.hold(CALL)
-            async with (
-                session_on(mcp) as session,
-                Session.http(mcp.url, timeout=STALL_TIMEOUT) as client,
-            ):
+            async with session_on(mcp, timeout=STALL_TIMEOUT) as session:
                 with pytest.raises(UnavailableError) as raised:
-                    _ = await TaskServer(session).start(client, TEXT)
+                    _ = await TaskServer(session).start(TEXT)
 
         cause = raised.value.__cause__
         assert isinstance(cause, MCP_ERROR)
@@ -122,15 +121,15 @@ class TestStart:
         async with RestartableMcpServer() as mcp:
             await mcp.stop()
             await mcp.start(error_responses(app, CALL, count=1))
-            async with session_on(mcp) as session, Session.http(mcp.url) as client:
+            async with session_on(mcp) as session:
                 with pytest.raises(UnavailableError) as raised:
-                    _ = await TaskServer(session).start(client, TEXT)
+                    _ = await TaskServer(session).start(TEXT)
 
         assert isinstance(raised.value.__cause__, PROTOCOL_ERROR)
         assert str(raised.value.__cause__) == ERROR_RESPONSE_MESSAGE
 
     @pytest.mark.asyncio
-    async def test_a_protocol_error_answer_to_the_submission_passes_unchanged(
+    async def test_a_protocol_error_answer_to_the_submission_is_refused(
         self,
     ) -> None:
         server = Instance.create(result_timeout_seconds=STALL_TIMEOUT)
@@ -138,21 +137,30 @@ class TestStart:
         async with RestartableMcpServer() as mcp:
             await mcp.stop()
             await mcp.start(server.http_app(path="/mcp"))
-            async with session_on(mcp) as session, Session.http(mcp.url) as client:
-                with pytest.raises(MCP_ERROR) as raised:
-                    _ = await TaskServer(session).start(client, TEXT)
+            async with session_on(mcp) as session:
+                with pytest.raises(StartRefusedError) as raised:
+                    _ = await TaskServer(session).start(TEXT)
 
-        assert raised.value.code == INVALID_PARAMS
+        cause = raised.value.__cause__
+        assert str(raised.value) == START_REFUSED
+        assert isinstance(cause, MCP_ERROR)
+        assert cause.code == INVALID_PARAMS
 
     @pytest.mark.asyncio
-    async def test_a_rejected_submission_is_still_a_tool_error(self) -> None:
+    async def test_a_rejected_submission_is_refused(
+        self, capfire: CaptureLogfire
+    ) -> None:
         mcp = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
-        async with (
-            Session(lambda: connect(mcp), attempts=1) as session,
-            connect(mcp) as client,
-        ):
-            with pytest.raises(ToolError):
-                _ = await TaskServer(session).start(client, "")
+        async with Session(lambda: connect(mcp), attempts=1) as session:
+            with pytest.raises(StartRefusedError) as raised:
+                _ = await TaskServer(session).start("")
+
+        cause = raised.value.__cause__
+        [refused] = logs(capfire, "start refused")
+        assert str(raised.value) == START_REFUSED
+        assert isinstance(cause, ToolError)
+        assert (refused.attributes or {}).get("reason") == str(cause)
+        assert "exception.type" not in (refused.attributes or {})
 
 
 class TestRead:
@@ -163,11 +171,11 @@ class TestRead:
         mcp = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
         async with (
             Session(lambda: connect(mcp), attempts=1) as session,
-            connect(mcp) as client,
+            connect(mcp),
             ending_tasks(mcp, capfire),
         ):
             server = TaskServer(session)
-            task_id = await server.start(client, TEXT)
+            task_id = await server.start(TEXT)
             snapshot = await server.read(task_id)
 
         assert snapshot == Snapshot(task_id=task_id, status="working")
@@ -182,7 +190,7 @@ class TestRead:
             connect(mcp) as client,
         ):
             server = TaskServer(session)
-            task_id = await server.start(client, TEXT)
+            task_id = await server.start(TEXT)
             await hand_back_when_waiting(client, capfire, task_id)
             snapshot = await settled(server, task_id)
 
@@ -198,7 +206,7 @@ class TestRead:
             connect(mcp) as client,
         ):
             server = TaskServer(session)
-            task_id = await server.start(client, TEXT)
+            task_id = await server.start(TEXT)
             await hand_back_failure_when_waiting(client, capfire, task_id, "x")
             snapshot = await settled(server, task_id)
 
@@ -209,10 +217,10 @@ class TestRead:
         mcp = docket_failing_server()
         async with (
             Session(lambda: connect(mcp), attempts=1) as session,
-            connect(mcp) as client,
+            connect(mcp),
         ):
             server = TaskServer(session)
-            task_id = await server.start(client, "this")
+            task_id = await server.start("this")
             snapshot = await settled(server, task_id)
 
         assert snapshot == Snapshot(
@@ -227,7 +235,7 @@ class TestRead:
             connect(mcp) as client,
         ):
             server = TaskServer(session)
-            task_id = await server.start(client, TEXT)
+            task_id = await server.start(TEXT)
             await cancel_task(client, task_id)
             snapshot = await settled(server, task_id)
 
@@ -259,10 +267,10 @@ class TestCancel:
         mcp = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
         async with (
             Session(lambda: connect(mcp), attempts=1) as session,
-            connect(mcp) as client,
+            connect(mcp),
         ):
             server = TaskServer(session)
-            task_id = await server.start(client, TEXT)
+            task_id = await server.start(TEXT)
             await server.cancel(task_id)
             snapshot = await settled(server, task_id)
 
@@ -309,7 +317,7 @@ class TestRevise:
             ending_tasks(mcp, capfire),
         ):
             server = TaskServer(session)
-            original = await server.start(client, TEXT)
+            original = await server.start(TEXT)
             await hand_back_when_waiting(client, capfire, original)
             _ = await settled(server, original)
             revision = await server.revise(original, "Name both.")

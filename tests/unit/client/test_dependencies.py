@@ -12,16 +12,16 @@ from mcp_harness.client.broadcast import Waits
 from mcp_harness.client.coordination import Coordinator
 from mcp_harness.client.dependencies import (
     Provider,
+    Source,
     State,
     StateRequest,
 )
 from mcp_harness.client.gateway import Snapshot, TaskServer
 from mcp_harness.client.review import Reviewer
-from mcp_harness.client.tasks import Launcher, Source
 from mcp_harness.contract import HEALTH_BODY, HEALTH_PATH, Session, UnavailableError
 from mcp_harness.mcp_server import Instance
 from tests.conftest import EVENT_TIMEOUT, connect, tolerate_unclosed_push_stream
-from tests.support.client import FastPolls, request_link
+from tests.support.client import FastPolls
 from tests.support.http_server import RestartableMcpServer
 from tests.support.tasks import RESULT, TEXT, hand_back_when_waiting
 from tests.support.unreachable import silent_health_app
@@ -31,7 +31,6 @@ def app_state(url: Source | None = None) -> State:
     server = TaskServer(Session(lambda: connect(Instance.create()), attempts=1))
     return {
         "url": url or "http://mcp-server:8000/mcp",
-        "launcher": Launcher(Instance.create(), "test"),
         "coordinator": Coordinator(server, Reviewer("test")),
         "waits": Waits(),
     }
@@ -40,13 +39,6 @@ def app_state(url: Source | None = None) -> State:
 def request_of(state: State) -> StateRequest:
     scope: dict[str, str | State] = {"type": "http", "state": state}
     return StateRequest(scope)
-
-
-class TestLauncher:
-    def test_returns_the_launcher_the_lifespan_built(self) -> None:
-        state = app_state()
-
-        assert Provider.launcher(request_of(state)) is state["launcher"]
 
 
 class TestAddress:
@@ -117,7 +109,7 @@ class TestStream:
                 coordinator = Coordinator(server, Reviewer("test"))
                 async with waits.running(server, coordinator):
                     stream = Provider.stream(waits)
-                    task_id = await waits.start(client, TEXT, request_link())
+                    task_id = await waits.start(TEXT)
                     await hand_back_when_waiting(client, capfire, task_id)
                     async with asyncio.timeout(EVENT_TIMEOUT):
                         received = await anext(stream, None)

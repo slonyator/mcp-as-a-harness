@@ -22,7 +22,7 @@ from tests.conftest import (
 )
 from tests.support.asgi import serving
 from tests.support.client import (
-    StartTaskModel,
+    ScriptedReview,
     instrumentation_undone,
 )
 from tests.support.ports import free_port
@@ -85,14 +85,16 @@ class TestBuild:
 
         def events_connect() -> AbstractAsyncContextManager[InMemoryClient]:
             events.append("client connect")
-            return connect(Instance.create())
+            return connect(source)
 
         app = App(events_connect, source, "test", attempts=1).build()
         async with serving(app) as served, ending_tasks(source, capfire):
-            assert events == ["client connect"]
+            at_startup = events.copy()
             for text in ("first", "second"):
                 response = await served.post_task({"text": text})
                 assert response.status_code == 201
+        assert at_startup == ["client connect"]
+        assert events == ["client connect"]
 
     @pytest.mark.asyncio
     async def test_startup_fails_after_the_allowed_attempts(self) -> None:
@@ -112,8 +114,9 @@ class TestBuild:
     @pytest.mark.asyncio
     async def test_openapi_lists_the_task_and_event_operations(self) -> None:
         server = Instance.create()
-        scripted = StartTaskModel()
-        app = App(lambda: connect(server), server, scripted.model, attempts=1).build()
+        app = App(
+            lambda: connect(server), server, ScriptedReview().model, attempts=1
+        ).build()
         async with serving(app) as served:
             response = await served.http.get("/openapi.json")
         assert response.status_code == 200

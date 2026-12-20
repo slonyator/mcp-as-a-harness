@@ -17,7 +17,7 @@ from starlette.applications import Starlette
 
 from mcp_harness import telemetry
 from mcp_harness.client.api import App
-from mcp_harness.client.tasks import Receipt
+from mcp_harness.client.routes import Receipt
 from mcp_harness.contract import Session
 from mcp_harness.mcp_server import __main__ as server_entry
 from mcp_harness.server_agent import __main__ as agent_entry
@@ -25,7 +25,7 @@ from mcp_harness.server_agent.tasks import Worker
 from tests.conftest import tolerate_unclosed_push_stream
 from tests.spans import error_records
 from tests.support.asgi import ASGIApp, Served, serving
-from tests.support.client import FastPolls, StartTaskModel, skill_read, wait_for_logs
+from tests.support.client import FastPolls, ScriptedReview, skill_read, wait_for_logs
 from tests.support.http_server import RestartableMcpServer, holding_app
 from tests.support.server_agent import RecordingModel, WorkerConnect, event_agent
 from tests.support.sessions import STALL_TIMEOUT
@@ -79,7 +79,7 @@ async def rig(
     instrument: bool = False,
     worker: Worker | None = None,
     worker_connect: WorkerConnect | None = None,
-    scripted: StartTaskModel | None = None,
+    review: ScriptedReview | None = None,
 ) -> AsyncGenerator[Rig]:
     """Serve the MCP server, run the event agent held on `gate`, and serve the app.
 
@@ -104,7 +104,7 @@ async def rig(
         client = App(
             connect,
             mcp.url,
-            (scripted or StartTaskModel()).model,
+            (review or ScriptedReview()).model,
             attempts=attempts,
             sleep=polls,
         ).build()

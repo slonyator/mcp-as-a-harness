@@ -19,7 +19,6 @@ _PAYLOAD: Final = TypeAdapter(dict[str, str])
 
 class _Created(BaseModel):
     task_id: str
-    reply: str | None
 
 
 @dataclass(frozen=True)

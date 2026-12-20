@@ -11,12 +11,10 @@ from pydantic import BaseModel, StringConstraints
 from mcp_harness.client.dependencies import (
     CoordinatorDep,
     HealthDep,
-    LauncherDep,
     StreamDep,
     WaitsDep,
 )
-from mcp_harness.client.gateway import NotFoundError, Snapshot
-from mcp_harness.client.tasks import NoTaskCreatedError, Receipt
+from mcp_harness.client.gateway import NotFoundError, Snapshot, StartRefusedError
 from mcp_harness.contract import HEALTH_BODY, HEALTH_PATH
 
 
@@ -24,6 +22,12 @@ class NewTask(BaseModel):
     """The text to turn into a task."""
 
     text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+
+
+class Receipt(BaseModel):
+    """The Task started for one posted text."""
+
+    task_id: str
 
 
 @final
@@ -34,13 +38,11 @@ class Tasks:
 
     @staticmethod
     @router.post("", status_code=status.HTTP_201_CREATED)
-    async def create(
-        new_task: NewTask, launcher: LauncherDep, waits: WaitsDep
-    ) -> Receipt:
-        """Run the launcher once on the text and report the task it started."""
+    async def create(new_task: NewTask, waits: WaitsDep) -> Receipt:
+        """Start the processing Task with the posted text and report its id."""
         try:
-            return await launcher.create(new_task.text, waits.start)
-        except NoTaskCreatedError as error:
+            return Receipt(task_id=await waits.start(new_task.text))
+        except StartRefusedError as error:
             raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(error)) from error
 
     @staticmethod

@@ -32,7 +32,7 @@ from tests.support.client import (
     REOPENED,
     WARN,
     FastPolls,
-    StartTaskModel,
+    ScriptedReview,
     connection_logs,
     logged_task_ids,
     reopened_streams,
@@ -238,7 +238,7 @@ async def test_a_servers_own_poll_error_ends_the_task_failed_with_one_frame(
         client = App(
             functools.partial(Session.http, mcp.url, EventsClientExtension()),
             mcp.url,
-            StartTaskModel().model,
+            ScriptedReview().model,
             attempts=1,
             sleep=polls,
         ).build()
