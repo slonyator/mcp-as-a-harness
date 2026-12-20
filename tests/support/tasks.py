@@ -25,6 +25,7 @@ from mcp.types import INVALID_PARAMS
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter
 
 from mcp_harness import telemetry
+from mcp_harness.client.gateway import TaskServer
 from mcp_harness.contract import (
     COMPLETE_TASK,
     FAIL_TASK,
@@ -532,3 +533,25 @@ def error_logs(caplog: pytest.LogCaptureFixture) -> list[str]:
         for record in caplog.records
         if record.levelno >= logging.ERROR
     ]
+
+
+@asynccontextmanager
+async def rejected_task(
+    capfire: CaptureLogfire, *, method: str = "tasks/get", attempts: int = 1
+) -> AsyncGenerator[tuple[TaskServer, str, RejectTaskReads]]:
+    """A waiting Task, started through a `TaskServer`, whose `method` is now refused.
+
+    Every `method` request gets invalid params until the rejection is disarmed.
+    """
+    mcp = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
+    rejecting = RejectTaskReads(method)
+    mcp.add_middleware(rejecting)
+    async with (
+        Session(lambda: connect(mcp), attempts=attempts) as session,
+        connect(mcp) as client,
+        ending_tasks(mcp, capfire),
+    ):
+        server = TaskServer(session)
+        task_id = await server.start(client, TEXT)
+        rejecting.armed = True
+        yield server, task_id, rejecting
