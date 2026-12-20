@@ -29,8 +29,8 @@ from tests.conftest import (
     EVENT_TIMEOUT,
     connect,
 )
-from tests.spans import logs
-from tests.support.client import logged_task_ids, wait_for_logs
+from tests.spans import exception_types, logs
+from tests.support.client import WARN, logged_task_ids, wait_for_logs
 from tests.support.http_server import RestartableMcpServer, serve_holding
 from tests.support.sessions import STALL_TIMEOUT, session_on
 from tests.support.tasks import (
@@ -160,7 +160,8 @@ class TestStart:
         assert str(raised.value) == START_REFUSED
         assert isinstance(cause, ToolError)
         assert (refused.attributes or {}).get("reason") == str(cause)
-        assert "exception.type" not in (refused.attributes or {})
+        assert (refused.attributes or {}).get("logfire.level_num") == WARN
+        assert exception_types(refused) == []
 
 
 class TestRead:

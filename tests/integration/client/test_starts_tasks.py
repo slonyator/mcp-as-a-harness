@@ -148,7 +148,7 @@ async def test_overlapping_posts_start_their_own_tasks(
                         )
                         _ = await held.held.wait()
                         second = await served.post_task({"text": "Second."})
-                        assert not blocked.done()
+                        first_pending = not blocked.done()
                 finally:
                     held.release()
                 async with asyncio.timeout(EVENT_TIMEOUT):
@@ -162,6 +162,7 @@ async def test_overlapping_posts_start_their_own_tasks(
         parsed.description: parsed.task_id
         for parsed in map(TaskCreated.parse, occurrences)
     }
+    assert first_pending
     assert [first.status_code, second.status_code] == [201, 201]
     assert len(set(ids.values())) == 2
     assert created == ids
@@ -385,6 +386,9 @@ async def test_a_refused_start_gets_502_after_one_call(
     }
     assert (request.attributes or {})["http.status_code"] == 502
     assert is_error(request)
+    assert exception_types(request) == ["fastapi.exceptions.HTTPException"]
+    assert (refused.attributes or {}).get("logfire.level_num") == WARN
+    assert exception_types(refused) == []
     assert refusing.refused == 1
     assert descends_from(capfire, refused, request)
     assert logs(capfire, CREATED) == []

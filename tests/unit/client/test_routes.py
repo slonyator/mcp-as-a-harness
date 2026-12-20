@@ -95,11 +95,12 @@ class TestCreate:
             serving(app) as served,
         ):
             rejected = await served.post_task(payload)
-            assert logged_task_ids(capfire, CREATED) == []
+            created_after_rejection = logged_task_ids(capfire, CREATED)
             received = await listen(subscriber, TASK_CREATED)
             accepted = await served.post_task({"text": "  Some text.  "})
             [occurrence] = await asyncio.wait_for(received, EVENT_TIMEOUT)
         assert rejected.status_code == 422
+        assert created_after_rejection == []
         assert accepted.status_code == 201
         assert len(logged_task_ids(capfire, CREATED)) == 1
         assert TaskCreated.parse(occurrence).description == "Some text."

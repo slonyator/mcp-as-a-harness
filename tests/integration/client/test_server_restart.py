@@ -439,6 +439,8 @@ async def request(r: Rig, method: str, task_id: str) -> httpx2.Response:
         return await r.served.http.request(method, f"/tasks/{task_id}")
 
 
+SCHEDULING_ALLOWANCE: Final = 0.4
+
 METHODS: Final = [("GET", GET), ("DELETE", CANCEL)]
 
 
@@ -496,6 +498,7 @@ async def test_a_start_during_the_waits_reconnect_gets_503_at_the_deadline(
     monkeypatch.setattr(gateway, "TIMEOUT_SECONDS", 0.5)
     start = f"tools/call {PROCESS_TASK}"
     async with rig(attempts=20, instrument=True) as r:
+        await wait_for_logs(capfire, "subscribed to {event_type}", 1)
         _ = await post_created(r, capfire)
         await wait_for_logs(capfire, RECEIVED, 1)
         async with r.polls.between():
@@ -509,7 +512,8 @@ async def test_a_start_during_the_waits_reconnect_gets_503_at_the_deadline(
         elapsed = time.monotonic() - started
         await release_agent(r, capfire)
     assert_unavailable(response)
-    assert 0.5 <= elapsed < EVENT_TIMEOUT
+    assert 0.5 <= elapsed < 0.5 + SCHEDULING_ALLOWANCE
+    assert before == 1
     assert sent(capfire, start) == before
     assert agent_run_errors(capfire) == []
     assert error_records(capfire) == []
