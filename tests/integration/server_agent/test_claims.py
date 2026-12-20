@@ -223,6 +223,11 @@ async def test_a_lost_claim_answer_is_claimed_again_on_a_new_session(
         or attributes(span).get("logfire.level_num") == WARN
     ] or [sends[0]]
     assert len(sends) == 2
+    [lost] = logs(capfire, "MCP connection lost")
+    [reopened] = logs(capfire, "MCP connection reopened")
+    assert (sends[0].end_time or 0) <= (lost.start_time or 0)
+    assert (lost.start_time or 0) <= (reopened.start_time or 0)
+    assert (reopened.start_time or 0) <= (sends[1].start_time or 0)
     assert (sends[1].end_time or 0) <= (selecting.start_time or 0)
     if warned:
         assert attributes(faulted).get("logfire.level_num") == WARN
