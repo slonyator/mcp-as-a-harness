@@ -3,6 +3,7 @@
 from logfire.testing import CaptureLogfire
 from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.trace import SpanContext, SpanKind, StatusCode
+from opentelemetry.util.types import AttributeValue
 
 ERROR_LEVEL = 17
 
@@ -37,6 +38,19 @@ def logs(capfire: CaptureLogfire, template: str) -> list[ReadableSpan]:
         if span.attributes is not None
         and span.attributes.get("logfire.msg_template") == template
         and span.attributes.get("logfire.span_type") != "pending_span"
+    ]
+
+
+def attribute_levels(
+    capfire: CaptureLogfire, template: str, attribute: str
+) -> list[tuple[AttributeValue | None, AttributeValue | None]]:
+    """The value of `attribute` and the level number of each log of `template`."""
+    return [
+        (
+            (span.attributes or {}).get(attribute),
+            (span.attributes or {}).get("logfire.level_num"),
+        )
+        for span in logs(capfire, template)
     ]
 
 

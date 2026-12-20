@@ -219,6 +219,7 @@ class Endings:
         except MCP_ERROR as error:
             if error.error.code != INVALID_PARAMS:
                 raise
+            logfire.info("task ended without state {task_id}", task_id=task_id)
             return
         read = _Read.model_validate_json(got.model_dump_json())
         payload: TaskCompleted | TaskFailed | TaskCancelled
