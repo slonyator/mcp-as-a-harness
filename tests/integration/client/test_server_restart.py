@@ -69,7 +69,6 @@ from tests.support.following import (
     agent_run_errors,
     post,
     post_created,
-    quiet,
     release_agent,
     rig,
 )
@@ -494,22 +493,59 @@ async def test_a_read_or_cancel_during_the_waits_reconnect_gets_503_at_the_deadl
 async def test_a_status_read_in_flight_at_a_server_stop_is_answered_without_error(
     capfire: CaptureLogfire,
 ) -> None:
-    async with rig(request_timeout=None, instrument=True) as r:
-        task_id = await post_created(r, capfire)
-        await wait_for_logs(capfire, RECEIVED, 1)
+    async with (
+        rig(request_timeout=None, instrument=True) as r,
+        r.served.events(graceful=True),
+    ):
+        async with asyncio.timeout(EVENT_TIMEOUT):
+            task_id = await post_created(r, capfire)
+            await wait_for_logs(capfire, RECEIVED, 1)
         async with r.polls.between():
             r.held.hold(GET)
             read = asyncio.create_task(request(r, "GET", task_id))
             async with asyncio.timeout(EVENT_TIMEOUT):
                 _ = await r.held.held.wait()
-            r.mcp.drain()
-            await quiet()
+            await r.mcp.drain()
             r.held.release()
             response = await read
         await release_agent(r, capfire)
+    [reading] = finished(capfire, "GET /tasks/")
+    reads = [
+        span
+        for span in finished(capfire, STATUS_READ)
+        if descends_from(capfire, span, reading)
+    ]
     assert response.status_code == 200
+    assert [is_error(span) for span in reads] == [False]
     assert agent_run_errors(capfire) == []
     assert error_records(capfire) == []
+
+
+async def test_a_status_read_cancelled_at_the_end_of_the_grace_period_gets_503(
+    capfire: CaptureLogfire,
+) -> None:
+    async with (
+        rig(request_timeout=None, instrument=True) as r,
+        r.served.events(graceful=True),
+    ):
+        async with asyncio.timeout(EVENT_TIMEOUT):
+            task_id = await post_created(r, capfire)
+            await wait_for_logs(capfire, RECEIVED, 1)
+        async with r.polls.between():
+            r.held.hold(GET)
+            read = asyncio.create_task(request(r, "GET", task_id))
+            async with asyncio.timeout(EVENT_TIMEOUT):
+                _ = await r.held.held.wait()
+            await r.mcp.drain(grace=1)
+            response = await read
+        r.held.release()
+        await release_agent(r, capfire)
+    assert_unavailable(response)
+    assert agent_run_errors(capfire) == []
+    assert {span.name for span in error_records(capfire)} == {
+        f"MCP send {GET}",
+        GET,
+    }
 
 
 @pytest.mark.parametrize(

@@ -1,8 +1,9 @@
 """A real Streamable HTTP MCP server on loopback that a test can restart."""
 
 import asyncio
+import logging
 from types import TracebackType
-from typing import Final, Self, final
+from typing import Final, Self, final, override
 
 import pytest
 import uvicorn
@@ -20,7 +21,22 @@ from tests.support.unreachable import Unanswered
 
 STARTUP_POLLS: Final = 500
 STARTUP_POLL_SECONDS: Final = 0.01
-DRAIN_SECONDS: Final = 1
+GRACE_SECONDS: Final = 2
+WAITING: Final = "Waiting for"
+
+
+@final
+class Waiting(logging.Handler):
+    """Set `reached` once the server logs that it waits for requests in flight."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.reached = asyncio.Event()
+
+    @override
+    def emit(self, record: logging.LogRecord) -> None:
+        if record.getMessage().startswith(WAITING):
+            self.reached.set()
 
 
 async def wait_until_started(server: uvicorn.Server) -> None:
@@ -68,12 +84,28 @@ class RestartableMcpServer:
         self._running = (server, serving)
         await wait_until_started(server)
 
-    def drain(self) -> None:
-        """Stop listening and let requests in flight finish, as a stop signal does."""
-        if self._running is not None:
-            server = self._running[0]
-            server.config.timeout_graceful_shutdown = DRAIN_SECONDS
+    async def drain(self, grace: int = GRACE_SECONDS) -> None:
+        """Begin a stop as a signal does; return once it waits for requests in flight.
+
+        A request still pending `grace` seconds later is cancelled, as the
+        deployed server cancels it after its own grace period.
+        """
+        if self._running is None:
+            return
+        server = self._running[0]
+        waiting = Waiting()
+        logger = logging.getLogger("uvicorn.error")
+        level = logger.level
+        logger.addHandler(waiting)
+        logger.setLevel(logging.INFO)
+        try:
+            server.config.timeout_graceful_shutdown = grace
             server.should_exit = True
+            async with asyncio.timeout(EVENT_TIMEOUT):
+                _ = await waiting.reached.wait()
+        finally:
+            logger.removeHandler(waiting)
+            logger.setLevel(level)
 
     async def stop(self) -> None:
         """Cut every connection and stop listening, if running."""
