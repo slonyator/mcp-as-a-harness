@@ -729,7 +729,7 @@ class TestCreate:
         assert task.task_id not in recorder.records
 
     @pytest.mark.asyncio
-    async def test_a_stopping_server_records_nothing_for_the_tasks_it_ends(
+    async def test_a_stopping_server_records_no_warning_or_error_for_the_tasks_it_ends(
         self, capfire: CaptureLogfire
     ) -> None:
         async with connect(Instance.create(result_timeout_seconds=0.05)) as client:
