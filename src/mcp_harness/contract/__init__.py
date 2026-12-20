@@ -1,6 +1,7 @@
 """Shared MCP contract: task schemas, event payloads and protocol names."""
 
 from mcp_harness.contract.connection import (
+    MCP_ERROR,
     PROTOCOL_ERROR,
     RETRY_INTERVAL_SECONDS,
     Feed,
@@ -38,6 +39,7 @@ __all__ = [
     "FAIL_TASK",
     "HEALTH_BODY",
     "HEALTH_PATH",
+    "MCP_ERROR",
     "PROCESS_TASK",
     "PROTOCOL_ERROR",
     "RETRY_INTERVAL_SECONDS",

@@ -3,6 +3,7 @@
 from logfire.testing import CaptureLogfire
 from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.trace import SpanContext, SpanKind, StatusCode
+from opentelemetry.util.types import AttributeValue
 
 ERROR_LEVEL = 17
 
@@ -43,6 +44,25 @@ def logs(capfire: CaptureLogfire, template: str) -> list[ReadableSpan]:
         if span.attributes is not None
         and span.attributes.get("logfire.msg_template") == template
         and span.attributes.get("logfire.span_type") != "pending_span"
+    ]
+
+
+def attribute_levels(
+    capfire: CaptureLogfire, template: str, attribute: str
+) -> list[tuple[AttributeValue | None, AttributeValue | None, bool]]:
+    """The value of `attribute`, the level number and whether the exported name
+    and the message template are both `template`, for every finished record
+    that has either."""
+    return [
+        (
+            (span.attributes or {}).get(attribute),
+            (span.attributes or {}).get("logfire.level_num"),
+            span.name == template
+            and (span.attributes or {}).get("logfire.msg_template") == template,
+        )
+        for span in capfire.exporter.exported_spans
+        if (span.attributes or {}).get("logfire.span_type") != "pending_span"
+        and template in (span.name, (span.attributes or {}).get("logfire.msg_template"))
     ]
 
 

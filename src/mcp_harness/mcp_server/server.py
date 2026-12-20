@@ -27,6 +27,7 @@ from mcp.types import INVALID_PARAMS, CallToolRequestParams
 from pydantic import BaseModel, ConfigDict, Field
 
 from mcp_harness.contract import (
+    MCP_ERROR,
     PROCESS_TASK,
     PROTOCOL_ERROR,
     REVISE_TASK,
@@ -42,7 +43,6 @@ from mcp_harness.contract import (
     TaskFailed,
     TaskResult,
 )
-from mcp_harness.contract.connection import MCP_ERROR
 
 SKILLS_DIR: Final = Path(__file__).parent / "skills"
 DEFAULT_RESULT_TIMEOUT_SECONDS: Final = 300.0
@@ -219,6 +219,7 @@ class Endings:
         except MCP_ERROR as error:
             if error.error.code != INVALID_PARAMS:
                 raise
+            logfire.info("task ended without state {task_id}", task_id=task_id)
             return
         read = _Read.model_validate_json(got.model_dump_json())
         payload: TaskCompleted | TaskFailed | TaskCancelled

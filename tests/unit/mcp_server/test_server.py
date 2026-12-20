@@ -48,6 +48,7 @@ from mcp_harness.mcp_server.server import (
 )
 from tests.conftest import EVENT_TIMEOUT, connect, listen
 from tests.spans import (
+    attribute_levels,
     descends_from,
     error_records,
     exception_types,
@@ -394,15 +395,14 @@ class TestCreate:
             final = await ended(task)
             repeated = await hand_back_failure(client, task.task_id, "again")
 
-        [log] = log_spans(capfire, "task errored {task_id}")
         assert occurrence.event_id == task.task_id
         assert accepted.is_error is False
         assert final.status == "completed"
         assert outcome_of(final).is_error is True
         assert outcome_of(final).text == "model refused"
-        assert log.attributes is not None
-        assert log.attributes["task_id"] == task.task_id
-        assert log.attributes["logfire.level_num"] == WARN
+        assert attribute_levels(capfire, "task errored {task_id}", "task_id") == [
+            (task.task_id, WARN, True)
+        ]
         assert [span.name for span in error_records(capfire)] == [
             f"tools/call {FAIL_TASK}"
         ]
@@ -455,13 +455,12 @@ class TestCreate:
             final = await ended(task)
             late = await hand_back(client, task.task_id)
 
-        [log] = log_spans(capfire, "task timed out {task_id}")
         assert final.status == "completed"
         assert outcome_of(final).is_error is True
         assert outcome_of(final).text == "no result within 0.05s"
-        assert log.attributes is not None
-        assert log.attributes["task_id"] == task.task_id
-        assert log.attributes["logfire.level_num"] == WARN
+        assert attribute_levels(capfire, "task timed out {task_id}", "task_id") == [
+            (task.task_id, WARN, True)
+        ]
         assert [exception_types(span) for span in error_records(capfire)] == [[]]
         assert error_logs(caplog) == []
         assert late.is_error is True
@@ -572,13 +571,12 @@ class TestCreate:
             _ = await ended(task)
             await recorder.wait_for([task.task_id])
 
-        [log] = logs(capfire, "task ended {task_id}")
         assert only_ending(recorder, task.task_id) == expected_ending(
             task.task_id, TASK_FAILED, "completed", is_error=True
         )
-        assert log.attributes is not None
-        assert log.attributes["outcome"] == "failed"
-        assert log.attributes["logfire.level_num"] == INFO
+        assert attribute_levels(capfire, "task ended {task_id}", "outcome") == [
+            ("failed", INFO, True)
+        ]
 
     @pytest.mark.asyncio
     async def test_a_task_that_times_out_is_announced_as_failed(
@@ -703,6 +701,9 @@ class TestCreate:
         assert logs(capfire, "task ending unwatched {task_id}") == []
         assert logs(capfire, "task ended {task_id}") == []
         assert task.task_id not in recorder.records
+        assert attribute_levels(
+            capfire, "task ended without state {task_id}", "task_id"
+        ) == [(task.task_id, INFO, True)]
         assert error_records(capfire) == []
 
     @pytest.mark.asyncio
@@ -728,7 +729,7 @@ class TestCreate:
         assert task.task_id not in recorder.records
 
     @pytest.mark.asyncio
-    async def test_a_stopping_server_records_nothing_for_the_tasks_it_ends(
+    async def test_a_stopping_server_records_no_warning_or_error_for_the_tasks_it_ends(
         self, capfire: CaptureLogfire
     ) -> None:
         async with connect(Instance.create(result_timeout_seconds=0.05)) as client:
