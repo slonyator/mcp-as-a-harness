@@ -14,6 +14,7 @@ from pydantic_ai.exceptions import UserError
 
 from mcp_harness import telemetry
 from mcp_harness.contract import (
+    CLAIM_TASK,
     COMPLETE_TASK,
     FAIL_TASK,
     PROTOCOL_ERROR,
@@ -31,7 +32,8 @@ EXPECTED_OUTCOMES: Final = (
         for tool in (COMPLETE_TASK, FAIL_TASK)
         for outcome in (
             telemetry.Outcome(
-                name=f"tools/call {tool}", message="task .+ is not waiting"
+                name=f"tools/call {tool}",
+                message="task .+ is (not waiting|claimed by another worker)",
             ),
             telemetry.Outcome(
                 name=f"tools/call {tool}", code="-32000", raised=(PROTOCOL_ERROR,)
@@ -44,6 +46,7 @@ EXPECTED_OUTCOMES: Final = (
             ),
         )
     ),
+    telemetry.Outcome(name=f"MCP send tools/call {CLAIM_TASK}", raised=(TimeoutError,)),
     telemetry.Outcome(
         within="event agent task {task_id}", raised=(asyncio.CancelledError,)
     ),
@@ -53,7 +56,9 @@ EXPECTED_OUTCOMES: Final = (
 """What the event agent handles itself, so it exports as a warning.
 
 A server restart closes the task.created stream, and the listener resumes. A
-hand-back the server rejects as no longer waiting, or that is cut, refused or
+claim whose answer runs out of time is claimed again on a new session. A
+hand-back the server rejects as no longer waiting or claimed by another
+worker, or that is cut, refused or
 runs out of time, is logged and skipped. A run that fails with a caught type is
 handed back as a failure and logged once, so the spans of its selection and of
 its run are no error.
