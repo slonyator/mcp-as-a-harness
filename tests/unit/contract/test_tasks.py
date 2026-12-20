@@ -1,13 +1,19 @@
 import asyncio
+from collections.abc import Sequence
+from typing import final, override
 
 import pytest
 from fastmcp import FastMCP
+from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
 from fastmcp.skills import Skill
+from fastmcp.tools import Tool, ToolResult
 from fastmcp_events import EventOccurrence, EventsExtension
 from fastmcp_tasks.client import ToolTask
-from pydantic import BaseModel, ValidationError
+from mcp.types import CallToolRequestParams, ListToolsRequest
+from pydantic import BaseModel, JsonValue, ValidationError
 
 from mcp_harness.contract import (
+    CLAIM_TASK,
     COMPLETE_TASK,
     FAIL_TASK,
     PROCESS_TASK,
@@ -20,6 +26,7 @@ from mcp_harness.contract import (
     Revision,
     Subscription,
     TaskCancelled,
+    TaskClaim,
     TaskCompleted,
     TaskCreated,
     TaskFailed,
@@ -38,6 +45,8 @@ from tests.conftest import (
 from tests.support.server_agent import TASK_SKILL
 from tests.support.tasks import ended, hand_back, outcome_of
 
+GRANTED: dict[str, JsonValue] = {"outcome": "granted"}
+MAYBE: dict[str, JsonValue] = {"outcome": "maybe"}
 RESULT = TaskResult(summary="One sentence.", keywords=["a", "b", "c"])
 
 
@@ -183,6 +192,78 @@ class TestComplete:
         assert occurrence.event_id == task.task_id
         assert accepted.is_error is False
         assert outcome_of(final).structured_content == RESULT
+
+
+@final
+class AnswerClaims(Middleware):
+    def __init__(self, answer: ToolResult) -> None:
+        self._answer = answer
+
+    @override
+    async def on_call_tool(
+        self,
+        context: MiddlewareContext[CallToolRequestParams],
+        call_next: CallNext[CallToolRequestParams, ToolResult],
+    ) -> ToolResult:
+        if context.message.name == CLAIM_TASK:
+            return self._answer
+        return await call_next(context)
+
+
+@final
+class StallListings(Middleware):
+    def __init__(self) -> None:
+        self.listings = 0
+
+    @override
+    async def on_list_tools(
+        self,
+        context: MiddlewareContext[ListToolsRequest],
+        call_next: CallNext[ListToolsRequest, Sequence[Tool]],
+    ) -> Sequence[Tool]:
+        self.listings += 1
+        await asyncio.sleep(EVENT_TIMEOUT)
+        return await call_next(context)
+
+
+class TestAsk:
+    @pytest.mark.asyncio
+    async def test_reads_the_grant_without_fetching_the_tool_listing(self) -> None:
+        instance = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
+        listings = StallListings()
+        instance.add_middleware(listings)
+        async with connect(instance) as client:
+            received = await listen(client, TASK_CREATED)
+            [task] = await started_tasks(client, 1)
+            [occurrence] = await asyncio.wait_for(received, EVENT_TIMEOUT)
+            before = listings.listings
+            async with asyncio.timeout(1.0):
+                claim = await TaskClaim.ask(
+                    client, task.task_id, "worker-a", seconds=EVENT_TIMEOUT
+                )
+            during = listings.listings
+            _ = await hand_back(client, task.task_id, claimant="worker-a")
+            _ = await ended(task)
+
+        assert occurrence.event_id == task.task_id
+        assert claim == TaskClaim(outcome="granted")
+        assert during == before
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "answer",
+        [
+            ToolResult(content="no", structured_content=GRANTED, is_error=True),
+            ToolResult(structured_content=MAYBE),
+        ],
+        ids=["tool-error", "malformed"],
+    )
+    async def test_rejects_an_answer_that_is_no_claim(self, answer: ToolResult) -> None:
+        instance = Instance.create()
+        instance.add_middleware(AnswerClaims(answer))
+        async with connect(instance) as client:
+            with pytest.raises(ValidationError):
+                _ = await TaskClaim.ask(client, "t1", "worker-a", seconds=EVENT_TIMEOUT)
 
 
 class TestIsAbsent:
