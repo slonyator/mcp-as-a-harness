@@ -59,9 +59,6 @@ from tests.support.unreachable import (
 
 pytestmark = [
     pytest.mark.asyncio,
-    pytest.mark.filterwarnings(
-        "ignore:Unclosed <MemoryObjectSendStream:ResourceWarning"
-    ),
 ]
 
 SUBMISSION: Final = TypeAdapter(Receipt)

@@ -36,9 +36,6 @@ from tests.support.tasks import start_task
 
 pytestmark = [
     pytest.mark.asyncio,
-    pytest.mark.filterwarnings(
-        "ignore:Unclosed <MemoryObjectSendStream:ResourceWarning"
-    ),
 ]
 
 EVENT_TASK: Final = "event agent task {task_id}"

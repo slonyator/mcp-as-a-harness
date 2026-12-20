@@ -34,9 +34,6 @@ from tests.support.unreachable import silent_health_app
 
 pytestmark = [
     pytest.mark.asyncio,
-    pytest.mark.filterwarnings(
-        "ignore:Unclosed <MemoryObjectSendStream:ResourceWarning"
-    ),
 ]
 
 WAIT_SECONDS = 1.5

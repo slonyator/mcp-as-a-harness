@@ -32,9 +32,6 @@ from tests.support.tasks import hand_back_failure_when_waiting
 
 pytestmark = [
     pytest.mark.asyncio,
-    pytest.mark.filterwarnings(
-        "ignore:Unclosed <MemoryObjectSendStream:ResourceWarning"
-    ),
 ]
 
 FOLLOWED = "task endings followed {event_type}"
