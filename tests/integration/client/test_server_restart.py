@@ -9,6 +9,7 @@ import functools
 import time
 from collections.abc import Generator
 from typing import Final
+from urllib.parse import urlparse
 
 import httpx2
 import logfire
@@ -41,6 +42,7 @@ from tests.spans import (
     finished,
     is_error,
     logs,
+    scope_name,
     span_context,
 )
 from tests.support.asgi import Served, serving
@@ -490,6 +492,18 @@ async def test_a_read_or_cancel_during_the_waits_reconnect_gets_503_at_the_deadl
     assert error_records(capfire) == []
 
 
+async def refuses_connections(mcp: RestartableMcpServer) -> bool:
+    """Whether a new connection to the server's port is refused."""
+    address = urlparse(mcp.url)
+    try:
+        async with asyncio.timeout(EVENT_TIMEOUT):
+            _, writer = await asyncio.open_connection(address.hostname, address.port)
+    except ConnectionRefusedError:
+        return True
+    writer.close()
+    return False
+
+
 async def test_a_status_read_in_flight_at_a_server_stop_is_answered_without_error(
     capfire: CaptureLogfire,
 ) -> None:
@@ -506,6 +520,7 @@ async def test_a_status_read_in_flight_at_a_server_stop_is_answered_without_erro
             async with asyncio.timeout(EVENT_TIMEOUT):
                 _ = await r.held.held.wait()
             await r.mcp.drain()
+            listener_closed = await refuses_connections(r.mcp)
             r.held.release()
             response = await read
         await release_agent(r, capfire)
@@ -515,6 +530,7 @@ async def test_a_status_read_in_flight_at_a_server_stop_is_answered_without_erro
         for span in finished(capfire, STATUS_READ)
         if descends_from(capfire, span, reading)
     ]
+    assert listener_closed
     assert response.status_code == 200
     assert [is_error(span) for span in reads] == [False]
     assert agent_run_errors(capfire) == []
@@ -540,11 +556,18 @@ async def test_a_status_read_cancelled_at_the_end_of_the_grace_period_gets_503(
             response = await read
         r.held.release()
         await release_agent(r, capfire)
+    [reading] = finished(capfire, "GET /tasks/")
+    errors = error_records(capfire)
     assert_unavailable(response)
     assert agent_run_errors(capfire) == []
-    assert {span.name for span in error_records(capfire)} == {
-        f"MCP send {GET}",
-        GET,
+    assert sorted((span.name, scope_name(span)) for span in errors) == [
+        (f"MCP send {GET}", "mcp-python-sdk"),
+        (GET, "fastmcp"),
+    ]
+    assert all(descends_from(capfire, span, reading) for span in errors)
+    assert {span.name: exception_types(span) for span in errors} == {
+        GET: ["mcp.shared.exceptions.MCPError"],
+        f"MCP send {GET}": [],
     }
 
 
