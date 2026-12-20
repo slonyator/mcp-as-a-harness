@@ -51,3 +51,45 @@ def test_nested_and_out_of_order_scopes_keep_protection() -> None:
                 "Unclosed <MemoryObjectReceiveStream at 0x2>", ResourceWarning, 1
             )
     assert filters() == before
+
+
+WARNS = """
+import warnings
+
+
+def test_warns():
+    warnings.warn_explicit(
+        {message!r}, ResourceWarning, "memory.py", 1, module={module!r}
+    )
+"""
+ANYIO_MEMORY = "anyio.streams.memory"
+SEND_STREAM = "Unclosed <MemoryObjectSendStream at 7f3a>"
+
+
+@pytest.mark.parametrize(
+    ("message", "module", "passed"),
+    [
+        (SEND_STREAM, ANYIO_MEMORY, 1),
+        ("Unclosed <MemoryObjectSendStreamExtra at f>", ANYIO_MEMORY, 0),
+        (SEND_STREAM, "project.module", 0),
+        (f"{SEND_STREAM} and more", ANYIO_MEMORY, 0),
+    ],
+)
+def test_ignores_only_the_anyio_send_stream_warning(
+    pytester: pytest.Pytester, message: str, module: str, passed: int
+) -> None:
+    _ = pytester.makeconftest(
+        "from tests.conftest import pytest_collection_modifyitems"
+    )
+    _ = pytester.makepyfile(WARNS.format(message=message, module=module))
+    result = pytester.runpytest(
+        "-W",
+        "error::ResourceWarning",
+        "-p",
+        "no:cacheprovider",
+        "-p",
+        "no:tach",
+        "-p",
+        "no:asyncio",
+    )
+    result.assert_outcomes(passed=passed, failed=1 - passed)
