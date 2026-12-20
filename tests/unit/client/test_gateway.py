@@ -600,13 +600,12 @@ class TestFollow:
         self,
     ) -> None:
         stubborn = StubbornTimer(SETTLE)
-        pausing = asyncio.create_task(stubborn(EVENT_TIMEOUT))
+        pausing = asyncio.create_task(stubborn(SETTLE))
         async with asyncio.timeout(EVENT_TIMEOUT):
             _ = await stubborn.entered.wait()
         _ = pausing.cancel()
         try:
-            async with asyncio.timeout(SETTLE * 10):
-                await pausing
+            await asyncio.wait_for(asyncio.shield(pausing), SETTLE * 10)
         finally:
             stubborn.release.set()
             await pausing
