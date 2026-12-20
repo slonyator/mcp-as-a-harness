@@ -28,7 +28,7 @@ from tests.support.following import (
 )
 from tests.support.server_agent import wait_for_completed
 from tests.support.streams import Relayed, relaying
-from tests.support.tasks import hand_back_failure_when_waiting
+from tests.support.tasks import hand_back_failure
 
 pytestmark = [
     pytest.mark.asyncio,
@@ -104,9 +104,17 @@ async def test_a_failed_task_wakes_its_wait(capfire: CaptureLogfire) -> None:
     async with rig() as r, r.served.events(graceful=True) as stream:
         task_id = await started_held(r, capfire)
         async with Session.http(r.mcp.url) as worker:
-            await hand_back_failure_when_waiting(worker, capfire, task_id, "boom")
+            await wait_for_logs(capfire, "task claimed {task_id}", 1)
+            [claimed] = logs(capfire, "task claimed {task_id}")
+            handed = await hand_back_failure(
+                worker,
+                task_id,
+                "boom",
+                claimant=str((claimed.attributes or {})["claimant"]),
+            )
         event = await stream.next_event()
         r.polls.release()
+    assert not handed.is_error
     assert event["event"] == "task.failed"
     assert frame_of(event).status == "failed"
     assert frame_of(event).error == "boom"
