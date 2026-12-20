@@ -37,6 +37,7 @@ EVENT_TIMEOUT = 5.0
 ACTIVATION_POLLS = 500
 ACTIVATION_POLL_SECONDS = 0.01
 UNCLOSED_STREAM = "Unclosed <MemoryObjectReceiveStream at "
+UNCLOSED_SEND_STREAM = "Unclosed <MemoryObjectSendStream:ResourceWarning"
 SEND_TELEMETRY_ENV = "SEND_TELEMETRY"
 TELEMETRY_SERVICE = "mcp-harness-tests"
 RUN_ID_ENV = "TELEMETRY_RUN_ID"
@@ -83,6 +84,17 @@ def pytest_terminal_summary(
     terminalreporter.write_line(f"telemetry run {run_id} {session.summary()}")
     if not flushed:
         terminalreporter.write_line("telemetry flush timed out")
+
+
+def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
+    """Ignore the push stream's unclosed send side in every test.
+
+    fastmcp-events 4.2.6 opens a push stream before it starts the task that
+    closes it. A reconnect after the session's task group ended raises there
+    and leaves the send side open until garbage collection warns.
+    """
+    for item in items:
+        item.add_marker(pytest.mark.filterwarnings(f"ignore:{UNCLOSED_SEND_STREAM}"))
 
 
 def pytest_configure(config: pytest.Config) -> None:
