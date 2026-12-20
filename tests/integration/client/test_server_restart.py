@@ -58,6 +58,7 @@ from tests.support.client import (
     logged_task_ids,
     reopened_streams,
     stream_opens,
+    wait_for_client_loss,
     wait_for_logs,
 )
 from tests.support.following import (
@@ -365,7 +366,7 @@ async def test_a_restart_with_a_waiting_task_fails_it_without_error(
         await r.polls.entered()
         await r.mcp.stop()
         r.polls.release()
-        await wait_for_logs(capfire, LOST, 1)
+        await wait_for_client_loss(capfire)
         await r.mcp.start()
         event = await stream.next_event()
         read = await get(r.served, f"/tasks/{task_id}")

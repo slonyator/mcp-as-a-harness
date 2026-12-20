@@ -52,6 +52,7 @@ ENDING_TYPES: Final = ("task.completed", "task.failed", "task.cancelled")
 ENDINGS: Final = len(ENDING_TYPES)
 REOPEN_POLL: Final = 0.05
 ENDINGS_SPAN: Final = "task endings {event_type}"
+WAIT_SPAN: Final = "task wait {task_id}"
 LOST: Final = "MCP connection lost"
 REOPENED: Final = "MCP connection reopened"
 INFO: Final = 9
@@ -351,8 +352,18 @@ class FastPolls:
             self._free.set()
 
 
+def client_traces(capfire: CaptureLogfire) -> set[int]:
+    """The trace ids of the client's own `task endings` readers and `task wait`s."""
+    return {
+        span_context(span).trace_id
+        for span in capfire.exporter.exported_spans
+        if span.name in {ENDINGS_SPAN, WAIT_SPAN}
+    }
+
+
 def stream_opens(capfire: CaptureLogfire) -> dict[str, int]:
-    """How many event streams of each ending type were opened so far."""
+    """How many event streams of each ending type the client's readers opened so far."""
+    readers = client_traces(capfire)
     return {
         event_type: len(
             {
@@ -360,10 +371,22 @@ def stream_opens(capfire: CaptureLogfire) -> dict[str, int]:
                 for span in capfire.exporter.exported_spans
                 if span.name == f"MCP send events/stream {event_type}"
                 and (span.attributes or {}).get("logfire.span_type") == "pending_span"
+                and span_context(span).trace_id in readers
             }
         )
         for event_type in ENDING_TYPES
     }
+
+
+async def wait_for_client_loss(capfire: CaptureLogfire) -> None:
+    """Wait until the client's own readers or waits logged a connection loss."""
+    for _ in range(int(EVENT_TIMEOUT / LOG_POLL_SECONDS)):
+        readers = client_traces(capfire)
+        if any(span_context(log).trace_id in readers for log in logs(capfire, LOST)):
+            return
+        await asyncio.sleep(LOG_POLL_SECONDS)
+    msg = "the client never lost its connection"
+    raise AssertionError(msg)
 
 
 async def reopened_streams(capfire: CaptureLogfire, before: dict[str, int]) -> None:
