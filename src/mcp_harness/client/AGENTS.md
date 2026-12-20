@@ -1,16 +1,15 @@
 # client
 
-The user-facing HTTP service. It turns posted text into MCP Tasks through an
-agent limited to starting them, follows every task it started to its end,
-woken by the server's ending events with polling as fallback, has a model review
+The user-facing HTTP service. It starts one processing task per posted text
+with the exact text, follows every task it started to its end, woken by the server's ending events with polling as fallback, has a model review
 each completed result, and streams each outcome to connected clients as
 Server-Sent Events. It is an MCP client only; the API contract is in `README.md`.
 
 ## Rules
 
-- **The starting model can only start the processing task; the reviewing model
-  has no tool.** Starting returns at once, and a run that starts no task is a
-  bad-gateway answer.
+- **The posted text starts its task unchanged, once, with no model in
+  between.** A start the server refuses is a bad-gateway answer.
+- **The reviewing model has no tool.**
 - **Every unreachable MCP server is a 503.** Every MCP call a request makes is
   bounded at 10 s with no retry.
 - **Every posted text ends with one outcome, under its original task's id.** It

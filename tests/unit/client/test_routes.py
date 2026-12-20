@@ -7,20 +7,19 @@ from fastapi import FastAPI
 from fastmcp import FastMCP
 from logfire.testing import CaptureLogfire
 from pydantic import TypeAdapter
-from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart
-from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from mcp_harness.client.api import App
 from mcp_harness.client.gateway import Snapshot
+from mcp_harness.contract import TASK_CREATED, TaskCreated
 from mcp_harness.mcp_server import Instance
-from tests.conftest import EVENT_TIMEOUT, connect
+from tests.conftest import EVENT_TIMEOUT, connect, listen
 from tests.spans import exception_types, server_span
 from tests.support.asgi import Served, serving
 from tests.support.client import (
-    REPLY,
     FastPolls,
-    StartTaskModel,
+    ScriptedReview,
     instrumentation_undone,
+    logged_task_ids,
 )
 from tests.support.tasks import (
     RESULT,
@@ -29,23 +28,23 @@ from tests.support.tasks import (
     hand_back_when_waiting,
 )
 
+CREATED: Final = "task created {task_id}"
 STRINGS: Final = TypeAdapter(dict[str, str])
 JSON_OBJECT: Final = TypeAdapter(dict[str, object])
 READ_PAUSE: Final = 0.01
-
-
-def only_talks(_messages: list[ModelMessage], _info: AgentInfo) -> ModelResponse:
-    return ModelResponse(parts=[TextPart("I started task 1234.")])
 
 
 def held_server() -> FastMCP[None]:
     return Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
 
 
-def app_on(server: FastMCP[None], scripted: StartTaskModel | None = None) -> FastAPI:
-    model = (scripted or StartTaskModel()).model
+def app_on(server: FastMCP[None]) -> FastAPI:
     return App(
-        lambda: connect(server), server, model, attempts=1, sleep=FastPolls()
+        lambda: connect(server),
+        server,
+        ScriptedReview().model,
+        attempts=1,
+        sleep=FastPolls(),
     ).build()
 
 
@@ -70,65 +69,41 @@ class TestCreate:
         self, capfire: CaptureLogfire
     ) -> None:
         server = held_server()
-        scripted = StartTaskModel()
-        app = app_on(server, scripted)
+        app = app_on(server)
         async with (
             connect(server),
             ending_tasks(server, capfire),
             serving(app) as served,
         ):
             response = await served.post_task({"text": "Summarize this text."})
-            body = STRINGS.validate_json(response.content)
-            read = await served.http.get(f"/tasks/{body['task_id']}")
+            [created] = logged_task_ids(capfire, CREATED)
+            read = await served.http.get(f"/tasks/{created}")
         assert response.status_code == 201
-        assert set(body) == {"task_id", "reply"}
-        assert body["reply"] == REPLY
-        assert scripted.prompts == ["Summarize this text."]
+        assert STRINGS.validate_json(response.content) == {"task_id": created}
         assert read.status_code == 200
 
     @pytest.mark.parametrize("payload", [{"text": ""}, {"text": " \n\t "}, {}])
     @pytest.mark.asyncio
-    async def test_post_tasks_rejects_blank_text_without_running_the_model(
+    async def test_post_tasks_rejects_blank_text_without_starting_a_task(
         self, payload: dict[str, str], capfire: CaptureLogfire
     ) -> None:
         server = held_server()
-        scripted = StartTaskModel()
-        app = app_on(server, scripted)
+        app = app_on(server)
         async with (
-            connect(server),
+            connect(server) as subscriber,
             ending_tasks(server, capfire),
             serving(app) as served,
         ):
             rejected = await served.post_task(payload)
-            assert scripted.tool_names == []
+            created_after_rejection = logged_task_ids(capfire, CREATED)
+            received = await listen(subscriber, TASK_CREATED)
             accepted = await served.post_task({"text": "  Some text.  "})
+            [occurrence] = await asyncio.wait_for(received, EVENT_TIMEOUT)
         assert rejected.status_code == 422
+        assert created_after_rejection == []
         assert accepted.status_code == 201
-        assert scripted.prompts == ["Some text."]
-
-    @pytest.mark.asyncio
-    async def test_a_model_run_without_a_task_records_an_exception(
-        self, capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        server = held_server()
-        app = App(
-            lambda: connect(server),
-            server,
-            FunctionModel(only_talks),
-            attempts=1,
-        ).build()
-        with instrumentation_undone(monkeypatch):
-            _ = logfire.instrument_fastapi(app)
-            async with serving(app) as served:
-                response = await served.post_task({"text": "Some text."})
-        span = server_span(capfire, "POST /tasks")
-        assert response.status_code == 502
-        assert span.attributes is not None
-        assert span.attributes["http.status_code"] == 502
-        assert exception_types(span) == ["fastapi.exceptions.HTTPException"]
-        assert STRINGS.validate_json(response.content) == {
-            "detail": "The model did not start a task"
-        }
+        assert len(logged_task_ids(capfire, CREATED)) == 1
+        assert TaskCreated.parse(occurrence).description == "Some text."
 
 
 class TestRead:

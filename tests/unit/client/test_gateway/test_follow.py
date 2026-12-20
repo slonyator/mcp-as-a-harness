@@ -218,7 +218,7 @@ class TestFollow:
         ):
             losses: list[Exception] = []
             server = TaskServer(session, sleep=polls)
-            task_id = await server.start(client, TEXT)
+            task_id = await server.start(TEXT)
             following = asyncio.create_task(
                 server.follow(task_id, lost=losses.append, woken=ignore_wake)
             )
@@ -244,7 +244,7 @@ class TestFollow:
                 woken: list[str] = []
                 async with server.listening():
                     polls.arm()
-                    task_id = await server.start(client, TEXT)
+                    task_id = await server.start(TEXT)
                     following = asyncio.create_task(
                         server.follow(
                             task_id, lost=lambda _error: None, woken=woken.append
@@ -275,10 +275,10 @@ class TestFollow:
 
         async with (
             Session(lambda: connect(mcp), attempts=1) as session,
-            connect(mcp) as client,
+            connect(mcp),
         ):
             server = TaskServer(session, sleep=broken_pause)
-            task_id = await server.start(client, TEXT)
+            task_id = await server.start(TEXT)
             with pytest.raises(RuntimeError, match="pause failed") as failure:
                 async with asyncio.timeout(EVENT_TIMEOUT):
                     _ = await server.follow(
@@ -315,7 +315,7 @@ class TestFollow:
             ):
                 server = TaskServer(session, sleep=slow_to_cancel)
                 async with server.listening():
-                    task_id = await server.start(client, TEXT)
+                    task_id = await server.start(TEXT)
                     following = asyncio.create_task(
                         server.follow(task_id, lost=ignore_loss, woken=ignore_wake)
                     )
@@ -350,7 +350,7 @@ class TestFollow:
                 server = TaskServer(session, sleep=stubborn)
                 try:
                     async with server.listening():
-                        task_id = await server.start(client, TEXT)
+                        task_id = await server.start(TEXT)
                         following = asyncio.create_task(
                             server.follow(task_id, lost=ignore_loss, woken=ignore_wake)
                         )
@@ -402,7 +402,7 @@ class TestFollow:
                 async with server.listening():
                     await wait_for_logs(capfire, FOLLOWED, len(ENDING_TYPES))
                     polls.arm()
-                    task_id = await server.start(client, TEXT)
+                    task_id = await server.start(TEXT)
                     forged = await endings.forge(task_id, TaskCompleted)
                     await relays[0].delivered(forged)
                     following = asyncio.create_task(
@@ -443,7 +443,7 @@ class TestFollow:
                 async with server.listening():
                     await wait_for_logs(capfire, FOLLOWED, len(ENDING_TYPES))
                     polls.arm()
-                    task_id = await server.start(client, TEXT)
+                    task_id = await server.start(TEXT)
                     following = asyncio.create_task(
                         server.follow(task_id, lost=ignore_loss, woken=woken.append)
                     )
@@ -530,7 +530,7 @@ class TestListening:
                 async with server.listening():
                     await wait_for_logs(capfire, UNHEARD, len(ENDING_TYPES))
                     polls.arm()
-                    task_id = await server.start(client, TEXT)
+                    task_id = await server.start(TEXT)
                     following = asyncio.create_task(
                         server.follow(task_id, lost=ignore_loss, woken=ignore_wake)
                     )
@@ -568,7 +568,7 @@ class TestListening:
                 async with server.listening():
                     await wait_for_logs(capfire, FOLLOWED, len(ENDING_TYPES))
                     polls.arm()
-                    task_id = await server.start(client, TEXT)
+                    task_id = await server.start(TEXT)
                     following = asyncio.create_task(
                         server.follow(task_id, lost=ignore_loss, woken=woken.append)
                     )
@@ -608,7 +608,7 @@ class TestListening:
                     ended = await end_one_task_of_each_type(client, capfire, relays)
                     advanced = {relay.name: relay.cursor for relay in first}
                     polls.arm()
-                    lost_task = await server.start(client, TEXT)
+                    lost_task = await server.start(TEXT)
                     following = asyncio.create_task(
                         server.follow(lost_task, lost=ignore_loss, woken=ignore_wake)
                     )

@@ -14,8 +14,8 @@ flowchart LR
     S -->|complete_task / fail_task, skills/list, skills/get| M
 ```
 
-- **`client-agent`** is a FastAPI app. Its PydanticAI agent can only call
-  `process_task` and starts one MCP Task per successful `POST /tasks`. The
+- **`client-agent`** is a FastAPI app. It starts one `process_task` MCP Task with
+  the posted text per successful `POST /tasks`. The
   service follows every Task it starts to its end, woken by the ending
   events and polling `tasks/get` as fallback. Its model then reviews a
   completed result against the posted text and accepts it or asks for one
@@ -72,7 +72,7 @@ only `contract` and `telemetry`.
 
 | Request | Response |
 |---|---|
-| `POST /tasks` with `{"text": "..."}` | `201` with `{"task_id": "...", "reply": "..."}`, where `reply` is `null` when the model's reply failed after the Task started. Blank text is `422`. A run that ends without starting a task is `502`, including one whose every start the server rejected. A model error before any start is `500`. An MCP server that cannot be reached before a Task starts is `503`. |
+| `POST /tasks` with `{"text": "..."}` | `201` with `{"task_id": "..."}`. Blank text is `422`. A start the MCP server refuses or answers with an error is `502`, without a retry. An MCP server that cannot be reached or does not answer within the deadline is `503`. |
 | `GET /tasks/{task_id}` | `200` with a snapshot containing `task_id`, `status` (`working\|completed\|failed\|cancelled`) and, when available, `result` (a summary and three keywords) or `error` (the failure message). A text reads as working until its outcome is final. Unknown ID is `404` and an unavailable MCP server is `503`. |
 | `DELETE /tasks/{task_id}` | `204` for a known Task, including one that has already ended. It stops a text that is still working, its review and its revision included. Unknown ID is `404` and an unavailable MCP server is `503`. |
 | `GET /health` | `200` with `{"status":"ok"}` when the MCP server answers its own `GET /health` within a 2 s deadline with no retry. Otherwise `503` with `{"detail": "MCP server unavailable"}`. A health request leaves no span or log in Logfire. |
@@ -80,8 +80,8 @@ only `contract` and `telemetry`.
 
 A Task cancelled while waiting for a processing slot never reaches the event
 agent. Each MCP call made by an HTTP request has a 10 s deadline and no retry.
-POST model time is outside those deadlines. A read or cancel has one 10 s
-deadline that includes waiting for the connection.
+A start, read or cancel has one 10 s deadline that includes waiting for the
+connection.
 
 **`POST /tasks` is not idempotent.** After a `503` the Task may still exist,
 and retrying the POST may create a second one.

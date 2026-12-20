@@ -72,7 +72,7 @@ async def tracked(
         ):
             server = TaskServer(session, sleep=FastPolls())
             coordinator = Coordinator(server, Reviewer(scripted.model))
-            task_id = await server.start(client, TEXT)
+            task_id = await server.start(TEXT)
             coordinator.track(task_id, TEXT)
             yield Tracked(mcp, server, client, coordinator, task_id)
 
@@ -126,7 +126,7 @@ class TestTrack:
                 ):
                     server = TaskServer(session, sleep=FastPolls())
                     coordinator = Coordinator(server, Reviewer("test"))
-                    task_id = await server.start(client, TEXT)
+                    task_id = await server.start(TEXT)
                     coordinator.track(task_id, TEXT)
                     held.hold("tasks/get")
                     async with asyncio.timeout(EVENT_TIMEOUT):

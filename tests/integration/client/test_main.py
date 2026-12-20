@@ -39,25 +39,30 @@ class ServerConfig(BaseModel):
 SERVER_CONFIG: Final = TypeAdapter(ServerConfig)
 
 
-class LauncherRecorder:
-    """Stands in for the client agent and records the url and model it gets."""
+class ReviewerRecorder:
+    """Stands in for the reviewer and records the model it gets."""
 
     def __init__(self) -> None:
-        self.created: list[tuple[str, str]] = []
+        self.created: list[str] = []
 
-    def __call__(self, url: str, model: str) -> None:
-        self.created.append((url, model))
+    def __call__(self, model: str) -> None:
+        self.created.append(model)
 
 
 def record_app(monkeypatch: pytest.MonkeyPatch, calls: list[Call]) -> None:
     """Record how the app is built, instrumented and run."""
     built: list[FastAPI] = []
-    launchers = LauncherRecorder()
+    reviewers = ReviewerRecorder()
     build = App[ClientTransport].build
 
     def recording_build(self: App[ClientTransport]) -> FastAPI:
-        _ = self.launcher()
-        created = (str(self.connect()), *launchers.created[0], self.attempts)
+        _ = self.reviewer()
+        created = (
+            str(self.connect()),
+            str(self.url),
+            reviewers.created[0],
+            self.attempts,
+        )
         calls.append(("create", *created))
         built.append(build(self))
         return built[0]
@@ -78,7 +83,7 @@ def record_app(monkeypatch: pytest.MonkeyPatch, calls: list[Call]) -> None:
         calls.append(("flush",))
         return True
 
-    monkeypatch.setattr("mcp_harness.client.api.Launcher", launchers)
+    monkeypatch.setattr("mcp_harness.client.api.Reviewer", reviewers)
     monkeypatch.setattr(App, "build", recording_build)
     monkeypatch.setattr("logfire.instrument_fastapi", instrument_fastapi)
     monkeypatch.setattr("uvicorn.Server.run", run)

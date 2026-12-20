@@ -18,15 +18,12 @@ from opentelemetry.context import Context, attach, detach
 from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.trace import SpanKind
 from pydantic import TypeAdapter
-from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart
-from pydantic_ai.models.function import AgentInfo, FunctionModel
+from pydantic_ai.models.function import FunctionModel
 
 from mcp_harness.client.api import App
 from mcp_harness.client.gateway import Snapshot
 from mcp_harness.contract import (
-    PROCESS_TASK,
     TASK_CREATED,
-    Payload,
     Session,
     TaskCreated,
 )
@@ -36,13 +33,10 @@ from tests.conftest import EVENT_TIMEOUT, connect, listen, tolerate_unclosed_pus
 from tests.spans import descends_from, error_records, finished, logs, span_context
 from tests.support.asgi import serving
 from tests.support.client import (
-    REPLY,
     FastPolls,
     ScriptedReview,
-    StartTaskModel,
     instrumentation_undone,
     request_spans,
-    tool_calls,
     wait_for_logs,
 )
 from tests.support.following import post, serving_server
@@ -64,7 +58,6 @@ WAIT: Final = "task wait {task_id}"
 ENDINGS_FOLLOWED = "task endings followed {event_type}"
 WOKEN = "task woken {task_id}"
 EVENT_TASK = "event agent task {task_id}"
-SHORTENED: Final = "Summarize the release notes."
 SUBMITTED: Final = "Summarize the release notes, and leave out every price."
 FLOW = (CREATED, RECEIVED, SELECTION, SKILL, RUN, COMPLETED, RESULT_RECEIVED)
 
@@ -154,10 +147,9 @@ async def test_posted_text_is_processed_and_streamed(
 ) -> None:
     gate = asyncio.Event()
     model = RecordingModel()
-    scripted = StartTaskModel()
     server = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
     polls = FastPolls()
-    app = client_app(server, scripted.model, polls)
+    app = client_app(server, ScriptedReview().model, polls)
     with tolerate_unclosed_push_stream(), instrumentation_undone(monkeypatch):
         _ = logfire.instrument_fastapi(app)
         async with (
@@ -253,21 +245,13 @@ def assert_trace(
     assert (run.end_time or 0) <= (hand_back.start_time or 0)
 
 
-async def drops_a_clause(
-    messages: list[ModelMessage], info: AgentInfo
-) -> ModelResponse:
-    if ScriptedReview.asked(info):
-        return await ScriptedReview().answer(messages, info)
-    if any(message.kind == "response" for message in messages):
-        return ModelResponse(parts=[TextPart(REPLY)])
-    return tool_calls(PROCESS_TASK, [Payload.process(SHORTENED)])
-
-
-async def test_a_model_that_drops_a_clause_still_submits_the_whole_text(
+async def test_the_posted_text_reaches_the_task_unchanged(
     capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     model = RecordingModel()
     server = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
+    monkeypatch.setattr("pydantic_ai.Agent._instrument_default", False)
+    logfire.instrument_pydantic_ai()
     with instrumentation_undone(monkeypatch):
         async with (
             serving_server(server.http_app(path="/mcp")) as mcp,
@@ -275,9 +259,11 @@ async def test_a_model_that_drops_a_clause_still_submits_the_whole_text(
             served_agent(mcp, model.worker()),
         ):
             client = App(
-                functools.partial(Session.http, mcp.url, EventsClientExtension()),
-                mcp.url,
-                FunctionModel(drops_a_clause),
+                connect=functools.partial(
+                    Session.http, mcp.url, EventsClientExtension()
+                ),
+                url=mcp.url,
+                model=ScriptedReview().model,
                 attempts=1,
                 sleep=FastPolls(),
             ).build()
@@ -322,3 +308,12 @@ async def test_a_model_that_drops_a_clause_still_submits_the_whole_text(
     assert descends_from(capfire, creation, request)
     assert descends_from(capfire, completion, hand_back)
     assert descends_from(capfire, result, span)
+    [reviewer] = finished(capfire, "invoke_agent reviewer")
+    [review] = logs(capfire, "task review {task_id}")
+    assert [
+        record
+        for record in finished(capfire, "invoke_agent")
+        if descends_from(capfire, record, request)
+    ] == []
+    assert descends_from(capfire, reviewer, review)
+    assert descends_from(capfire, review, span)

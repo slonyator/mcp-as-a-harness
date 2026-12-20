@@ -25,8 +25,8 @@ from mcp_harness import telemetry
 from mcp_harness.client import gateway
 from mcp_harness.client.api import App
 from mcp_harness.client.gateway import LOST_TASK, Snapshot
-from mcp_harness.client.tasks import Receipt
-from mcp_harness.contract import PROTOCOL_ERROR, Session
+from mcp_harness.client.routes import Receipt
+from mcp_harness.contract import PROCESS_TASK, PROTOCOL_ERROR, Session
 from mcp_harness.mcp_server import Instance
 from mcp_harness.mcp_server import __main__ as server_entry
 from tests.conftest import EVENT_TIMEOUT, tolerate_unclosed_push_stream
@@ -55,7 +55,7 @@ from tests.support.client import (
     REOPENED,
     WARN,
     FastPolls,
-    StartTaskModel,
+    ScriptedReview,
     instrumentation_undone,
     logged_task_ids,
     reopened_streams,
@@ -107,7 +107,7 @@ def app_for(mcp: RestartableMcpServer, polls: FastPolls | None = None) -> FastAP
     app = App(
         connect,
         mcp.url,
-        StartTaskModel().model,
+        ScriptedReview().model,
         attempts=1,
         sleep=polls or FastPolls(),
     ).build()
@@ -439,6 +439,8 @@ async def request(r: Rig, method: str, task_id: str) -> httpx2.Response:
         return await r.served.http.request(method, f"/tasks/{task_id}")
 
 
+SCHEDULING_ALLOWANCE: Final = 0.4
+
 METHODS: Final = [("GET", GET), ("DELETE", CANCEL)]
 
 
@@ -486,6 +488,33 @@ async def test_a_read_or_cancel_during_the_waits_reconnect_gets_503_at_the_deadl
     assert_unavailable(response)
     assert 0.5 <= elapsed < EVENT_TIMEOUT
     assert sent(capfire, mcp_method) == before
+    assert agent_run_errors(capfire) == []
+    assert error_records(capfire) == []
+
+
+async def test_a_start_during_the_waits_reconnect_gets_503_at_the_deadline(
+    capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(gateway, "TIMEOUT_SECONDS", 0.5)
+    start = f"tools/call {PROCESS_TASK}"
+    async with rig(attempts=20, instrument=True) as r:
+        await wait_for_logs(capfire, "subscribed to {event_type}", 1)
+        _ = await post_created(r, capfire)
+        await wait_for_logs(capfire, RECEIVED, 1)
+        async with r.polls.between():
+            await r.mcp.stop()
+            await r.mcp.start(silent_app())
+        await wait_for_logs(capfire, LOST_LOG, 1)
+        before = sent(capfire, start)
+        started = time.monotonic()
+        async with asyncio.timeout(EVENT_TIMEOUT):
+            response = await r.served.post_task({"text": "During the outage."})
+        elapsed = time.monotonic() - started
+        await release_agent(r, capfire)
+    assert_unavailable(response)
+    assert 0.5 <= elapsed < 0.5 + SCHEDULING_ALLOWANCE
+    assert before == 1
+    assert sent(capfire, start) == before
     assert agent_run_errors(capfire) == []
     assert error_records(capfire) == []
 

@@ -29,7 +29,7 @@ from tests.support.client import (
     INFO,
     WARN,
     FastPolls,
-    StartTaskModel,
+    ScriptedReview,
     logged_task_ids,
     wait_for_logs,
 )
@@ -100,7 +100,7 @@ async def client_and_server() -> AsyncGenerator[
         client = App(
             partial(Session.http, mcp.url, EventsClientExtension()),
             mcp.url,
-            StartTaskModel().model,
+            ScriptedReview().model,
             attempts=1,
             sleep=FastPolls(),
         ).build()

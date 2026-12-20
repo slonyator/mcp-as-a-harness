@@ -12,9 +12,7 @@ from typing import final
 
 import anyio
 import logfire
-from fastmcp import Client
-from fastmcp.client.transports import ClientTransport
-from opentelemetry import context
+from opentelemetry import context, trace
 from opentelemetry.trace import SpanContext
 
 from mcp_harness.client.coordination import Coordinator
@@ -48,20 +46,19 @@ class Waits:
         """Start Tasks on `server` and settle them while the context is open."""
         return self._running(server, coordinator)
 
-    async def start[TransportT: ClientTransport](
-        self, client: Client[TransportT], description: str, link: SpanContext
-    ) -> str:
-        """Start a Task on `client`, start its wait and return its id.
+    async def start(self, description: str) -> str:
+        """Start a Task, start its wait and return its id.
 
-        The wait exists once this returns, linked to the span of `link`.
+        The wait exists once this returns, linked to the span current at the call.
 
         Raises:
             StoppedError: The waits are not running, or stopped during the start.
         """
+        link = trace.get_current_span().get_span_context()
         server, coordinator = self._server, self._coordinator
         if server is None or coordinator is None:
             raise StoppedError
-        task_id = await server.start(client, description)
+        task_id = await server.start(description)
         if self._server is not server:
             raise StoppedError
         coordinator.track(task_id, description)

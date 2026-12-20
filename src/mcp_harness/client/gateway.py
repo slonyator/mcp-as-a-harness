@@ -10,6 +10,7 @@ import anyio
 import logfire
 from fastmcp import Client
 from fastmcp.client.transports import ClientTransport
+from fastmcp.exceptions import ToolError
 from fastmcp_events import EventOccurrence
 from fastmcp_tasks.client import ToolTask
 from fastmcp_tasks.client_models import ClientCreateTaskResult, ClientGetTaskResult
@@ -28,7 +29,6 @@ from mcp_harness.contract import (
     TASK_COMPLETED,
     TASK_FAILED,
     Payload,
-    RequestPolicy,
     Session,
     Sleep,
     TaskCancelled,
@@ -44,6 +44,9 @@ TIMEOUT_SECONDS: Final = 10.0
 
 LOST_TASK: Final = "MCP server lost the task"
 """The error of a followed Task the server no longer knows."""
+
+START_REFUSED: Final = "The server answered the start with an error"
+"""The detail of a start the server refused or answered with an error."""
 
 UNREACHABLE: Final = "MCP server unreachable"
 """The error of a followed Task whose server stayed away for the whole budget."""
@@ -160,6 +163,10 @@ class _Status(BaseModel):
         )
 
 
+class StartRefusedError(Exception):
+    """The server answered the start with an error, so no Task was started."""
+
+
 class NotFoundError(Exception):
     """The service has no such task: never started here, or forgotten by the server."""
 
@@ -191,29 +198,33 @@ class TaskServer:
         self._revise: Callable[[str, str], Awaitable[ClientCreateTaskResult]] = partial(
             self._revise_on, session
         )
+        self._start: Callable[[str], Awaitable[ClientCreateTaskResult]] = partial(
+            self._start_on, session
+        )
         self._poll: Callable[
             [ClientCreateTaskResult, Callable[[Exception], None]],
             Awaitable[ClientGetTaskResult],
         ] = partial(self._poll_on, session)
 
-    async def start[TransportT: ClientTransport](
-        self, client: Client[TransportT], description: str
-    ) -> str:
-        """Start process_task as an MCP Task on `client` and return its id.
+    async def start(self, description: str) -> str:
+        """Start process_task as an MCP Task within `TIMEOUT_SECONDS`; return its id.
 
-        The start is never retried and never goes through the session: the
-        caller's client is the connection of the request that starts it.
+        The start is never retried: after a lost answer the Task may exist and
+        is not followed.
 
         Raises:
+            StartRefusedError: The server refused the start or answered it with
+                a protocol error, so no Task exists.
             UnavailableError: The submission was lost or never answered, so
                 whether the Task exists is unknown and no handle is stored.
         """
-        with Session.request(client, RequestPolicy.ANY_EXCEPTION):
-            task = await ToolCall.start(
-                client, PROCESS_TASK, Payload.process(description)
-            )
-        self._started[task.task_id] = task.create_result
-        return task.task_id
+        try:
+            created = await self._start(description)
+        except (ToolError, PROTOCOL_ERROR) as error:
+            logfire.warning("start refused", reason=str(error) or type(error).__name__)
+            raise StartRefusedError(START_REFUSED) from error
+        self._started[created.task_id] = created
+        return created.task_id
 
     async def revise(self, original_id: str, feedback: str) -> str:
         """Start revise_task for `original_id` once, within `TIMEOUT_SECONDS`.
@@ -532,6 +543,14 @@ class TaskServer:
         )
 
     @classmethod
+    async def _start_on[TransportT: ClientTransport](
+        cls, session: Session[TransportT], description: str
+    ) -> ClientCreateTaskResult:
+        return await session.once(
+            partial(cls._started_task, description), deadline=TIMEOUT_SECONDS
+        )
+
+    @classmethod
     async def _poll_on[TransportT: ClientTransport](
         cls,
         session: Session[TransportT],
@@ -545,6 +564,13 @@ class TaskServer:
         created: ClientCreateTaskResult, client: Client[TransportT]
     ) -> ClientGetTaskResult:
         return await ToolTask(client, PROCESS_TASK, created).status()
+
+    @staticmethod
+    async def _started_task[TransportT: ClientTransport](
+        description: str, client: Client[TransportT]
+    ) -> ClientCreateTaskResult:
+        task = await ToolCall.start(client, PROCESS_TASK, Payload.process(description))
+        return task.create_result
 
     @staticmethod
     async def _revised[TransportT: ClientTransport](

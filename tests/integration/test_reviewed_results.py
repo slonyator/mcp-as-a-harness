@@ -15,7 +15,6 @@ from tests.conftest import EVENT_TIMEOUT
 from tests.spans import descends_from, error_records, logs
 from tests.support.client import (
     ScriptedReview,
-    StartTaskModel,
     instrumentation_undone,
     wait_for_logs,
 )
@@ -51,7 +50,7 @@ def instrument_pydantic_ai(monkeypatch: pytest.MonkeyPatch) -> None:
 async def reviewing(
     capfire: CaptureLogfire, review: ScriptedReview, *, instrument: bool = False
 ) -> AsyncGenerator[Rig]:
-    async with rig(instrument=instrument, scripted=StartTaskModel(review=review)) as r:
+    async with rig(instrument=instrument, review=review) as r:
         await wait_for_logs(capfire, ENDINGS_FOLLOWED, 3)
         await wait_for_logs(capfire, SUBSCRIBED, 2)
         yield r

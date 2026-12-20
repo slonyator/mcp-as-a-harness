@@ -3,8 +3,6 @@
 import asyncio
 from collections.abc import (
     AsyncGenerator,
-    Awaitable,
-    Callable,
     Generator,
     Mapping,
     Sequence,
@@ -24,16 +22,13 @@ from fastmcp import Client
 from fastmcp.client.transports import ClientTransport
 from logfire import Logfire
 from logfire.testing import CaptureLogfire
-from opentelemetry import trace
 from opentelemetry.sdk.trace import ReadableSpan
-from opentelemetry.trace import SpanContext
 from opentelemetry.util.types import AttributeValue
 from pydantic import JsonValue, TypeAdapter
 from pydantic_ai.messages import (
     ModelMessage,
     ModelRequest,
     ModelResponse,
-    TextPart,
 )
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
@@ -47,7 +42,6 @@ from mcp_harness.contract.upstream.tasks import ToolCall
 from tests.conftest import EVENT_TIMEOUT, listen
 from tests.spans import finished, logs, span_context
 
-REPLY = "created"
 ENDING_TYPES: Final = ("task.completed", "task.failed", "task.cancelled")
 ENDINGS: Final = len(ENDING_TYPES)
 REOPEN_POLL: Final = 0.05
@@ -70,9 +64,6 @@ class Instrument(Protocol):
     def __call__(
         self, app: FastAPI, *, excluded_urls: str | None = None
     ) -> AbstractContextManager[None]: ...
-
-
-type BeforeToolCall = Callable[[str], Awaitable[None]]
 
 
 async def created_task_id[TransportT: ClientTransport](
@@ -264,67 +255,6 @@ class ScriptedReview:
         if self.feedback is None:
             return tool_calls("accept", [{}])
         return tool_calls("request_revision", [{"feedback": self.feedback}])
-
-
-@final
-class StartTaskModel:
-    """Scripted model: each response makes that many process_task calls, then a reply.
-
-    `calls_per_response` lists, response by response, how many parallel calls
-    the model makes before it answers with text. `returns` records, for each
-    request after the first, the tool returns it carried. With `reply_error`,
-    the model raises it instead of replying.
-    """
-
-    def __init__(
-        self,
-        before_tool_call: BeforeToolCall | None = None,
-        calls_per_response: Sequence[int] = (1,),
-        reply_error: Exception | None = None,
-        review: ScriptedReview | None = None,
-    ) -> None:
-        self._calls_per_response = calls_per_response
-        self._reply_error = reply_error
-        self._review = review or ScriptedReview()
-        self.prompts: list[str] = []
-        self.tool_names: list[list[str]] = []
-        self.returns: list[list[str]] = []
-        self._before_tool_call = before_tool_call
-        self.model = FunctionModel(self._answer)
-
-    async def _answer(
-        self, messages: list[ModelMessage], info: AgentInfo
-    ) -> ModelResponse:
-        answer = self._review.answer if self._review.asked(info) else self._respond
-        return await answer(messages, info)
-
-    async def _respond(
-        self, messages: list[ModelMessage], info: AgentInfo
-    ) -> ModelResponse:
-        self.tool_names.append([tool.name for tool in info.function_tools])
-        opening = messages[0]
-        assert opening.kind == "request"
-        prompt = user_prompt(opening)
-        assert prompt is not None
-        made = sum(message.kind == "response" for message in messages)
-        if made:
-            self.returns.append(tool_returns(messages[-1]))
-        else:
-            self.prompts.append(prompt)
-            if self._before_tool_call is not None:
-                await self._before_tool_call(prompt)
-        if made >= len(self._calls_per_response):
-            if self._reply_error is not None:
-                raise self._reply_error
-            return ModelResponse(parts=[TextPart(REPLY)])
-        arguments: list[dict[str, JsonValue]] = [{}] * self._calls_per_response[made]
-        return tool_calls(PROCESS_TASK, arguments)
-
-
-def request_link() -> SpanContext:
-    """The span context of a request span, as a wait links to its POST."""
-    with logfire.span("request"):
-        return trace.get_current_span().get_span_context()
 
 
 @final

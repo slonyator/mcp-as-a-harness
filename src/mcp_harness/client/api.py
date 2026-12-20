@@ -20,11 +20,10 @@ from pydantic_ai.models import Model
 from mcp_harness import telemetry
 from mcp_harness.client.broadcast import Waits
 from mcp_harness.client.coordination import Coordinator
-from mcp_harness.client.dependencies import State
+from mcp_harness.client.dependencies import Source, State
 from mcp_harness.client.gateway import TaskServer
 from mcp_harness.client.review import Reviewer
 from mcp_harness.client.routes import Events, Health, Tasks
-from mcp_harness.client.tasks import Launcher, Source
 from mcp_harness.contract import (
     HEALTH_PATH,
     PROCESS_TASK,
@@ -50,9 +49,6 @@ EXPECTED_OUTCOMES: Final = (
             telemetry.Outcome(name=f"MCP send {method}", raised=(TimeoutError,)),
         )
     ),
-    telemetry.Outcome(method="tools/list", code="-32001"),
-    telemetry.Outcome(method="tools/list", code="-32000"),
-    telemetry.Outcome(name="MCP send tools/list", raised=(TimeoutError,)),
     telemetry.Outcome(name="tools/call", code="-32001"),
     telemetry.Outcome(name="tools/call", code="-32000"),
     telemetry.Outcome(
@@ -61,8 +57,6 @@ EXPECTED_OUTCOMES: Final = (
     telemetry.Outcome(
         name=f"MCP send tools/call {REVISE_TASK}", raised=(TimeoutError,)
     ),
-    telemetry.Outcome(name=f"execute_tool {PROCESS_TASK}", raised=(UnavailableError,)),
-    telemetry.Outcome(name="invoke_agent agent", raised=(UnavailableError,)),
     telemetry.Outcome(http_status=503),
 )
 """A Task the server forgot, a closed connection and a request left unanswered.
@@ -141,14 +135,13 @@ class App[TransportT: ClientTransport]:
         """
         self.connect = connect
         self.url = url
-        self.launcher: Callable[[], Launcher] = lambda: Launcher(url, model)
         self.reviewer: Callable[[], Reviewer] = lambda: Reviewer(model)
         self.attempts = attempts
         self.sleep = sleep
         self.waits = Waits()
 
     def build(self) -> FastAPI:
-        """Build the app; its lifespan connects the client, then builds the launcher."""
+        """Build the app; its lifespan connects the client and runs the waits."""
         app = FastAPI(title="MCP Harness client agent", lifespan=self._lifespan)
         app.add_exception_handler(UnavailableError, self._mcp_unavailable)
         app.include_router(Tasks.router)
@@ -181,7 +174,6 @@ class App[TransportT: ClientTransport]:
                 coordinator = Coordinator(task_server, self.reviewer())
                 async with self.waits.running(task_server, coordinator):
                     yield {
-                        "launcher": self.launcher(),
                         "coordinator": coordinator,
                         "url": self.url,
                         "waits": self.waits,
