@@ -44,13 +44,15 @@ def logs(capfire: CaptureLogfire, template: str) -> list[ReadableSpan]:
 def attribute_levels(
     capfire: CaptureLogfire, template: str, attribute: str
 ) -> list[tuple[AttributeValue | None, AttributeValue | None]]:
-    """The value of `attribute` and the level number of each log of `template`."""
+    """The value of `attribute` and the level number of each log whose exported
+    name and message template are both `template`."""
     return [
         (
             (span.attributes or {}).get(attribute),
             (span.attributes or {}).get("logfire.level_num"),
         )
         for span in logs(capfire, template)
+        if span.name == template
     ]
 
 
