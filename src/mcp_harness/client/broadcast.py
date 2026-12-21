@@ -117,22 +117,24 @@ class Waits:
         frame and stays on the span as an error.
         """
         _ = context.attach(context.Context())
-        with (
-            logfire.span("task wait {task_id}", task_id=task_id, _links=[(link, None)]),
-            scope,
+        with logfire.span(
+            "task wait {task_id}", task_id=task_id, _links=[(link, None)]
         ):
-            try:
-                snapshot = await coordinator.settle(task_id)
-            except Exception as error:
-                self._report(
-                    Snapshot(
-                        task_id=task_id,
-                        status="failed",
-                        error=str(error) or type(error).__name__,
+            with scope:
+                try:
+                    snapshot = await coordinator.settle(task_id)
+                except Exception as error:
+                    self._report(
+                        Snapshot(
+                            task_id=task_id,
+                            status="failed",
+                            error=str(error) or type(error).__name__,
+                        )
                     )
-                )
-                raise
-            self._report(snapshot)
+                    raise
+                self._report(snapshot)
+            if scope.cancelled_caught:
+                logfire.warning("task wait stopped {task_id}", task_id=task_id)
 
     def _report(self, snapshot: Snapshot) -> None:
         if snapshot.status == "completed":
