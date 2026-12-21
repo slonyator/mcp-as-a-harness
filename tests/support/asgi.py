@@ -23,7 +23,7 @@ from fastapi import FastAPI
 from opentelemetry.propagate import inject
 from pydantic import BaseModel, TypeAdapter
 
-from mcp_harness.client.broadcast import Waits
+from mcp_harness.client.broadcast import Subscribers
 from tests.conftest import EVENT_TIMEOUT, tolerate_unclosed_push_stream
 
 BASE_URL: Final = "http://client-agent"
@@ -34,7 +34,7 @@ type AsgiValue = (
     | bool
     | Sequence[AsgiValue]
     | Mapping[str, AsgiValue]
-    | Waits
+    | Subscribers
     | None
 )
 type Scope = MutableMapping[str, AsgiValue]
@@ -159,9 +159,9 @@ class Served:
                 start = START.validate_python(await sent.get())
             yield EventStream(start.status, dict(start.headers), sent, response)
         finally:
-            waits = self.state.get("waits")
-            if graceful and isinstance(waits, Waits):
-                waits.close()
+            subscribers = self.state.get("subscribers")
+            if graceful and isinstance(subscribers, Subscribers):
+                subscribers.close()
                 async with asyncio.timeout(EVENT_TIMEOUT):
                     await response
             disconnected.set()

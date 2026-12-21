@@ -12,7 +12,6 @@ from mcp_harness.client.dependencies import (
     CoordinatorDep,
     HealthDep,
     StreamDep,
-    WaitsDep,
 )
 from mcp_harness.client.gateway import NotFoundError, Snapshot, StartRefusedError
 from mcp_harness.contract import HEALTH_BODY, HEALTH_PATH
@@ -38,10 +37,10 @@ class Tasks:
 
     @staticmethod
     @router.post("", status_code=status.HTTP_201_CREATED)
-    async def create(new_task: NewTask, waits: WaitsDep) -> Receipt:
+    async def create(new_task: NewTask, texts: CoordinatorDep) -> Receipt:
         """Start the processing Task with the posted text and report its id."""
         try:
-            return Receipt(task_id=await waits.start(new_task.text))
+            return Receipt(task_id=await texts.start(new_task.text))
         except StartRefusedError as error:
             raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(error)) from error
 

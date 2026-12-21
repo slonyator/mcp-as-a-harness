@@ -5,7 +5,7 @@ from typing import Annotated, Final, TypedDict
 
 from fastapi import Depends, Request
 
-from mcp_harness.client.broadcast import Waits
+from mcp_harness.client.broadcast import Subscribers
 from mcp_harness.client.coordination import Coordinator
 from mcp_harness.client.gateway import Snapshot
 
@@ -22,7 +22,7 @@ class State(TypedDict):
 
     coordinator: Coordinator
     health: HealthCheck
-    waits: Waits
+    subscribers: Subscribers
 
 
 class StateRequest(Request[State]):
@@ -43,23 +43,15 @@ class Provider:
 
     @staticmethod
     def coordinator(request: StateRequest) -> Coordinator:
-        """Return the coordinator of the posted texts."""
+        """Return the coordinator that starts, reads and cancels posted texts."""
         return request.state["coordinator"]
 
     @staticmethod
-    def waits(request: StateRequest) -> Waits:
-        """Return the waits the lifespan runs."""
-        return request.state["waits"]
-
-    @staticmethod
-    def stream(
-        waits: Annotated[Waits, Depends(waits)],
-    ) -> AsyncGenerator[Snapshot]:
+    def stream(request: StateRequest) -> AsyncGenerator[Snapshot]:
         """Open the stream before the response to the caller starts."""
-        return waits.open()
+        return request.state["subscribers"].open()
 
 
 type HealthDep = Annotated[None, Depends(Provider.health)]
 type CoordinatorDep = Annotated[Coordinator, Depends(Provider.coordinator)]
-type WaitsDep = Annotated[Waits, Depends(Provider.waits)]
 type StreamDep = Annotated[AsyncGenerator[Snapshot], Depends(Provider.stream)]
