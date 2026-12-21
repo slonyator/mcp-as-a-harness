@@ -38,7 +38,7 @@ from mcp_harness.contract import (
     TaskResult,
 )
 from mcp_harness.mcp_server import Instance
-from mcp_harness.mcp_server.server import SKILLS_DIR, Waiters
+from mcp_harness.mcp_server.server import SKILLS_DIR, HandBack, Waiters
 from tests.conftest import EVENT_TIMEOUT, connect, listen
 from tests.spans import (
     attribute_levels,
@@ -931,7 +931,7 @@ class TestCreate:
         caplog: pytest.LogCaptureFixture,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        def broken_complete(_self: Waiters, _task_id: str, _result: TaskResult) -> bool:
+        def broken_complete(_self: Waiters, *_: TaskResult | str | None) -> HandBack:
             msg = "waiters down"
             raise RuntimeError(msg)
 
