@@ -146,13 +146,22 @@ def record_timeout(monkeypatch: pytest.MonkeyPatch) -> list[float]:
     return timeouts
 
 
-def test_main_passes_the_result_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_main_passes_the_result_timeout(
+    monkeypatch: pytest.MonkeyPatch, capfire: CaptureLogfire
+) -> None:
     calls = record(monkeypatch)
     timeouts = record_timeout(monkeypatch)
+    monkeypatch.setenv("SERVER_HOST", "10.0.0.7")
     monkeypatch.setenv(RESULT_TIMEOUT_ENV, "2.5")
     entry.main()
+    [started] = logs(capfire, "MCP server starting")
+    attributes = started.attributes or {}
     assert timeouts == [2.5]
     assert [call[0] for call in calls] == ["configure", "expect", "run"]
+    assert [
+        attributes.get(name)
+        for name in ("host", "port", "result_timeout_seconds", "logfire.level_num")
+    ] == ["10.0.0.7", 8000, 2.5, 9]
 
 
 def test_main_exits_on_an_invalid_result_timeout_before_serving(
