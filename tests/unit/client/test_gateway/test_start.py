@@ -14,6 +14,7 @@ from mcp.types import INTERNAL_ERROR, INVALID_PARAMS, REQUEST_TIMEOUT
 from mcp_harness.client.gateway import (
     START_REFUSED,
     NotFoundError,
+    ServerError,
     Snapshot,
     StartRefusedError,
     TaskServer,
@@ -252,10 +253,14 @@ class TestRead:
         assert task_reads(capfire) == []
 
     @pytest.mark.asyncio
-    async def test_another_invalid_params_error_is_raised_as_itself(self) -> None:
+    async def test_another_invalid_params_error_is_raised_as_the_gateways(
+        self,
+    ) -> None:
         async with rejected_task() as (server, task_id, _):
-            with pytest.raises(PROTOCOL_ERROR, match="bad params for test"):
+            with pytest.raises(ServerError, match="bad params for test") as raised:
                 _ = await server.read(task_id)
+
+        assert isinstance(raised.value.__cause__, PROTOCOL_ERROR)
 
 
 class TestCancel:
@@ -289,14 +294,17 @@ class TestCancel:
         ] == []
 
     @pytest.mark.asyncio
-    async def test_another_invalid_params_error_is_raised_as_itself(self) -> None:
+    async def test_another_invalid_params_error_is_raised_as_the_gateways(
+        self,
+    ) -> None:
         async with rejected_task(method="tasks/cancel") as (
             server,
             task_id,
             rejecting,
         ):
-            with pytest.raises(PROTOCOL_ERROR, match="bad params for test"):
+            with pytest.raises(ServerError, match="bad params for test") as raised:
                 await server.cancel(task_id)
+            assert isinstance(raised.value.__cause__, PROTOCOL_ERROR)
             rejecting.armed = False
 
 

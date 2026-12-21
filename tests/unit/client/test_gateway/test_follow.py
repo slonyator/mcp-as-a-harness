@@ -19,6 +19,7 @@ from pydantic import JsonValue
 from mcp_harness.client import gateway
 from mcp_harness.client.gateway import (
     UNREACHABLE,
+    ServerError,
     Snapshot,
     TaskServer,
 )
@@ -450,10 +451,12 @@ class TestFollow:
         assert snapshot == Snapshot(task_id=task_id, status="completed", result=RESULT)
 
     @pytest.mark.asyncio
-    async def test_raises_a_servers_own_error_as_itself(self) -> None:
+    async def test_raises_a_servers_own_error_as_the_gateways(self) -> None:
         async with rejected_task(attempts=3) as (server, task_id, _):
-            with pytest.raises(PROTOCOL_ERROR, match="bad params for test"):
+            with pytest.raises(ServerError, match="bad params for test") as raised:
                 _ = await server.follow(task_id)
+
+        assert isinstance(raised.value.__cause__, PROTOCOL_ERROR)
 
 
 class TestListening:

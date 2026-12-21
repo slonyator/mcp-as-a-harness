@@ -420,6 +420,30 @@ class TestStart:
         ]
 
     @pytest.mark.asyncio
+    async def test_a_servers_own_error_on_a_followed_revision_fails_the_text(
+        self, capfire: CaptureLogfire
+    ) -> None:
+        scripted = ScriptedReview(FEEDBACK, held=True)
+        rejecting = RejectTaskReads()
+        async with under_review(capfire, scripted) as t:
+            t.mcp.add_middleware(rejecting)
+            scripted.release.set()
+            await wait_for_logs(capfire, CREATED, 2)
+            revision = revision_of(capfire, t.task_id)
+            rejecting.armed = True
+            snapshot = await outcome(t)
+            rejecting.armed = False
+
+        assert snapshot == Snapshot(
+            task_id=t.task_id,
+            status="failed",
+            error="revision failed: bad params for test",
+        )
+        assert attributes(logs(capfire, REVISION_FAILED)) == [
+            (WARN, t.task_id, "bad params for test", revision)
+        ]
+
+    @pytest.mark.asyncio
     async def test_an_unexpected_error_ends_the_text_failed_and_stays_on_its_span(
         self, capfire: CaptureLogfire
     ) -> None:
@@ -438,7 +462,7 @@ class TestStart:
         failed = Snapshot(task_id=task_id, status="failed", error="bad params for test")
         assert received == failed
         assert read == failed
-        assert exception_types(span) == ["mcp.shared.exceptions.MCPError"]
+        assert exception_types(span) == ["mcp_harness.client.gateway.ServerError"]
 
     @pytest.mark.asyncio
     async def test_starts_nothing_outside_running(self) -> None:
