@@ -6,6 +6,7 @@ from fastmcp import Client
 from fastmcp.client.transports import ClientTransport
 from fastmcp.skills import Skill
 from fastmcp_events import EventOccurrence, EventSubscription
+from mcp.types import CallToolRequest, CallToolRequestParams
 from pydantic import (
     BaseModel,
     Field,
@@ -53,6 +54,35 @@ class TaskClaim(BaseModel):
     """The server's answer to a worker that claims a task."""
 
     outcome: Literal["granted", "taken", "not_waiting"]
+
+    @staticmethod
+    async def ask[TransportT: ClientTransport](
+        client: Client[TransportT], task_id: str, claimant: str, *, seconds: float
+    ) -> TaskClaim:
+        """Claim `task_id` for `claimant` with a response timeout of `seconds`.
+
+        The clock starts after the request is written. The request goes through
+        the session, as `events/poll` does, so the answer is read here and the
+        client fetches no tool schema to check it.
+
+        Raises:
+            ValidationError: The answer is a tool error or carries no claim.
+            MCPError: The request failed, was cut or ran out of time.
+        """
+        request = CallToolRequest(
+            params=CallToolRequestParams(
+                name=CLAIM_TASK, arguments=Payload.claim(task_id, claimant)
+            )
+        )
+        answer = await client.session.send_request(
+            request, _ClaimAnswer, request_read_timeout_seconds=seconds
+        )
+        return answer.claim
+
+
+class _ClaimAnswer(BaseModel):
+    is_error: Literal[False] = Field(default=False, alias="isError")
+    claim: TaskClaim = Field(alias="structuredContent")
 
 
 class TaskCreated(BaseModel):

@@ -1,5 +1,6 @@
 """Task processing against in-memory servers running process_task as MCP Tasks."""
 
+import asyncio
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from functools import partial
@@ -16,11 +17,19 @@ from mcp_types import CallToolRequestParams
 from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.util.types import AttributeValue
 from pydantic import JsonValue
+from pydantic_ai.models.function import FunctionModel
 from pytest_mock import MockerFixture
 
-from mcp_harness.contract import COMPLETE_TASK, Session, TaskResult
+from mcp_harness.contract import (
+    CLAIM_TASK,
+    COMPLETE_TASK,
+    Session,
+    TaskResult,
+    UnavailableError,
+)
 from mcp_harness.mcp_server import Instance
 from mcp_harness.mcp_server.server import SKILLS_DIR
+from mcp_harness.server_agent.tasks import Worker
 from tests.conftest import EVENT_TIMEOUT, InMemoryClient
 from tests.spans import ERROR_LEVEL, finished, logs
 from tests.support.server_agent import (
@@ -45,6 +54,7 @@ SHIPPED_BODY = (
     .split("\n---\n", 1)[1]
     .strip()
 )
+MAYBE: dict[str, JsonValue] = {"outcome": "maybe"}
 EARLIER = TaskResult(summary="Done earlier.", keywords=["x", "y", "z"])
 
 
@@ -58,8 +68,12 @@ def server() -> FastMCP[None]:
 
 
 @final
-class RefuseHandBacks(Middleware):
-    """Answer every complete_task with a tool error result of its own."""
+class Answer(Middleware):
+    """Answer every call of one tool with a result of its own."""
+
+    def __init__(self, tool: str, result: ToolResult) -> None:
+        self._tool = tool
+        self._result = result
 
     @override
     async def on_call_tool(
@@ -67,14 +81,35 @@ class RefuseHandBacks(Middleware):
         context: MiddlewareContext[CallToolRequestParams],
         call_next: CallNext[CallToolRequestParams, ToolResult],
     ) -> ToolResult:
-        if context.message.name == COMPLETE_TASK:
-            return ToolResult(content="refused for test", is_error=True)
+        if context.message.name == self._tool:
+            return self._result
+        return await call_next(context)
+
+
+@final
+class HoldClaims(Middleware):
+    """Hold every claim_task until the event timeout, counting entries."""
+
+    def __init__(self) -> None:
+        self.entered = 0
+
+    @override
+    async def on_call_tool(
+        self,
+        context: MiddlewareContext[CallToolRequestParams],
+        call_next: CallNext[CallToolRequestParams, ToolResult],
+    ) -> ToolResult:
+        if context.message.name == CLAIM_TASK:
+            self.entered += 1
+            await asyncio.sleep(EVENT_TIMEOUT)
         return await call_next(context)
 
 
 def refusing_server() -> FastMCP[None]:
     mcp = server()
-    mcp.add_middleware(RefuseHandBacks())
+    mcp.add_middleware(
+        Answer(COMPLETE_TASK, ToolResult(content="refused for test", is_error=True))
+    )
     return mcp
 
 
@@ -126,11 +161,13 @@ class TestProcess:
             await session.call(lose_read)
             await model.worker().process(session, occurrence)
             outcome = outcome_of(await ended(task))
+        assert len(finished(capfire, "MCP send tools/call claim_task")) == 2
         assert model.selection_prompts == [description, description]
         assert model.prompts == [description]
         assert outcome.structured_content == RESULT
         assert templates(capfire) == [
             "task created {task_id}",
+            "task claimed {task_id}",
             "event received {event_type} {task_id}",
             "skill selection {task_id}",
             "event received {event_type} {task_id}",
@@ -139,6 +176,53 @@ class TestProcess:
             "agent run {task_id}",
             "task completed {task_id}",
         ]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "answer",
+        [
+            ToolResult(content="refused for test", is_error=True),
+            ToolResult(structured_content=MAYBE),
+        ],
+        ids=["tool-error", "malformed"],
+    )
+    async def test_an_unreadable_claim_skips_the_task_as_an_error(
+        self, answer: ToolResult, capfire: CaptureLogfire
+    ) -> None:
+        model = RecordingModel()
+        mcp = server()
+        mcp.add_middleware(Answer(CLAIM_TASK, answer))
+        async with connected(mcp) as (client, session):
+            [(occurrence, _)] = await created_occurrences(client, ["Unreadable."])
+            await model.worker().process(session, occurrence)
+        [unreadable] = logs(capfire, "task claim unreadable {task_id}")
+        assert attribute(unreadable, "logfire.level_num") == ERROR_LEVEL
+        assert attribute(unreadable, "task_id") == occurrence.event_id
+        assert model.selection_prompts == []
+        assert model.prompts == []
+        assert logs(capfire, "event received {event_type} {task_id}") == []
+        assert finished(capfire, "MCP send tools/call complete_task") == []
+        assert finished(capfire, "MCP send tools/call fail_task") == []
+
+    @pytest.mark.asyncio
+    async def test_a_claim_that_stalls_twice_gives_up_before_the_model(
+        self, capfire: CaptureLogfire
+    ) -> None:
+        model = RecordingModel()
+        stall = HoldClaims()
+        mcp = server()
+        mcp.add_middleware(stall)
+        worker = Worker(FunctionModel(model), server=SERVER, call_seconds=0.05)
+        async with connected(mcp) as (client, session):
+            [(occurrence, _)] = await created_occurrences(client, ["Stalled."])
+            async with asyncio.timeout(1.0):
+                with pytest.raises(UnavailableError):
+                    await worker.process(session, occurrence)
+        assert stall.entered == 2
+        assert model.selection_prompts == []
+        assert model.prompts == []
+        assert finished(capfire, "MCP send tools/call complete_task") == []
+        assert finished(capfire, "MCP send tools/call fail_task") == []
 
     @pytest.mark.asyncio
     async def test_hands_the_result_back_with_the_skill_body(
@@ -157,6 +241,7 @@ class TestProcess:
         assert outcome.structured_content == RESULT
         assert templates(capfire) == [
             "task created {task_id}",
+            "task claimed {task_id}",
             "event received {event_type} {task_id}",
             "skill selection {task_id}",
             "skill loaded {skill_uri} for {task_id}",

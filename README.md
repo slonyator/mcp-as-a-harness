@@ -24,14 +24,17 @@ flowchart LR
 - **`mcp-server`** runs `process_task` as an MCP Task in an in-memory Docket
   store with 10 processing slots. It emits `task.created`, serves the skills
   and takes results back through `complete_task` or `fail_task`.
-- **`server-agent`** subscribes to `task.created`, lists the skills over MCP,
-  has its model select one, reads it, runs a PydanticAI agent on the event's
-  description and hands the outcome back. It also follows `task.cancelled` and
-  stops a cancelled task.
+- **`server-agent`** subscribes to `task.created`, claims each Task through
+  `claim_task`, lists the skills over MCP, has its model select one, reads it,
+  runs a PydanticAI agent on the event's description and hands the outcome
+  back. It also follows `task.cancelled` and stops a cancelled task. Compose
+  runs two; each Task is processed by the one the server grants it to, and the
+  other skips it.
 
 Both agents are MCP clients only. There are no direct agent-to-agent calls and
 no `invoke_agent` tool. `tach` enforces that the three service modules import
-only `contract` and `telemetry`.
+only `contract` and `telemetry`. The paid e2e tier runs one event agent; the
+integration tier proves the race between two.
 
 ## MCP contract
 

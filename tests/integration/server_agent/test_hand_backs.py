@@ -8,23 +8,29 @@ import asyncio
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from functools import partial
-from typing import Final
+from typing import Final, override
 
 import logfire
 import pytest
+from fastmcp import Client
+from fastmcp.client.transports import StreamableHttpTransport
+from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
+from fastmcp.tools import ToolResult
 from logfire.testing import CaptureLogfire
+from mcp_types import CallToolRequestParams
 from opentelemetry import trace
 from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.trace import SpanKind, StatusCode
+from pydantic import BaseModel, JsonValue
 from pydantic_ai.messages import ModelMessage, ModelResponse
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from mcp_harness import telemetry
-from mcp_harness.contract import Session, TaskResult, connection
+from mcp_harness.contract import CLAIM_TASK, Session, TaskResult, connection
 from mcp_harness.mcp_server import Instance
 from mcp_harness.server_agent import __main__ as entry
 from mcp_harness.server_agent.tasks import Worker
-from tests.conftest import tolerate_unclosed_push_stream
+from tests.conftest import EVENT_TIMEOUT, tolerate_unclosed_push_stream
 from tests.spans import (
     descends_from,
     error_records,
@@ -50,6 +56,7 @@ from tests.support.server_agent import (
     wait_for_pending,
 )
 from tests.support.tasks import (
+    claim,
     ended,
     hand_back,
     hand_back_failure,
@@ -65,6 +72,8 @@ pytestmark = [
 
 HAND_BACK_SECONDS: Final = 0.2
 RETRY_SECONDS: Final = 0.05
+INTRUDER: Final = "intruder"
+GRANTED: Final[dict[str, JsonValue]] = {"outcome": "granted"}
 EARLIER: Final = TaskResult(summary="Done earlier.", keywords=["x", "y", "z"])
 RUN_SPANS: Final = ("agent run {task_id}", "invoke_agent agent", "chat function:")
 COMPLETE: Final = "tools/call complete_task"
@@ -316,7 +325,7 @@ async def test_an_unreachable_server_is_a_warning_and_the_agent_continues(
 
 
 @pytest.mark.parametrize(
-    ("fault", "hand_back_seconds", "status_code", "warned"),
+    ("fault", "call_seconds", "status_code", "warned"),
     [
         (Fault.CUT, None, "-32000", (COMPLETE,)),
         (Fault.STALL, HAND_BACK_SECONDS, "-32001", (COMPLETE, SEND_COMPLETE)),
@@ -326,17 +335,15 @@ async def test_an_unreachable_server_is_a_warning_and_the_agent_continues(
 async def test_a_lost_hand_back_is_a_warning_and_the_task_keeps_its_result(
     capfire: CaptureLogfire,
     fault: Fault,
-    hand_back_seconds: float | None,
+    call_seconds: float | None,
     status_code: str,
     warned: tuple[str, ...],
 ) -> None:
     model = RecordingModel()
     worker = (
         model.worker()
-        if hand_back_seconds is None
-        else Worker(
-            FunctionModel(model), server=SERVER, hand_back_seconds=hand_back_seconds
-        )
+        if call_seconds is None
+        else Worker(FunctionModel(model), server=SERVER, call_seconds=call_seconds)
     )
     async with (
         serving(capfire, worker, fault) as mcp,
@@ -361,32 +368,106 @@ async def test_a_lost_hand_back_is_a_warning_and_the_task_keeps_its_result(
     assert error_names(capfire) == []
 
 
-async def test_a_rejected_hand_back_is_a_warning(capfire: CaptureLogfire) -> None:
+class GrantUnlessIntruder(Middleware):
+    """Answer every claim_task as granted, unless the claimant is the intruder."""
+
+    @override
+    async def on_call_tool(
+        self,
+        context: MiddlewareContext[CallToolRequestParams],
+        call_next: CallNext[CallToolRequestParams, ToolResult],
+    ) -> ToolResult:
+        if context.message.name == CLAIM_TASK:
+            raw = context.message.model_dump_json(include={"arguments"})
+            if _Claiming.model_validate_json(raw).arguments.claimant != INTRUDER:
+                return ToolResult(structured_content=GRANTED)
+        return await call_next(context)
+
+
+class _Claimant(BaseModel):
+    claimant: str
+
+
+class _Claiming(BaseModel):
+    arguments: _Claimant
+
+
+REJECTIONS: Final = {False: "not waiting", True: "claimed by another worker"}
+
+
+async def take_over(
+    capfire: CaptureLogfire,
+    client: Client[StreamableHttpTransport],
+    task_id: str,
+    gate: asyncio.Event,
+    *,
+    foreign: bool,
+) -> str:
+    """Hand the task back ahead of the worker, as its claimant or as an intruder.
+
+    Returns the claim outcome of the intruder, or `granted` when the worker's own
+    claimant handed back.
+    """
+    if not foreign:
+        [claimed] = logs(capfire, "task claimed {task_id}")
+        claimant = str((claimed.attributes or {})["claimant"])
+        _ = await hand_back(client, task_id, EARLIER, claimant=claimant)
+        gate.set()
+        await wait_for_logs(capfire, "hand-back rejected {task_id}", 1)
+        return "granted"
+    outcome = await claim(client, task_id, INTRUDER)
+    gate.set()
+    await wait_for_logs(capfire, "hand-back rejected {task_id}", 1)
+    _ = await hand_back(client, task_id, EARLIER, claimant=INTRUDER)
+    return outcome
+
+
+@pytest.mark.parametrize(
+    "foreign", [False, True], ids=["not-waiting", "claimed-by-another"]
+)
+async def test_a_rejected_hand_back_is_a_warning(
+    capfire: CaptureLogfire, *, foreign: bool
+) -> None:
     gate = asyncio.Event()
     model = RecordingModel()
 
     async def held(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
         if selection(info, model.skill) is None:
-            _ = await gate.wait()
+            async with asyncio.timeout(EVENT_TIMEOUT):
+                _ = await gate.wait()
         return model(messages, info)
 
-    async with (
-        serving(capfire, Worker(FunctionModel(held), server=SERVER)) as mcp,
-        Session.http(mcp.url) as client,
+    with (
+        telemetry.ExpectedOutcomes(entry.EXPECTED_OUTCOMES),
+        tolerate_unclosed_push_stream(),
     ):
-        task = await start_task(client)
-        await wait_for_logs(capfire, "skill loaded {skill_uri} for {task_id}", 1)
-        _ = await hand_back(client, task.task_id, EARLIER)
-        gate.set()
-        await wait_for_logs(capfire, "hand-back rejected {task_id}", 1)
-        outcome = outcome_of(await ended(task))
+        async with RestartableMcpServer() as mcp:
+            if foreign:
+                app = Instance.create()
+                app.add_middleware(GrantUnlessIntruder())
+                await mcp.stop()
+                await mcp.start(app.http_app(path="/mcp"))
+            async with (
+                event_agent(mcp, Worker(FunctionModel(held), server=SERVER)),
+                Session.http(mcp.url) as client,
+            ):
+                await wait_for_logs(capfire, "subscribed to {event_type}", 2)
+                task = await start_task(client)
+                await wait_for_logs(
+                    capfire, "skill loaded {skill_uri} for {task_id}", 1
+                )
+                accepted = await take_over(
+                    capfire, client, task.task_id, gate, foreign=foreign
+                )
+                outcome = outcome_of(await ended(task))
+                await wait_for_logs(capfire, "event agent task {task_id}", 1)
+    reason = f"task {task.task_id} is " + REJECTIONS[foreign]
+    assert accepted == "granted"
     assert outcome.structured_content == EARLIER
     [rejected] = logs(capfire, "hand-back rejected {task_id}")
     assert (rejected.attributes or {}).get("logfire.level_num") == WARN
     assert (rejected.attributes or {}).get("task_id") == task.task_id
-    assert (rejected.attributes or {}).get("reason") == (
-        f"task {task.task_id} is not waiting"
-    )
+    assert (rejected.attributes or {}).get("reason") == reason
     assert_warning(failed_hand_back(capfire, COMPLETE))
     assert error_names(capfire) == []
 

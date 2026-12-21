@@ -48,6 +48,7 @@ async def test_task_cancelled_while_event_agent_is_stopped(stack: Stack) -> None
     try:
         fetched = await read_task(stack.client_url, streamed.task_id)
         client_logs = await asyncio.to_thread(logs, stack, "client-agent")
+        server_logs = await asyncio.to_thread(logs, stack, "mcp-server")
     finally:
         stopped: dict[str, str] = await asyncio.to_thread(
             end_lifetimes, stack, "stop", lifetime
@@ -58,6 +59,7 @@ async def test_task_cancelled_while_event_agent_is_stopped(stack: Stack) -> None
     assert streamed.task.status == "cancelled"
     assert fetched == streamed.task
     assert client_logs.count(f"task cancelled {streamed.task_id}") == 1
+    assert f"task claimed {streamed.task_id}" not in server_logs
     assert (
         f"event received task.created {streamed.task_id}" not in stopped["server-agent"]
     )

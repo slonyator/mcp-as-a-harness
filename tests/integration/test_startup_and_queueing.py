@@ -49,6 +49,7 @@ WAIT: Final = "task wait {task_id}"
 RECEIVED: Final = "event received {event_type} {task_id}"
 EVENT_TASK: Final = "event agent task {task_id}"
 REJECTED: Final = "hand-back rejected {task_id}"
+SKIPPED: Final = "task skipped {task_id}"
 HAND_BACK: Final = "tools/call complete_task"
 
 
@@ -221,7 +222,8 @@ async def test_tasks_that_expire_behind_a_held_worker_fail_and_the_worker_goes_o
         second = await stream.next_event()
         received_while_held = logged_task_ids(capfire, RECEIVED)
         gate.set()
-        await wait_for_logs(capfire, REJECTED, 2)
+        await wait_for_logs(capfire, REJECTED, 1)
+        await wait_for_logs(capfire, SKIPPED, 1)
         following = await post(served, "Next.")
         third = await stream.next_event()
         await wait_for_logs(capfire, EVENT_TASK, 3)
@@ -233,10 +235,13 @@ async def test_tasks_that_expire_behind_a_held_worker_fail_and_the_worker_goes_o
     assert Snapshot.model_validate_json(first["data"]) == failed(slow)
     assert Snapshot.model_validate_json(second["data"]) == failed(queued)
     assert received_while_held == [slow]
-    assert logged_task_ids(capfire, RECEIVED) == [slow, queued, following]
-    assert logged_task_ids(capfire, REJECTED) == [slow, queued]
-    assert model.prompts == ["Slow.", "Queued.", "Next."]
+    assert logged_task_ids(capfire, RECEIVED) == [slow, following]
+    assert logged_task_ids(capfire, REJECTED) == [slow]
+    assert logged_task_ids(capfire, SKIPPED) == [queued]
+    [skipped] = logs(capfire, SKIPPED)
+    assert (skipped.attributes or {}).get("outcome") == "not_waiting"
+    assert model.prompts == ["Slow.", "Next."]
     for task_id in (slow, queued):
         assert_expired(capfire, task_id)
-        assert_rejected(capfire, task_id)
+    assert_rejected(capfire, slow)
     assert error_records(capfire) == []

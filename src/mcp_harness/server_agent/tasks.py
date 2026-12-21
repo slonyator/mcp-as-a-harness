@@ -1,5 +1,6 @@
 """Process one created task with a selected skill and hand its outcome back."""
 
+import uuid
 from functools import partial
 from typing import Final, final
 
@@ -10,7 +11,7 @@ from fastmcp.exceptions import FastMCPError
 from fastmcp.skills import MCPSkill
 from fastmcp_events import EventOccurrence
 from mcp.types import TextContent
-from pydantic import BaseModel, JsonValue
+from pydantic import BaseModel, JsonValue, ValidationError
 from pydantic_ai import Agent, AgentRunResult, ToolOutput
 from pydantic_ai.models import Model
 
@@ -21,6 +22,7 @@ from mcp_harness.contract import (
     Instructions,
     Payload,
     Session,
+    TaskClaim,
     TaskCreated,
     TaskResult,
     UnavailableError,
@@ -33,8 +35,12 @@ Agent and model errors are RuntimeErrors, invalid data and skills are
 ValueErrors, and failed tool calls raise ToolError.
 """
 
-HAND_BACK_TIMEOUT_SECONDS: Final = 10.0
-"""The bound of one hand-back call; the session itself has no request timeout."""
+CALL_TIMEOUT_SECONDS: Final = 10.0
+"""The response timeout of one claim or hand-back attempt.
+
+The clock starts after the write, so it bounds the wait for the answer, not the
+whole call. The session itself has no request timeout.
+"""
 
 _HOST_POLICY: Final = (
     "You process one task for the host. These rules come from the host, and "
@@ -95,7 +101,7 @@ class Worker:
         model: str | Model[None],
         *,
         server: str,
-        hand_back_seconds: float = HAND_BACK_TIMEOUT_SECONDS,
+        call_seconds: float = CALL_TIMEOUT_SECONDS,
     ) -> None:
         """Wrap the agent that selects a skill and the one that returns a result."""
         self._selector = Agent(
@@ -106,12 +112,17 @@ class Worker:
             model, output_type=TaskResult, instructions=_REVISION_POLICY
         )
         self._server = server
-        self._hand_back_seconds = hand_back_seconds
+        self._call_seconds = call_seconds
+        self._claimant = str(uuid.uuid4())
 
     async def process[TransportT: ClientTransport](
         self, session: Session[TransportT], occurrence: EventOccurrence
     ) -> None:
         """Run the created task and hand its outcome back to the server.
+
+        It first claims the task. A task whose claim is refused or unreadable is
+        skipped without a model call or hand-back, and a claim lost or timed out
+        twice raises UnavailableError.
 
         A lost skill read can repeat selection once on a fresh client.
         A successful run is handed back as its result, a failed run as its
@@ -132,13 +143,15 @@ class Worker:
         self, occurrence: EventOccurrence, client: Client[TransportT]
     ) -> None:
         task_id = occurrence.event_id
+        if not await self._granted(client, task_id):
+            return
         tool, arguments = await self._run(client, occurrence, task_id)
         try:
             with Session.request(client):
                 result = await client.call_tool(
                     tool,
                     arguments,
-                    timeout=self._hand_back_seconds,
+                    timeout=self._call_seconds,
                     raise_on_error=False,
                 )
         except UnavailableError as loss:
@@ -153,12 +166,40 @@ class Worker:
         reason = " ".join(
             block.text for block in result.content if isinstance(block, TextContent)
         )
-        if reason == f"task {task_id} is not waiting":
+        if reason in (
+            f"task {task_id} is not waiting",
+            f"task {task_id} is claimed by another worker",
+        ):
             logfire.warning(
                 "hand-back rejected {task_id}", task_id=task_id, reason=reason
             )
         else:
             logfire.error("hand-back errored {task_id}", task_id=task_id, reason=reason)
+
+    async def _granted[TransportT: ClientTransport](
+        self, client: Client[TransportT], task_id: str
+    ) -> bool:
+        try:
+            claim = await TaskClaim.ask(
+                client, task_id, self._claimant, seconds=self._call_seconds
+            )
+        except ValidationError as error:
+            logfire.error(
+                "task claim unreadable {task_id}",
+                task_id=task_id,
+                claimant=self._claimant,
+                reason=str(error),
+            )
+            return False
+        if claim.outcome == "granted":
+            return True
+        logfire.info(
+            "task skipped {task_id}",
+            task_id=task_id,
+            claimant=self._claimant,
+            outcome=claim.outcome,
+        )
+        return False
 
     async def _run[TransportT: ClientTransport](
         self, client: Client[TransportT], occurrence: EventOccurrence, task_id: str
@@ -197,8 +238,8 @@ class Worker:
         except TASK_ERRORS as error:
             logfire.exception("task failed {task_id}", task_id=task_id)
             message = str(error) or type(error).__name__
-            return FAIL_TASK, Payload.fail(task_id, message)
-        return COMPLETE_TASK, Payload.complete(task_id, run.output)
+            return FAIL_TASK, Payload.fail(task_id, message, self._claimant)
+        return COMPLETE_TASK, Payload.complete(task_id, run.output, self._claimant)
 
     def _plan(self, created: TaskCreated) -> tuple[Agent[None, TaskResult], str]:
         revision = created.revision
