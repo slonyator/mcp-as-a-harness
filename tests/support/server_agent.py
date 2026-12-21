@@ -24,7 +24,7 @@ from pydantic_ai.messages import (
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from mcp_harness.contract import TASK_CREATED, Session, TaskResult
-from mcp_harness.server_agent.running import Running
+from mcp_harness.server_agent.running import Connect, Running
 from mcp_harness.server_agent.tasks import Worker
 from tests.conftest import EVENT_TIMEOUT, InMemoryClient, listen
 from tests.spans import finished
@@ -40,6 +40,19 @@ async def connect_agent(server: FastMCP[None]) -> AsyncGenerator[InMemoryClient]
     session = Client(FastMCPTransport(server), extensions=extensions)
     async with session:
         yield session
+
+
+def served(server: FastMCP[None]) -> Connect[FastMCPTransport]:
+    """Connect in memory to `server` with the extensions the agent asks for."""
+
+    @asynccontextmanager
+    async def connect(*extensions: ClientExtension) -> AsyncGenerator[InMemoryClient]:
+        chosen: list[ClientExtension] = [*extensions]
+        client: InMemoryClient = Client(FastMCPTransport(server), extensions=chosen)
+        async with client:
+            yield client
+
+    return connect
 
 
 POLL_SECONDS: Final = 0.05

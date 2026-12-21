@@ -2,22 +2,17 @@
 
 import asyncio
 import signal
-from collections.abc import AsyncGenerator
-from contextlib import asynccontextmanager
 
 import pytest
-from fastmcp import Client, FastMCP
-from fastmcp.client.transports import FastMCPTransport
 from logfire.testing import CaptureLogfire
-from mcp.client.extension import ClientExtension
 
 from mcp_harness.contract import UnavailableError
 from mcp_harness.mcp_server import Instance
-from mcp_harness.server_agent.running import Connect, Running
-from tests.conftest import EVENT_TIMEOUT, InMemoryClient, tolerate_unclosed_push_stream
+from mcp_harness.server_agent.running import Running
+from tests.conftest import EVENT_TIMEOUT, tolerate_unclosed_push_stream
 from tests.spans import ERROR_LEVEL, error_records, exception_types, logs
 from tests.support.client import INFO, wait_for_logs
-from tests.support.server_agent import RecordingModel
+from tests.support.server_agent import RecordingModel, served
 from tests.support.unreachable import down_server
 
 pytestmark = pytest.mark.asyncio
@@ -25,25 +20,12 @@ pytestmark = pytest.mark.asyncio
 SUBSCRIBED = "subscribed to {event_type}"
 
 
-def connecting(server: FastMCP[None]) -> Connect[FastMCPTransport]:
-    @asynccontextmanager
-    async def connect(
-        *extensions: ClientExtension,
-    ) -> AsyncGenerator[InMemoryClient]:
-        chosen: list[ClientExtension] = [*extensions]
-        client: InMemoryClient = Client(FastMCPTransport(server), extensions=chosen)
-        async with client:
-            yield client
-
-    return connect
-
-
 class TestRun:
     async def test_sigterm_stops_the_listener_once(
         self, capfire: CaptureLogfire
     ) -> None:
         running = Running(
-            connecting(Instance.create()), RecordingModel().worker(), attempts=1
+            served(Instance.create()), RecordingModel().worker(), attempts=1
         )
         with tolerate_unclosed_push_stream():
             listening = asyncio.create_task(running.run())
@@ -60,9 +42,7 @@ class TestRun:
     async def test_a_failed_listener_is_logged_once_and_propagates(
         self, capfire: CaptureLogfire
     ) -> None:
-        running = Running(
-            connecting(down_server()), RecordingModel().worker(), attempts=1
-        )
+        running = Running(served(down_server()), RecordingModel().worker(), attempts=1)
         with pytest.raises(UnavailableError):
             await running.run()
         [failed] = logs(capfire, "event agent failed")
