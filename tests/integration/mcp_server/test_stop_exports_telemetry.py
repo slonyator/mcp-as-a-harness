@@ -101,8 +101,9 @@ async def test_mcp_server_flushes_after_closing_an_open_event_stream(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("signum", [signal.SIGTERM, signal.SIGINT])
 async def test_mcp_server_ends_event_streams_left_open_without_waiting_for_its_grace(
-    capfire: CaptureLogfire,
+    capfire: CaptureLogfire, signum: signal.Signals
 ) -> None:
     port = free_port()
     url = f"http://127.0.0.1:{port}/mcp"
@@ -125,7 +126,7 @@ async def test_mcp_server_ends_event_streams_left_open_without_waiting_for_its_g
             task = await start_task(client)
             status = await task.status()
             signalled = time.monotonic()
-            process.send_signal(signal.SIGTERM)
+            process.send_signal(signum)
             lines = await stopped(process)
             elapsed = time.monotonic() - signalled
             losses = await asyncio.gather(*following, return_exceptions=True)
@@ -136,10 +137,12 @@ async def test_mcp_server_ends_event_streams_left_open_without_waiting_for_its_g
     assert [
         line
         for line in lines
-        if line.startswith("ERROR") or "Exception in ASGI application" in line
+        if line.startswith("ERROR")
+        or "Exception in ASGI application" in line
+        or "Traceback" in line
     ] == []
     assert elapsed < _GRACE_SECONDS
-    assert process.returncode == -signal.SIGTERM
+    assert process.returncode == -signum
     assert [type(loss) for loss in losses] == [UnavailableError] * 3
     assert [fields[1:3] for fields in records if fields[0] == "events/stream"] == [
         ["SERVER", "False"]
