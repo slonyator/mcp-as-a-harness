@@ -10,7 +10,6 @@ from contextlib import (
     contextmanager,
     suppress,
 )
-from enum import Enum, auto
 from functools import partial
 from types import TracebackType
 from typing import Final, Self, final
@@ -70,14 +69,6 @@ LOST_ERRORS: Final = (
     PROTOCOL_ERROR,
 )
 """What a client raises when it connects to, or leaves, a server that is gone."""
-
-
-class RequestPolicy(Enum):
-    """Which failures can signal a lost request on a borrowed client."""
-
-    SDK_ERRORS = auto()
-    ANY_EXCEPTION = auto()
-    PROTOCOL_ANSWERS_ONLY = auto()
 
 
 class UnavailableError(Exception):
@@ -243,45 +234,16 @@ class Session[TransportT: ClientTransport]:
         return Session._entered(client)
 
     @staticmethod
-    @asynccontextmanager
-    async def connected[T](
-        connection: AbstractAsyncContextManager[T],
-    ) -> AsyncGenerator[None]:
-        """Hold `connection` open for one run.
-
-        A connect or handshake that fails because the server is gone is
-        `UnavailableError`. Leaving a connection the server cut raises too, and by
-        then the run's outcome is decided, so a loss on exit is dropped.
-        """
-        try:
-            _ = await connection.__aenter__()
-        except LOST_ERRORS as error:
-            raise UnavailableError from error
-        try:
-            yield
-        finally:
-            with suppress(*LOST_ERRORS):
-                _ = await connection.__aexit__(None, None, None)
-
-    @staticmethod
     @contextmanager
-    def request[T: ClientTransport](
-        client: Client[T], policy: RequestPolicy = RequestPolicy.SDK_ERRORS
-    ) -> Generator[None]:
-        """Run one request without reconnecting or retrying.
+    def request[T: ClientTransport](client: Client[T]) -> Generator[None]:
+        """Run one request on a borrowed client, without reconnecting or retrying.
 
-        SDK failures become UnavailableError on disconnect or transport loss.
-        ANY_EXCEPTION checks for a disconnect on other exceptions too.
-        PROTOCOL_ANSWERS_ONLY treats every non-protocol SDK failure as a loss.
+        A failure that shows the server was lost is `UnavailableError`; any other
+        failure passes through.
         """
-        failures = Exception if policy is RequestPolicy.ANY_EXCEPTION else LOST_ERRORS
         try:
             yield
-        except failures as error:
-            if policy is RequestPolicy.PROTOCOL_ANSWERS_ONLY and not isinstance(
-                error, PROTOCOL_ERROR
-            ):
-                raise UnavailableError from error
+        except LOST_ERRORS as error:
             if not Session._is_loss(client, error):
                 raise
             raise UnavailableError from error
