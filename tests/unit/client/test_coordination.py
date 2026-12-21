@@ -60,15 +60,13 @@ class Tracked:
 
 
 @asynccontextmanager
-async def tracked(
-    capfire: CaptureLogfire, scripted: ScriptedReview
-) -> AsyncGenerator[Tracked]:
+async def tracked(scripted: ScriptedReview) -> AsyncGenerator[Tracked]:
     mcp = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
     with tolerate_unclosed_push_stream():
         async with (
             connect(mcp) as client,
             Session(lambda: connect(mcp), attempts=1) as session,
-            ending_tasks(mcp, capfire),
+            ending_tasks(mcp),
         ):
             server = TaskServer(session, sleep=FastPolls())
             coordinator = Coordinator(server, Reviewer(scripted.model))
@@ -82,7 +80,7 @@ async def under_review(
     capfire: CaptureLogfire, scripted: ScriptedReview
 ) -> AsyncGenerator[tuple[Tracked, asyncio.Task[Snapshot]]]:
     """A completed original whose held review has been asked."""
-    async with tracked(capfire, scripted) as t:
+    async with tracked(scripted) as t:
         settling = asyncio.create_task(t.coordinator.settle(t.task_id))
         await hand_back_when_waiting(t.client, capfire, t.task_id)
         async with asyncio.timeout(EVENT_TIMEOUT):
@@ -149,7 +147,7 @@ class TestSettle:
         self, capfire: CaptureLogfire, ending: Literal["failed", "cancelled"]
     ) -> None:
         scripted = ScriptedReview()
-        async with tracked(capfire, scripted) as t:
+        async with tracked(scripted) as t:
             if ending == "failed":
                 await hand_back_failure_when_waiting(t.client, capfire, t.task_id, "no")
             else:
@@ -193,7 +191,7 @@ class TestRead:
         self, capfire: CaptureLogfire
     ) -> None:
         scripted = ScriptedReview(error=RuntimeError("model down"))
-        async with tracked(capfire, scripted) as t:
+        async with tracked(scripted) as t:
             await hand_back_when_waiting(t.client, capfire, t.task_id)
             async with asyncio.timeout(EVENT_TIMEOUT):
                 snapshot = await t.coordinator.settle(t.task_id)

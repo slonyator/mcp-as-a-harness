@@ -15,13 +15,15 @@ from fastmcp import Client, FastMCP
 from fastmcp.client.client import CallToolResult
 from fastmcp.client.transports import ClientTransport, StreamableHttpTransport
 from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
+from fastmcp.tools import ToolResult
 from fastmcp_events import EventOccurrence, EventsClientExtension, EventsExtension
 from fastmcp_tasks.client import ToolTask
 from fastmcp_tasks.client_models import ClientCreateTaskResult, ClientGetTaskResult
 from fastmcp_tasks.handlers import tasks_get
+from fastmcp_tasks.models import CreateTaskResult
 from logfire.testing import CaptureLogfire
 from mcp import MCPError
-from mcp.types import INVALID_PARAMS
+from mcp.types import INVALID_PARAMS, CallToolRequestParams
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter
 
 from mcp_harness import telemetry
@@ -349,20 +351,41 @@ async def cancel_task[TransportT: ClientTransport](
 CREATED: Final = "task created {task_id}"
 
 
+@final
+class CreatedTasks(Middleware):
+    """Record the id of every Task a tool call creates, before its caller has it."""
+
+    def __init__(self) -> None:
+        self.ids: list[str] = []
+
+    @override
+    async def on_call_tool(
+        self,
+        context: MiddlewareContext[CallToolRequestParams],
+        call_next: CallNext[CallToolRequestParams, ToolResult],
+    ) -> ToolResult:
+        result = await call_next(context)
+        created: ToolResult | CreateTaskResult = result
+        if isinstance(created, CreateTaskResult):
+            self.ids.append(created.task_id)
+        return result
+
+
 @asynccontextmanager
-async def ending_tasks(
-    server: FastMCP[None], capfire: CaptureLogfire
-) -> AsyncGenerator[None]:
+async def ending_tasks(server: FastMCP[None]) -> AsyncGenerator[None]:
     """Keep an observer connected; on exit cancel every Task the server created.
 
     A server whose last client leaves waits for the bodies of its running Tasks,
     so a test that never hands a Task back would sit through the result timeout.
     The observer outlives the code under test, so ending the Tasks proves nothing
-    less than leaving them running did.
+    less than leaving them running did. Only Tasks created inside the context
+    are cancelled, including those whose bodies have not started yet.
     """
+    created = CreatedTasks()
+    server.add_middleware(created)
     async with connect(server) as observer:
         yield
-        for task_id in logged_task_ids(capfire, CREATED):
+        for task_id in created.ids:
             await cancel_task(observer, task_id)
 
 
@@ -565,7 +588,7 @@ def error_logs(caplog: pytest.LogCaptureFixture) -> list[str]:
 
 @asynccontextmanager
 async def rejected_task(
-    capfire: CaptureLogfire, *, method: str = "tasks/get", attempts: int = 1
+    *, method: str = "tasks/get", attempts: int = 1
 ) -> AsyncGenerator[tuple[TaskServer, str, RejectTaskReads]]:
     """A waiting Task, started through a `TaskServer`, whose `method` is now refused.
 
@@ -577,7 +600,7 @@ async def rejected_task(
     async with (
         Session(lambda: connect(mcp), attempts=attempts) as session,
         connect(mcp),
-        ending_tasks(mcp, capfire),
+        ending_tasks(mcp),
     ):
         server = TaskServer(session)
         task_id = await server.start(TEXT)
