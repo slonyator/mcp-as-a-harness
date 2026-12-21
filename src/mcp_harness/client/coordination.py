@@ -11,14 +11,18 @@ from typing import final
 
 import anyio
 import logfire
-from fastmcp.exceptions import ToolError
 from opentelemetry import context, trace
 from opentelemetry.trace import SpanContext
 
 from mcp_harness.client.broadcast import Subscribers
-from mcp_harness.client.gateway import NotFoundError, Snapshot, TaskServer
+from mcp_harness.client.gateway import (
+    NotFoundError,
+    Snapshot,
+    StartRefusedError,
+    TaskServer,
+)
 from mcp_harness.client.review import Accepted, Reviewer, RevisionRequested, Verdict
-from mcp_harness.contract import PROTOCOL_ERROR, TaskResult, UnavailableError
+from mcp_harness.contract import TaskResult, UnavailableError
 
 
 class StoppedError(Exception):
@@ -244,7 +248,7 @@ class Coordinator:
                 await self._server.cancel(work.revision_id)
                 return self._cancelled(work.revision_id)
             return await self._followed(work.revision_id)
-        except (UnavailableError, NotFoundError, ToolError, PROTOCOL_ERROR) as error:
+        except (UnavailableError, NotFoundError, StartRefusedError) as error:
             return self._failed(task_id, self._reason(error))
 
     async def _followed(self, task_id: str) -> Snapshot:

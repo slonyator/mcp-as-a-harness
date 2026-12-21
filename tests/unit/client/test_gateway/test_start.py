@@ -327,3 +327,18 @@ class TestRevise:
         assert revision != original
         assert (created.attributes or {}).get("revision_of") == original
         assert snapshot == Snapshot(task_id=revision, status="working")
+
+    @pytest.mark.asyncio
+    async def test_a_refused_revision_is_refused_in_the_task_servers_terms(
+        self,
+    ) -> None:
+        mcp = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
+        async with Session(lambda: connect(mcp), attempts=1) as session:
+            mcp.add_middleware(Rejecting(CALL))
+            with pytest.raises(StartRefusedError) as raised:
+                _ = await TaskServer(session).revise("t1", "Name both.")
+
+        cause = raised.value.__cause__
+        assert str(raised.value) == START_REFUSED
+        assert isinstance(cause, MCP_ERROR)
+        assert cause.code == INVALID_PARAMS

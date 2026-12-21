@@ -233,9 +233,14 @@ class TaskServer:
         answer the revision may exist and runs to its end unseen.
 
         Raises:
+            StartRefusedError: The server refused the revision or answered it
+                with a protocol error, so no revision exists.
             UnavailableError: The server could not be reached within the bound.
         """
-        created = await self._revise(original_id, feedback)
+        try:
+            created = await self._revise(original_id, feedback)
+        except (ToolError, PROTOCOL_ERROR) as error:
+            raise StartRefusedError(START_REFUSED) from error
         self._started[created.task_id] = created
         return created.task_id
 
