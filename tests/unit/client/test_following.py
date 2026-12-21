@@ -4,7 +4,7 @@ from typing import Final
 
 import pytest
 
-from mcp_harness.client.wakes import Table, Tasks, Waiter
+from mcp_harness.client.following import Registry, Running, Wait
 from mcp_harness.contract import TASK_COMPLETED, TASK_FAILED
 from tests.conftest import EVENT_TIMEOUT
 from tests.support.pauses import StubbornTimer
@@ -28,21 +28,21 @@ class TestPause:
     async def test_a_timer_that_elapses_ends_the_pause_without_an_ending(
         self,
     ) -> None:
-        table = Table(sleep=elapsed, bound=EVENT_TIMEOUT)
+        registry = Registry(sleep=elapsed, bound=EVENT_TIMEOUT)
 
-        async with table.waiting(TASK) as waiter:
-            ending = await waiter.pause(LONG_PAUSE)
+        async with registry.waiting(TASK) as wait:
+            ending = await wait.pause(LONG_PAUSE)
 
         assert ending is None
 
     @pytest.mark.asyncio
     async def test_an_ending_ends_the_pause_with_its_type(self) -> None:
-        table = Table(sleep=endless, bound=EVENT_TIMEOUT)
+        registry = Registry(sleep=endless, bound=EVENT_TIMEOUT)
 
-        async with table.waiting(TASK) as waiter:
-            pausing = asyncio.create_task(waiter.pause(LONG_PAUSE))
+        async with registry.waiting(TASK) as wait:
+            pausing = asyncio.create_task(wait.pause(LONG_PAUSE))
             await asyncio.sleep(0)
-            table.woken(TASK, TASK_COMPLETED)
+            registry.woken(TASK, TASK_COMPLETED)
             async with asyncio.timeout(EVENT_TIMEOUT):
                 ending = await pausing
 
@@ -52,13 +52,13 @@ class TestPause:
     async def test_a_woken_pause_is_consumed_so_the_next_pause_waits_again(
         self,
     ) -> None:
-        table = Table(sleep=endless, bound=EVENT_TIMEOUT)
+        registry = Registry(sleep=endless, bound=EVENT_TIMEOUT)
 
-        async with table.waiting(TASK) as waiter:
-            table.woken(TASK, TASK_FAILED)
+        async with registry.waiting(TASK) as wait:
+            registry.woken(TASK, TASK_FAILED)
             async with asyncio.timeout(EVENT_TIMEOUT):
-                first = await waiter.pause(LONG_PAUSE)
-            second = asyncio.create_task(waiter.pause(LONG_PAUSE))
+                first = await wait.pause(LONG_PAUSE)
+            second = asyncio.create_task(wait.pause(LONG_PAUSE))
             await asyncio.sleep(SETTLE)
             still_waiting = not second.done()
             _ = second.cancel()
@@ -77,12 +77,12 @@ class TestPause:
             finally:
                 exited.set()
 
-        table = Table(sleep=broken_pause, bound=EVENT_TIMEOUT)
+        registry = Registry(sleep=broken_pause, bound=EVENT_TIMEOUT)
 
-        async with table.waiting(TASK) as waiter:
+        async with registry.waiting(TASK) as wait:
             with pytest.raises(RuntimeError, match="pause failed") as failure:
                 async with asyncio.timeout(EVENT_TIMEOUT):
-                    _ = await waiter.pause(LONG_PAUSE)
+                    _ = await wait.pause(LONG_PAUSE)
 
         assert failure.type is RuntimeError
         assert exited.is_set()
@@ -106,13 +106,13 @@ class TestPause:
             finally:
                 exited.set()
 
-        table = Table(sleep=slow_to_cancel, bound=EVENT_TIMEOUT)
+        registry = Registry(sleep=slow_to_cancel, bound=EVENT_TIMEOUT)
 
-        async with table.waiting(TASK) as waiter:
-            pausing = asyncio.create_task(waiter.pause(LONG_PAUSE))
+        async with registry.waiting(TASK) as wait:
+            pausing = asyncio.create_task(wait.pause(LONG_PAUSE))
             async with asyncio.timeout(EVENT_TIMEOUT):
                 _ = await entered.wait()
-            table.woken(TASK, TASK_COMPLETED)
+            registry.woken(TASK, TASK_COMPLETED)
             async with asyncio.timeout(EVENT_TIMEOUT):
                 _ = await cleaning.wait()
             _ = pausing.cancel()
@@ -129,15 +129,15 @@ class TestPause:
         self,
     ) -> None:
         stubborn = StubbornTimer(SAFETY_SECONDS)
-        table = Table(sleep=stubborn, bound=SETTLE)
+        registry = Registry(sleep=stubborn, bound=SETTLE)
         waited = 0.0
 
         try:
-            async with table.waiting(TASK) as waiter:
-                pausing = asyncio.create_task(waiter.pause(LONG_PAUSE))
+            async with registry.waiting(TASK) as wait:
+                pausing = asyncio.create_task(wait.pause(LONG_PAUSE))
                 async with asyncio.timeout(EVENT_TIMEOUT):
                     _ = await stubborn.entered.wait()
-                table.woken(TASK, TASK_COMPLETED)
+                registry.woken(TASK, TASK_COMPLETED)
                 started = time.monotonic()
                 with pytest.raises(TimeoutError):
                     async with asyncio.timeout(EVENT_TIMEOUT):
@@ -152,22 +152,22 @@ class TestPause:
 class TestWake:
     @pytest.mark.asyncio
     async def test_a_wake_before_the_pause_ends_it_at_once_with_its_type(self) -> None:
-        waiter = Waiter(sleep=endless, bound=EVENT_TIMEOUT)
+        wait = Wait(sleep=endless, bound=EVENT_TIMEOUT)
 
-        waiter.wake(TASK_FAILED)
+        wait.wake(TASK_FAILED)
         async with asyncio.timeout(EVENT_TIMEOUT):
-            ending = await waiter.pause(LONG_PAUSE)
+            ending = await wait.pause(LONG_PAUSE)
 
         assert ending == TASK_FAILED
 
     @pytest.mark.asyncio
     async def test_the_last_wake_names_the_ending(self) -> None:
-        waiter = Waiter(sleep=endless, bound=EVENT_TIMEOUT)
+        wait = Wait(sleep=endless, bound=EVENT_TIMEOUT)
 
-        waiter.wake(TASK_FAILED)
-        waiter.wake(TASK_COMPLETED)
+        wait.wake(TASK_FAILED)
+        wait.wake(TASK_COMPLETED)
         async with asyncio.timeout(EVENT_TIMEOUT):
-            ending = await waiter.pause(LONG_PAUSE)
+            ending = await wait.pause(LONG_PAUSE)
 
         assert ending == TASK_COMPLETED
 
@@ -175,21 +175,21 @@ class TestWake:
 class TestWoken:
     @pytest.mark.asyncio
     async def test_an_ending_before_the_wait_is_dropped(self) -> None:
-        table = Table(sleep=elapsed, bound=EVENT_TIMEOUT)
+        registry = Registry(sleep=elapsed, bound=EVENT_TIMEOUT)
 
-        table.woken(TASK, TASK_COMPLETED)
-        async with table.waiting(TASK) as waiter:
-            ending = await waiter.pause(LONG_PAUSE)
+        registry.woken(TASK, TASK_COMPLETED)
+        async with registry.waiting(TASK) as wait:
+            ending = await wait.pause(LONG_PAUSE)
 
         assert ending is None
 
     @pytest.mark.asyncio
     async def test_an_ending_of_another_task_wakes_nothing(self) -> None:
-        table = Table(sleep=elapsed, bound=EVENT_TIMEOUT)
+        registry = Registry(sleep=elapsed, bound=EVENT_TIMEOUT)
 
-        async with table.waiting(TASK) as waiter:
-            table.woken("other", TASK_COMPLETED)
-            ending = await waiter.pause(LONG_PAUSE)
+        async with registry.waiting(TASK) as wait:
+            registry.woken("other", TASK_COMPLETED)
+            ending = await wait.pause(LONG_PAUSE)
 
         assert ending is None
 
@@ -199,13 +199,13 @@ class TestWaiting:
     async def test_the_wait_ends_with_the_context_so_a_later_ending_is_dropped(
         self,
     ) -> None:
-        table = Table(sleep=elapsed, bound=EVENT_TIMEOUT)
+        registry = Registry(sleep=elapsed, bound=EVENT_TIMEOUT)
 
-        async with table.waiting(TASK):
+        async with registry.waiting(TASK):
             pass
-        table.woken(TASK, TASK_COMPLETED)
-        async with table.waiting(TASK) as waiter:
-            ending = await waiter.pause(LONG_PAUSE)
+        registry.woken(TASK, TASK_COMPLETED)
+        async with registry.waiting(TASK) as wait:
+            ending = await wait.pause(LONG_PAUSE)
 
         assert ending is None
 
@@ -221,7 +221,7 @@ class TestJoined:
         finishing = asyncio.create_task(asyncio.sleep(0))
 
         async with asyncio.timeout(EVENT_TIMEOUT):
-            await Tasks.joined((failing, finishing))
+            await Running.joined((failing, finishing))
 
         assert failing.done()
         assert finishing.done()
@@ -230,7 +230,7 @@ class TestJoined:
     @pytest.mark.asyncio
     async def test_returns_at_once_for_no_tasks(self) -> None:
         async with asyncio.timeout(EVENT_TIMEOUT):
-            await Tasks.joined(())
+            await Running.joined(())
 
 
 class TestRaiseFailure:
@@ -241,16 +241,16 @@ class TestRaiseFailure:
             raise RuntimeError(msg)
 
         failing = asyncio.create_task(fails())
-        await Tasks.joined((failing,))
+        await Running.joined((failing,))
 
         with pytest.raises(RuntimeError, match="failed"):
-            Tasks.raise_failure((failing,))
+            Running.raise_failure((failing,))
 
     @pytest.mark.asyncio
     async def test_ignores_a_cancelled_task_and_a_task_that_finished(self) -> None:
         cancelled = asyncio.create_task(endless(0))
         _ = cancelled.cancel()
         finished = asyncio.create_task(asyncio.sleep(0))
-        await Tasks.joined((cancelled, finished))
+        await Running.joined((cancelled, finished))
 
-        Tasks.raise_failure((cancelled, finished))
+        Running.raise_failure((cancelled, finished))

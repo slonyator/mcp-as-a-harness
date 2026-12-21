@@ -7,8 +7,8 @@ from typing import final
 
 
 @final
-class Tasks:
-    """What the wakes and the ending readers share about the tasks they run."""
+class Running:
+    """What the waits and the ending readers share about the tasks they run."""
 
     @staticmethod
     async def joined(tasks: tuple[asyncio.Task[None], ...]) -> None:
@@ -36,7 +36,7 @@ class Tasks:
 
 
 @final
-class Waiter:
+class Wait:
     """The wait of one followed Task: its pauses end on the timer or on an ending."""
 
     def __init__(
@@ -64,7 +64,7 @@ class Waiter:
         timer did. The first of the timer and the wake to finish ends the
         pause. A timer that fails ends it with its error, and a cancel of the
         caller is never swallowed by the cleanup of the loser, which is bounded
-        by the table's bound.
+        by the registry's bound.
         """
         over = asyncio.Event()
 
@@ -88,8 +88,8 @@ class Waiter:
             for racer in racers:
                 _ = racer.cancel()
             async with asyncio.timeout(self._bound):
-                await Tasks.joined(racers)
-        Tasks.raise_failure(racers)
+                await Running.joined(racers)
+        Running.raise_failure(racers)
         if not self._event.is_set():
             return None
         self._event.clear()
@@ -108,7 +108,7 @@ class Waiter:
 
 
 @final
-class Table:
+class Registry:
     """The followed Tasks, each with the wait an ending of it wakes."""
 
     def __init__(
@@ -117,19 +117,19 @@ class Table:
         """Pause with `sleep`, and bound the cleanup of a pause at `bound` seconds."""
         self._sleep = sleep
         self._bound = bound
-        self._waiters: dict[str, Waiter] = {}
+        self._waits: dict[str, Wait] = {}
 
     @asynccontextmanager
-    async def waiting(self, task_id: str) -> AsyncGenerator[Waiter]:
+    async def waiting(self, task_id: str) -> AsyncGenerator[Wait]:
         """Register the wait of `task_id` while the context is open."""
-        waiter = self._waiters[task_id] = Waiter(sleep=self._sleep, bound=self._bound)
+        wait = self._waits[task_id] = Wait(sleep=self._sleep, bound=self._bound)
         try:
-            yield waiter
+            yield wait
         finally:
-            del self._waiters[task_id]
+            del self._waits[task_id]
 
     def woken(self, task_id: str, event_type: str) -> None:
         """Wake the wait of `task_id`, if it has one, with the type of its ending."""
-        waiter = self._waiters.get(task_id)
-        if waiter is not None:
-            waiter.wake(event_type)
+        wait = self._waits.get(task_id)
+        if wait is not None:
+            wait.wake(event_type)

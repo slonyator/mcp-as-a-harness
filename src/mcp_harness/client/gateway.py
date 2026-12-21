@@ -20,7 +20,7 @@ from opentelemetry import context, trace
 from opentelemetry.trace import SpanContext
 from pydantic import BaseModel, Field, ValidationError
 
-from mcp_harness.client.wakes import Table, Tasks
+from mcp_harness.client.following import Registry, Running
 from mcp_harness.contract import (
     PROCESS_TASK,
     PROTOCOL_ERROR,
@@ -179,7 +179,7 @@ class TaskServer:
         `sleep` is the pause between the polls of a followed Task.
         """
         self._started: dict[str, ClientCreateTaskResult] = {}
-        self._table = Table(sleep=sleep, bound=TIMEOUT_SECONDS)
+        self._waits = Registry(sleep=sleep, bound=TIMEOUT_SECONDS)
         self._follow: Callable[[str], Awaitable[_Followed]] = partial(
             self._follow_on, session
         )
@@ -284,10 +284,10 @@ class TaskServer:
         `UNREACHABLE`.
         """
         try:
-            async with self._table.waiting(task_id) as waiter:
+            async with self._waits.waiting(task_id) as wait:
                 status = await self._polled(task_id)
                 while (snapshot := status.snapshot()).status == "working":
-                    if (ending := await waiter.pause(status.poll_seconds)) is not None:
+                    if (ending := await wait.pause(status.poll_seconds)) is not None:
                         logfire.info(
                             "task woken {task_id}",
                             task_id=task_id,
@@ -326,11 +326,11 @@ class TaskServer:
                 scope.cancel()
             try:
                 async with asyncio.timeout(TIMEOUT_SECONDS):
-                    await Tasks.joined(tuple(readers))
+                    await Running.joined(tuple(readers))
             finally:
                 for reader in readers:
                     _ = reader.cancel()
-            Tasks.raise_failure(tuple(readers))
+            Running.raise_failure(tuple(readers))
 
     async def _reading(
         self,
@@ -356,7 +356,7 @@ class TaskServer:
                 for announcing in announcements:
                     _ = announcing.cancel()
                 with anyio.CancelScope(shield=True):
-                    await Tasks.joined(tuple(announcements))
+                    await Running.joined(tuple(announcements))
 
     async def _listen(
         self,
@@ -413,7 +413,7 @@ class TaskServer:
                 "task ending unreadable {event_type}", event_type=event_type
             )
             return
-        self._table.woken(ended.task_id, event_type)
+        self._waits.woken(ended.task_id, event_type)
 
     async def _polled(self, task_id: str) -> _Status:
         def lost(_error: Exception) -> None:
