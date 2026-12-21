@@ -18,7 +18,7 @@ from mcp_harness.mcp_server import __main__ as entry
 from mcp_harness.mcp_server.settings import RESULT_TIMEOUT_ENV
 from mcp_harness.telemetry import Outcome, Service
 from tests.conftest import EVENT_TIMEOUT
-from tests.spans import error_records, logs
+from tests.spans import error_records, finished, logs
 from tests.support.asgi import ASGIApp, Message, Receive, Scope, Send
 from tests.support.http_server import RestartableMcpServer
 from tests.support.tasks import (
@@ -287,7 +287,7 @@ async def test_shutdown_acknowledgment_waits_for_the_flush(
     ] == []
     assert [
         span.name
-        for span in capfire.exporter.exported_spans
+        for span in finished(capfire, "")
         if "teardown-marker" in f"{span.name} {dict(span.attributes or {})}"
     ] == []
 

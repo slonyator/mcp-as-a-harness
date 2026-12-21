@@ -17,7 +17,7 @@ from mcp_harness.contract import Session
 from mcp_harness.mcp_server import Instance
 from mcp_harness.telemetry import Service
 from tests.conftest import InMemoryClient, connect, tolerate_unclosed_push_stream
-from tests.spans import ERROR_LEVEL, logs
+from tests.spans import ERROR_LEVEL, finished, logs
 from tests.support.client import instrumentation_undone
 from tests.support.ports import free_port
 
@@ -207,7 +207,7 @@ def test_main_flushes_when_the_server_fails_to_start(
 def lifecycle_records(capfire: CaptureLogfire) -> list[str]:
     """The lifecycle and failure logs, in the order the client emitted them."""
     names = (_CONNECTED, _DISCONNECTED, _SERVE_FAILED)
-    return [span.name for span in capfire.exporter.exported_spans if span.name in names]
+    return [span.name for span in finished(capfire, "") if span.name in names]
 
 
 def keep_capture(_service: Service) -> None:
