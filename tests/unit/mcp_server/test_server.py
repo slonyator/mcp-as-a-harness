@@ -12,6 +12,7 @@ from fastmcp import Client, FastMCP
 from fastmcp.client.transports import FastMCPTransport
 from fastmcp.exceptions import ToolError
 from fastmcp.skills import SkillsClientExtension
+from fastmcp.tools import ToolResult
 from fastmcp_events import EventsClientExtension, EventsExtension, models
 from fastmcp_tasks.client import ToolTask
 from fastmcp_tasks.keys import parse_task_key
@@ -38,7 +39,7 @@ from mcp_harness.contract import (
     TaskResult,
 )
 from mcp_harness.mcp_server import Instance
-from mcp_harness.mcp_server.server import SKILLS_DIR, HandBack, Waiters
+from mcp_harness.mcp_server.server import SKILLS_DIR, Waiters
 from tests.conftest import EVENT_TIMEOUT, connect, listen
 from tests.spans import (
     attribute_levels,
@@ -931,11 +932,11 @@ class TestCreate:
         caplog: pytest.LogCaptureFixture,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        def broken_complete(_self: Waiters, *_: TaskResult | str | None) -> HandBack:
+        def broken_hand_back(_self: Waiters, *_: TaskResult | str | None) -> ToolResult:
             msg = "waiters down"
             raise RuntimeError(msg)
 
-        monkeypatch.setattr(Waiters, "complete", broken_complete)
+        monkeypatch.setattr(Waiters, "hand_back", broken_hand_back)
         async with connect(Instance.create()) as client:
             with pytest.raises(ToolError, match="waiters down"):
                 _ = await client.call_tool(

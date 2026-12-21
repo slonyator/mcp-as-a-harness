@@ -68,9 +68,6 @@ SOURCE_TEXT: Final = (
 )
 
 
-type HandBack = Literal["resolved", "taken", "not_waiting"]
-
-
 @dataclass(slots=True)
 class Waiter:
     """A task body waiting for a hand-back, and the worker that claimed it."""
@@ -125,21 +122,29 @@ class Waiters:
             raise ToolError(outcome)
         return outcome
 
-    def complete(
-        self, task_id: str, result: TaskResult, claimant: str | None
-    ) -> HandBack:
-        """Hand a result to the waiting task, if this claimant may."""
-        answer = self._resolve(task_id, result, claimant)
-        if answer == "resolved":
-            logfire.info("task completed {task_id}", task_id=task_id)
-        return answer
+    def hand_back(
+        self,
+        task_id: str,
+        tool: str,
+        outcome: TaskResult | str,
+        claimant: str | None,
+    ) -> ToolResult:
+        """Hand a result, or a failure message, to the waiting task.
 
-    def fail(self, task_id: str, message: str, claimant: str | None) -> HandBack:
-        """Fail the waiting task with a message, if this claimant may."""
-        answer = self._resolve(task_id, message, claimant)
-        if answer == "resolved":
+        Nothing is awaited between the check and the resolution, so no claim
+        can land in between. A refusal is a tool error result with its reason.
+        """
+        waiter = self._find(task_id)
+        if waiter is None:
+            return self._refuse_hand_back(task_id, tool, claimant, "not_waiting")
+        if waiter.claimant not in (None, claimant):
+            return self._refuse_hand_back(task_id, tool, claimant, "taken")
+        waiter.future.set_result(outcome)
+        if isinstance(outcome, str):
             logfire.warning("task errored {task_id}", task_id=task_id)
-        return answer
+            return ToolResult(content=f"task {task_id} failed")
+        logfire.info("task completed {task_id}", task_id=task_id)
+        return ToolResult(content=f"task {task_id} completed")
 
     def claim(self, task_id: str, claimant: str) -> TaskClaim:
         """Claim the waiting task for one claimant, until the task ends.
@@ -157,22 +162,6 @@ class Waiters:
             return self._refuse(task_id, claimant, "taken")
         return TaskClaim(outcome="granted")
 
-    def _resolve(
-        self, task_id: str, outcome: TaskResult | str, claimant: str | None
-    ) -> HandBack:
-        """Resolve the waiting task, unless another claimant holds it.
-
-        Nothing is awaited between the check and the resolution, so no claim
-        can land in between.
-        """
-        waiter = self._find(task_id)
-        if waiter is None:
-            return "not_waiting"
-        if waiter.claimant not in (None, claimant):
-            return "taken"
-        waiter.future.set_result(outcome)
-        return "resolved"
-
     def _find(self, task_id: str) -> Waiter | None:
         waiter = self._waiting.get(task_id)
         return None if waiter is None or waiter.future.done() else waiter
@@ -188,6 +177,25 @@ class Waiters:
             outcome=outcome,
         )
         return TaskClaim(outcome=outcome)
+
+    @staticmethod
+    def _refuse_hand_back(
+        task_id: str,
+        tool: str,
+        claimant: str | None,
+        outcome: Literal["taken", "not_waiting"],
+    ) -> ToolResult:
+        logfire.info(
+            "hand-back refused {task_id}",
+            task_id=task_id,
+            tool=tool,
+            claimant=claimant,
+            outcome=outcome,
+        )
+        refusal = (
+            Refusal.CLAIMED_BY_ANOTHER if outcome == "taken" else Refusal.NOT_WAITING
+        )
+        return ToolResult(content=refusal.text(task_id), is_error=True)
 
 
 class _Read(BaseModel):
@@ -441,32 +449,6 @@ class Instance:
         return mcp
 
     @staticmethod
-    def _not_waiting(task_id: str, tool: str, claimant: str | None) -> ToolResult:
-        logfire.info(
-            "hand-back refused {task_id}",
-            task_id=task_id,
-            tool=tool,
-            claimant=claimant,
-            outcome="not_waiting",
-        )
-        return ToolResult(content=Refusal.NOT_WAITING.text(task_id), is_error=True)
-
-    @staticmethod
-    def _claimed_by_another(
-        task_id: str, tool: str, claimant: str | None
-    ) -> ToolResult:
-        logfire.info(
-            "hand-back refused {task_id}",
-            task_id=task_id,
-            tool=tool,
-            claimant=claimant,
-            outcome="taken",
-        )
-        return ToolResult(
-            content=Refusal.CLAIMED_BY_ANOTHER.text(task_id), is_error=True
-        )
-
-    @staticmethod
     def _add_process_task(mcp: FastMCP[None], waiters: Waiters, ledger: Ledger) -> None:
         async def process_task(
             description: Annotated[NonEmptyStr, Field(description=SOURCE_TEXT)],
@@ -532,12 +514,7 @@ class Instance:
             task_id: str, result: TaskResult, claimant: NonEmptyStr | None = None
         ) -> ToolResult:
             """Hand a result to a waiting task."""
-            answer = waiters.complete(task_id, result, claimant)
-            if answer == "resolved":
-                return ToolResult(content=f"task {task_id} completed")
-            if answer == "taken":
-                return Instance._claimed_by_another(task_id, COMPLETE_TASK, claimant)
-            return Instance._not_waiting(task_id, COMPLETE_TASK, claimant)
+            return waiters.hand_back(task_id, COMPLETE_TASK, result, claimant)
 
         _ = mcp.tool(complete_task, run_in_thread=False)
 
@@ -547,11 +524,6 @@ class Instance:
             task_id: str, message: NonEmptyStr, claimant: NonEmptyStr | None = None
         ) -> ToolResult:
             """Fail a waiting task with a message."""
-            answer = waiters.fail(task_id, message, claimant)
-            if answer == "resolved":
-                return ToolResult(content=f"task {task_id} failed")
-            if answer == "taken":
-                return Instance._claimed_by_another(task_id, FAIL_TASK, claimant)
-            return Instance._not_waiting(task_id, FAIL_TASK, claimant)
+            return waiters.hand_back(task_id, FAIL_TASK, message, claimant)
 
         _ = mcp.tool(fail_task, run_in_thread=False)
