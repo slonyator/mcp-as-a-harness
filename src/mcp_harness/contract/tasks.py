@@ -1,5 +1,6 @@
 """Shared MCP contract: task schemas, event payloads and protocol names."""
 
+import re
 from enum import StrEnum
 from typing import Annotated, Final, Literal, Self, final
 
@@ -94,12 +95,22 @@ class Refusal(StrEnum):
 
     def text(self, task_id: str) -> str:
         """Build the tool error text that refuses a hand-back of `task_id`."""
-        return f"task {task_id} is {self.value}"
+        return self._sentence(task_id, self.value)
 
     @classmethod
     def recognises(cls, text: str, task_id: str) -> bool:
         """Whether `text` refuses a hand-back of `task_id` for any of the reasons."""
         return text in (refusal.text(task_id) for refusal in cls)
+
+    @classmethod
+    def pattern(cls) -> str:
+        """A regular expression for the text of any refusal of any task."""
+        reasons = "|".join(re.escape(refusal.value) for refusal in cls)
+        return cls._sentence(".+", f"({reasons})")
+
+    @staticmethod
+    def _sentence(task_id: str, reason: str) -> str:
+        return f"task {task_id} is {reason}"
 
 
 class TaskCreated(BaseModel):

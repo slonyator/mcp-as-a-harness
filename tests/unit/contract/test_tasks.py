@@ -1,4 +1,5 @@
 import asyncio
+import re
 from collections.abc import Sequence
 from typing import final, override
 
@@ -298,6 +299,20 @@ class TestRecognises:
     )
     def test_does_not_recognise_another_text(self, text: str) -> None:
         assert not Refusal.recognises(text, "a1")
+
+
+class TestPattern:
+    @pytest.mark.parametrize("refusal", Refusal)
+    def test_matches_each_refusal_of_any_task(self, refusal: Refusal) -> None:
+        assert re.fullmatch(Refusal.pattern(), refusal.text("a1"))
+
+    @pytest.mark.parametrize(
+        "text",
+        ["Unknown tool: fail_task", "task a1 is not waiting yet"],
+        ids=["unrelated", "longer"],
+    )
+    def test_does_not_match_another_text(self, text: str) -> None:
+        assert not re.fullmatch(Refusal.pattern(), text)
 
 
 class TestIsAbsent:
