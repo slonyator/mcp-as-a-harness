@@ -10,23 +10,18 @@ from fastmcp.client.transports import ClientTransport
 from fastmcp.exceptions import FastMCPError
 from fastmcp.skills import MCPSkill
 from fastmcp_events import EventOccurrence
-from mcp.types import TextContent
-from pydantic import BaseModel, JsonValue, ValidationError
+from pydantic import BaseModel, ValidationError
 from pydantic_ai import Agent, AgentRunResult, ToolOutput
 from pydantic_ai.models import Model
 
 from mcp_harness.contract import (
-    COMPLETE_TASK,
-    FAIL_TASK,
     TASK_CREATED,
+    Delivery,
     Instructions,
-    Payload,
-    Refusal,
     Session,
     TaskClaim,
     TaskCreated,
     TaskResult,
-    UnavailableError,
 )
 
 TASK_ERRORS: Final = (RuntimeError, ValueError, FastMCPError)
@@ -86,9 +81,6 @@ class _RevisionPrompt(BaseModel):
     feedback: str
 
 
-type _HandBack = tuple[str, dict[str, JsonValue]]
-
-
 @final
 class Worker:
     """Runs a model over a task under a fixed host policy.
@@ -146,33 +138,27 @@ class Worker:
         task_id = occurrence.event_id
         if not await self._granted(client, task_id):
             return
-        tool, arguments = await self._run(client, occurrence, task_id)
-        try:
-            with Session.request(client):
-                result = await client.call_tool(
-                    tool,
-                    arguments,
-                    timeout=self._call_seconds,
-                    raise_on_error=False,
+        delivery = await self._run(client, occurrence, task_id)
+        self._report(delivery, task_id)
+
+    @staticmethod
+    def _report(delivery: Delivery, task_id: str) -> None:
+        reason = delivery.reason
+        match delivery.outcome:
+            case "accepted":
+                return
+            case "refused":
+                logfire.warning(
+                    "hand-back rejected {task_id}", task_id=task_id, reason=reason
                 )
-        except UnavailableError as loss:
-            logfire.warning(
-                "hand-back failed {task_id}",
-                task_id=task_id,
-                reason=str(loss.__cause__),
-            )
-            return
-        if not result.is_error:
-            return
-        reason = " ".join(
-            block.text for block in result.content if isinstance(block, TextContent)
-        )
-        if Refusal.recognises(reason, task_id):
-            logfire.warning(
-                "hand-back rejected {task_id}", task_id=task_id, reason=reason
-            )
-        else:
-            logfire.error("hand-back errored {task_id}", task_id=task_id, reason=reason)
+            case "errored":
+                logfire.error(
+                    "hand-back errored {task_id}", task_id=task_id, reason=reason
+                )
+            case _:
+                logfire.warning(
+                    "hand-back failed {task_id}", task_id=task_id, reason=reason
+                )
 
     async def _granted[TransportT: ClientTransport](
         self, client: Client[TransportT], task_id: str
@@ -201,7 +187,7 @@ class Worker:
 
     async def _run[TransportT: ClientTransport](
         self, client: Client[TransportT], occurrence: EventOccurrence, task_id: str
-    ) -> _HandBack:
+    ) -> Delivery:
         try:
             created = TaskCreated.parse(occurrence)
             if created.revision is None:
@@ -236,8 +222,12 @@ class Worker:
         except TASK_ERRORS as error:
             logfire.exception("task failed {task_id}", task_id=task_id)
             message = str(error) or type(error).__name__
-            return FAIL_TASK, Payload.fail(task_id, message, self._claimant)
-        return COMPLETE_TASK, Payload.complete(task_id, run.output, self._claimant)
+            return await Delivery.fail(
+                client, task_id, self._claimant, message, seconds=self._call_seconds
+            )
+        return await Delivery.complete(
+            client, task_id, self._claimant, run.output, seconds=self._call_seconds
+        )
 
     def _plan(self, created: TaskCreated) -> tuple[Agent[None, TaskResult], str]:
         revision = created.revision

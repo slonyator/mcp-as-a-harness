@@ -9,6 +9,7 @@ from mcp_harness.contract.connection import (
     Sleep,
     UnavailableError,
 )
+from mcp_harness.contract.hand_back import Delivery
 from mcp_harness.contract.health import HEALTH_BODY, HEALTH_PATH, Probe
 from mcp_harness.contract.tasks import (
     CLAIM_TASK,
@@ -52,6 +53,7 @@ __all__ = [
     "TASK_COMPLETED",
     "TASK_CREATED",
     "TASK_FAILED",
+    "Delivery",
     "Feed",
     "Instructions",
     "NonEmptyStr",
