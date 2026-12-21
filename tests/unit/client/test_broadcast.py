@@ -52,6 +52,7 @@ FOLLOWED: Final = "task endings followed {event_type}"
 WOKEN_LOG: Final = "task woken {task_id}"
 WAIT_SPAN: Final = "task wait {task_id}"
 FAILED_LOG: Final = "task result failed {task_id}"
+_STOPPED_LOG: Final = "task wait stopped {task_id}"
 SETTLE_STEPS: Final = 20
 SETTLE: Final = 0.3
 
@@ -113,13 +114,17 @@ class TestRunning:
             following(mcp, polls) as (waits, _client),
         ):
             stream = waits.open()
-            _ = await waits.start(TEXT)
+            task_id = await waits.start(TEXT)
             await polled(polls)
         waits.close()
         received = await next_snapshot(stream)
 
         [span] = wait_spans(capfire)
+        [stopped] = logs(capfire, _STOPPED_LOG)
         assert received is None
+        assert logged_task_ids(capfire, _STOPPED_LOG) == [task_id]
+        assert levels(capfire, _STOPPED_LOG) == [WARN]
+        assert descends_from(capfire, stopped, span)
         assert span.end_time is not None
         assert span.status.status_code is StatusCode.UNSET
         assert exception_types(span) == []
@@ -232,6 +237,7 @@ class TestStart:
         assert span.attributes is not None
         assert span.attributes["task_id"] == task_id
         assert [linked.context for linked in span.links] == [link]
+        assert logs(capfire, _STOPPED_LOG) == []
         assert error_records(capfire) == []
 
     @pytest.mark.asyncio

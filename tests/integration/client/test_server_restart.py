@@ -84,6 +84,7 @@ pytestmark = [
 ]
 
 RESULT_LOG: Final = "task result {task_id}"
+_GIVEN_UP_LOG: Final = "task given up {task_id}"
 UNHEARD_LOG: Final = "task endings unheard {event_type}"
 GAP_LOG: Final = "event stream has a gap {event_type}"
 STREAM_CLOSED: Final = "-32000"
@@ -386,7 +387,7 @@ async def test_a_restart_with_a_waiting_task_fails_it_without_error(
     under_the_wait = [
         span.name
         for span in capfire.exporter.exported_spans
-        if span.name == FAILED_LOG
+        if span.name in {_GIVEN_UP_LOG, FAILED_LOG}
         and (span.attributes or {}).get("task_id", task_id) == task_id
         and (span.attributes or {}).get("logfire.span_type") != "pending_span"
         and span.parent is not None
@@ -398,7 +399,7 @@ async def test_a_restart_with_a_waiting_task_fails_it_without_error(
     assert event["event"] == "task.failed"
     assert read.status_code == 404
     assert (completed["event"], completed["id"]) == ("task.completed", again)
-    assert under_the_wait == [FAILED_LOG]
+    assert under_the_wait == [_GIVEN_UP_LOG, FAILED_LOG]
     assert len(reopened) == 1
     assert error_records(capfire) == []
 
@@ -415,11 +416,15 @@ async def test_a_task_forgotten_between_polls_fails_without_error(
         r.gate.set()
     [wait] = logs(capfire, WAIT_SPAN)
     [failed] = logs(capfire, FAILED_LOG)
+    [given_up] = logs(capfire, _GIVEN_UP_LOG)
     assert frame_of(event) == Snapshot(
         task_id=task_id, status="failed", error=LOST_TASK
     )
     assert (failed.attributes or {}).get("task_id") == task_id
     assert (failed.attributes or {}).get("logfire.level_num") == WARN
+    assert (given_up.attributes or {}).get("task_id") == task_id
+    assert (given_up.attributes or {}).get("reason") == LOST_TASK
+    assert (given_up.attributes or {}).get("logfire.level_num") == WARN
     assert wait.status.status_code is StatusCode.UNSET
     assert exception_types(wait) == []
     assert logs(capfire, LOST_LOG) == []

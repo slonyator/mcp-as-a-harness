@@ -61,6 +61,7 @@ pytestmark = [
 
 LONG_TASK_POLLS: Final = 20
 WOKEN_LOG: Final = "task woken {task_id}"
+_GIVEN_UP_LOG: Final = "task given up {task_id}"
 FOLLOWED_LOG: Final = "task endings followed {event_type}"
 SHORT_RESULT_TIMEOUT: Final = 0.5
 CLIENT_ATTEMPTS: Final = 2
@@ -122,6 +123,10 @@ async def test_a_server_that_answers_no_poll_ends_the_task_unreachable_once(
         await quiet()
         r.gate.set()
     [wait] = logs(capfire, WAIT_SPAN)
+    [given_up] = logs(capfire, _GIVEN_UP_LOG)
+    assert (given_up.attributes or {}).get("task_id") == task_id
+    assert (given_up.attributes or {}).get("reason") == UNREACHABLE
+    assert (given_up.attributes or {}).get("logfire.level_num") == WARN
     assert frame_of(event) == Snapshot(
         task_id=task_id, status="failed", error=UNREACHABLE
     )
