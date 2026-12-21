@@ -20,8 +20,10 @@ from tests.conftest import (
     connect,
     tolerate_unclosed_push_stream,
 )
+from tests.spans import attribute_levels, logs
 from tests.support.asgi import serving
 from tests.support.client import (
+    INFO,
     ScriptedReview,
     instrumentation_undone,
 )
@@ -62,6 +64,8 @@ def summary(operation: Operation) -> Summary:
 
 
 POLL_SECONDS: Final = 0.01
+_READY: Final = "client agent ready"
+_STOPPED: Final = "client agent stopped"
 
 
 def signal_once_listening(port: int, signum: signal.Signals) -> None:
@@ -90,14 +94,26 @@ class TestBuild:
         app = App(events_connect, source, "test", attempts=1).build()
         async with serving(app) as served, ending_tasks(source, capfire):
             at_startup = events.copy()
+            ready_at_startup = attribute_levels(capfire, _READY, "logfire.level_num")
+            stopped_at_startup = logs(capfire, _STOPPED)
             for text in ("first", "second"):
                 response = await served.post_task({"text": text})
                 assert response.status_code == 201
         assert at_startup == ["client connect"]
         assert events == ["client connect"]
+        assert ready_at_startup == [(INFO, INFO, True)]
+        assert stopped_at_startup == []
+        assert attribute_levels(capfire, _READY, "logfire.level_num") == (
+            ready_at_startup
+        )
+        assert attribute_levels(capfire, _STOPPED, "logfire.level_num") == [
+            (INFO, INFO, True)
+        ]
 
     @pytest.mark.asyncio
-    async def test_startup_fails_after_the_allowed_attempts(self) -> None:
+    async def test_startup_fails_after_the_allowed_attempts(
+        self, capfire: CaptureLogfire
+    ) -> None:
         events: list[str] = []
 
         def unreachable() -> AbstractAsyncContextManager[InMemoryClient]:
@@ -110,6 +126,8 @@ class TestBuild:
             async with serving(app):
                 pytest.fail("started unexpectedly")
         assert events == ["client connect", "client connect"]
+        assert logs(capfire, _READY) == []
+        assert logs(capfire, _STOPPED) == []
 
     @pytest.mark.asyncio
     async def test_openapi_lists_the_task_and_event_operations(self) -> None:

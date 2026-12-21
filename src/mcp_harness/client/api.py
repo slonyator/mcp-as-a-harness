@@ -173,11 +173,13 @@ class App[TransportT: ClientTransport]:
                 task_server = TaskServer(session, sleep=self.sleep)
                 coordinator = Coordinator(task_server, self.reviewer())
                 async with self.waits.running(task_server, coordinator):
+                    logfire.info("client agent ready")
                     yield {
                         "coordinator": coordinator,
                         "url": self.url,
                         "waits": self.waits,
                     }
+            logfire.info("client agent stopped")
 
     @staticmethod
     def _mcp_unavailable(_request: Request, _error: Exception) -> JSONResponse:
