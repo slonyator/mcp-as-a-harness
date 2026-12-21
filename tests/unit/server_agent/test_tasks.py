@@ -145,7 +145,7 @@ async def connected(
 
 class TestProcess:
     @pytest.mark.asyncio
-    async def test_lost_skill_read_repeats_selection_and_hands_back_once(
+    async def test_a_lost_skill_read_is_read_again_and_selects_once(
         self, mocker: MockerFixture, capfire: CaptureLogfire
     ) -> None:
         model = RecordingModel()
@@ -161,8 +161,8 @@ class TestProcess:
             await session.call(lose_read)
             await model.worker().process(session, occurrence)
             outcome = outcome_of(await ended(task))
-        assert len(finished(capfire, "MCP send tools/call claim_task")) == 2
-        assert model.selection_prompts == [description, description]
+        assert len(finished(capfire, "MCP send tools/call claim_task")) == 1
+        assert model.selection_prompts == [description]
         assert model.prompts == [description]
         assert outcome.structured_content == RESULT
         assert templates(capfire) == [
@@ -170,12 +170,34 @@ class TestProcess:
             "task claimed {task_id}",
             "event received {event_type} {task_id}",
             "skill selection {task_id}",
-            "event received {event_type} {task_id}",
-            "skill selection {task_id}",
             "skill loaded {skill_uri} for {task_id}",
             "agent run {task_id}",
             "task completed {task_id}",
         ]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("step", ["list_skills", "read_skill"])
+    async def test_a_connect_failure_while_reading_skills_is_a_loss_not_a_task_failure(
+        self, step: str, mocker: MockerFixture, capfire: CaptureLogfire
+    ) -> None:
+        model = RecordingModel()
+        description = "Lost, not failed."
+
+        async def lose(client: InMemoryClient) -> None:
+            _ = mocker.patch.object(
+                client, step, side_effect=RuntimeError("Client failed to connect: lost")
+            )
+
+        async with connected(server()) as (client, session):
+            [(occurrence, task)] = await created_occurrences(client, [description])
+            await session.call(lose)
+            await model.worker().process(session, occurrence)
+            outcome = outcome_of(await ended(task))
+        assert finished(capfire, "MCP send tools/call fail_task") == []
+        assert logs(capfire, "task failed {task_id}") == []
+        assert model.prompts == [description]
+        assert not outcome.is_error
+        assert outcome.structured_content == RESULT
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(

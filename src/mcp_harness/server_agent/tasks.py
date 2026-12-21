@@ -8,7 +8,7 @@ import logfire
 from fastmcp import Client
 from fastmcp.client.transports import ClientTransport
 from fastmcp.exceptions import FastMCPError
-from fastmcp.skills import MCPSkill
+from fastmcp.skills import MCPSkill, Skill
 from fastmcp_events import EventOccurrence
 from pydantic import BaseModel, ValidationError
 from pydantic_ai import Agent, AgentRunResult, ToolOutput
@@ -113,33 +113,47 @@ class Worker:
     ) -> None:
         """Run the created task and hand its outcome back to the server.
 
-        It first claims the task. A task whose claim is refused or unreadable is
-        skipped without a model call or hand-back, and a claim lost or timed out
-        twice raises UnavailableError.
+        The claim, the run and the hand-back are separate session calls, and
+        the skill listing and the skill read are each their own call inside the
+        run. The claim is asked again on a new client after a loss, which the
+        server grants to the same claimant. Listing and reading skills are
+        read-only and repeat alone, so the model selects once. Selection and
+        the model run use no client, and the hand-back is one contract
+        operation on the client the session has, never repeated after it was
+        sent.
 
-        A lost skill read can repeat selection once on a fresh client.
-        A successful run is handed back as its result, a failed run as its
-        message. A hand-back the server rejects because the task is no longer
-        waiting is a warning; any other tool error result on it is an error.
-        A hand-back that fails on the connection, or runs out of time, is a
-        warning too and is not retried: it does not raise, so the session never
-        runs the step, and the model, again.
+        A task whose claim is refused or unreadable is skipped without a model
+        call or hand-back, and a claim lost or timed out twice raises
+        UnavailableError. A successful run is handed back as its result, a
+        failed run as its message. A hand-back the server refuses because the
+        task is no longer waiting is a warning; any other tool error result on
+        it is an error. A hand-back that fails on the connection, or runs out
+        of time, is a warning too and is not retried: it does not raise.
 
         Raises:
             UnavailableError: The session could not recover.
             MCPError: The server answered the hand-back with any other protocol
                 error, which ends the consumer.
         """
-        await session.call(partial(self._attempt, occurrence))
-
-    async def _attempt[TransportT: ClientTransport](
-        self, occurrence: EventOccurrence, client: Client[TransportT]
-    ) -> None:
         task_id = occurrence.event_id
-        if not await self._granted(client, task_id):
+        if not await session.call(partial(self._granted, task_id=task_id)):
             return
-        delivery = await self._run(client, occurrence, task_id)
+        outcome = await self._run(session, occurrence, task_id)
+        delivery = await session.call(
+            partial(self._hand_back, task_id=task_id, outcome=outcome)
+        )
         self._report(delivery, task_id)
+
+    async def _hand_back[TransportT: ClientTransport](
+        self, client: Client[TransportT], task_id: str, outcome: TaskResult | str
+    ) -> Delivery:
+        if isinstance(outcome, str):
+            return await Delivery.fail(
+                client, task_id, self._claimant, outcome, seconds=self._call_seconds
+            )
+        return await Delivery.complete(
+            client, task_id, self._claimant, outcome, seconds=self._call_seconds
+        )
 
     @staticmethod
     def _report(delivery: Delivery, task_id: str) -> None:
@@ -186,8 +200,11 @@ class Worker:
         return False
 
     async def _run[TransportT: ClientTransport](
-        self, client: Client[TransportT], occurrence: EventOccurrence, task_id: str
-    ) -> Delivery:
+        self,
+        session: Session[TransportT],
+        occurrence: EventOccurrence,
+        task_id: str,
+    ) -> TaskResult | str:
         try:
             created = TaskCreated.parse(occurrence)
             if created.revision is None:
@@ -203,8 +220,9 @@ class Worker:
                     task_id=task_id,
                     revision_of=created.revision.original_task_id,
                 )
-            uri = await self._select(client, created.description, task_id)
-            body = Instructions.read(await client.read_skill(uri))
+            skills = await session.call(self._listed)
+            uri = await self._select(skills, created.description, task_id)
+            body = Instructions.read(await session.call(partial(self._read, uri=uri)))
             logfire.info(
                 "skill loaded {skill_uri} for {task_id}",
                 skill_uri=uri,
@@ -221,13 +239,8 @@ class Worker:
                 )
         except TASK_ERRORS as error:
             logfire.exception("task failed {task_id}", task_id=task_id)
-            message = str(error) or type(error).__name__
-            return await Delivery.fail(
-                client, task_id, self._claimant, message, seconds=self._call_seconds
-            )
-        return await Delivery.complete(
-            client, task_id, self._claimant, run.output, seconds=self._call_seconds
-        )
+            return str(error) or type(error).__name__
+        return run.output
 
     def _plan(self, created: TaskCreated) -> tuple[Agent[None, TaskResult], str]:
         revision = created.revision
@@ -240,10 +253,21 @@ class Worker:
         )
         return self._reviser, prompt.model_dump_json()
 
-    async def _select[TransportT: ClientTransport](
-        self, client: Client[TransportT], description: str, task_id: str
+    @staticmethod
+    async def _listed[TransportT: ClientTransport](
+        client: Client[TransportT],
+    ) -> list[MCPSkill]:
+        return await client.list_skills()
+
+    @staticmethod
+    async def _read[TransportT: ClientTransport](
+        client: Client[TransportT], uri: str
+    ) -> Skill:
+        return await client.read_skill(uri)
+
+    async def _select(
+        self, skills: list[MCPSkill], description: str, task_id: str
     ) -> str:
-        skills = await client.list_skills()
         if not skills:
             msg = "the MCP server lists no skills"
             raise ValueError(msg)
