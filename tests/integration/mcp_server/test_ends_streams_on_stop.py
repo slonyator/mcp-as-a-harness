@@ -8,11 +8,14 @@ from types import FrameType
 
 import httpx2
 import pytest
-from fastmcp import FastMCP
+import uvicorn
+from fastmcp import Client, FastMCP
+from fastmcp.client.transports import StreamableHttpTransport
 from fastmcp_events import EventsClientExtension
 from logfire.testing import CaptureLogfire
 from starlette.requests import Request
 from starlette.responses import Response, StreamingResponse
+from uvicorn.lifespan.on import LifespanOn
 
 from mcp_harness import telemetry
 from mcp_harness.contract import MCP_ERROR, TASK_CREATED, Session, UnavailableError
@@ -23,7 +26,7 @@ from tests.support.asgi import AsgiValue, lifespan
 from tests.support.http_server import RestartableMcpServer, entry_point_app
 from tests.support.sessions import drain
 from tests.support.streams import OPEN_SUBSCRIPTION
-from tests.support.tasks import STREAM_ENDED, start_task
+from tests.support.tasks import STREAM_ENDED, ending_tasks, start_task
 from tests.support.unreachable import Unanswered
 
 _STOP_SIGNALS = (signal.SIGTERM, signal.SIGINT)
@@ -66,35 +69,37 @@ async def test_a_stop_ends_an_event_stream_and_still_answers_a_request_in_flight
         return server
 
     monkeypatch.setattr(Instance, "create", staticmethod(create))
-    mcp = RestartableMcpServer()
-    await mcp.start(entry_point_app(monkeypatch))
-    try:
-        with (
-            tolerate_unclosed_push_stream(),
-            telemetry.ExpectedOutcomes((STREAM_ENDED,)),
-        ):
-            async with (
-                asyncio.timeout(EVENT_TIMEOUT),
-                Session(
-                    lambda: Session.http(mcp.url, EventsClientExtension()), attempts=1
-                ) as session,
-                Session.http(mcp.url) as client,
+    async with ending_tasks(server):
+        mcp = RestartableMcpServer()
+        await mcp.start(entry_point_app(monkeypatch))
+        try:
+            with (
+                tolerate_unclosed_push_stream(),
+                telemetry.ExpectedOutcomes((STREAM_ENDED,)),
             ):
-                feed = await session.follow(TASK_CREATED)
-                following = asyncio.create_task(drain(aiter(feed)))
-                await feed.wait_active()
-                task = await start_task(client)
-                held.hold("tasks/get")
-                reading = asyncio.create_task(task.status())
-                _ = await held.held.wait()
-                signal.raise_signal(signum)
-                await mcp.drain()
-                [loss] = await asyncio.gather(following, return_exceptions=True)
-                read_was_open = not reading.done()
-                held.release()
-                status = await reading
-    finally:
-        await mcp.stop()
+                async with (
+                    asyncio.timeout(EVENT_TIMEOUT),
+                    Session(
+                        lambda: Session.http(mcp.url, EventsClientExtension()),
+                        attempts=1,
+                    ) as session,
+                    Session.http(mcp.url) as client,
+                ):
+                    feed = await session.follow(TASK_CREATED)
+                    following = asyncio.create_task(drain(aiter(feed)))
+                    await feed.wait_active()
+                    task = await start_task(client)
+                    held.hold("tasks/get")
+                    reading = asyncio.create_task(task.status())
+                    _ = await held.held.wait()
+                    signal.raise_signal(signum)
+                    await mcp.drain()
+                    [loss] = await asyncio.gather(following, return_exceptions=True)
+                    read_was_open = not reading.done()
+                    held.release()
+                    status = await reading
+        finally:
+            await mcp.stop()
     assert isinstance(loss, UnavailableError)
     assert read_was_open
     assert status.status == "working"
@@ -149,17 +154,22 @@ async def test_a_refused_event_stream_is_answered_with_its_error(
 ) -> None:
     mcp = RestartableMcpServer()
     await mcp.start(entry_point_app(monkeypatch))
+
+    async def refusal(client: Client[StreamableHttpTransport]) -> str:
+        with pytest.raises(MCP_ERROR, match="Unknown event") as refused:
+            await drain(aiter(OPEN_SUBSCRIPTION(client, "no.such.event")))
+        return refused.value.error.message
+
     try:
         with tolerate_unclosed_push_stream():
             async with (
                 asyncio.timeout(EVENT_TIMEOUT),
                 Session.http(mcp.url, EventsClientExtension()) as client,
             ):
-                with pytest.raises(MCP_ERROR, match="Unknown event") as refused:
-                    await drain(aiter(OPEN_SUBSCRIPTION(client, "no.such.event")))
+                message = await refusal(client)
     finally:
         await mcp.stop()
-    assert refused.value.error.message == "Unknown event: no.such.event"
+    assert message == "Unknown event: no.such.event"
 
 
 @pytest.mark.asyncio
@@ -178,6 +188,28 @@ async def test_the_signal_handlers_are_restored_when_the_lifespan_ends(
         wrapped != original for wrapped, original in zip(during, before, strict=True)
     )
     assert received == list(_STOP_SIGNALS)
+    assert after == before
+
+
+def test_a_forced_exit_leaves_the_prior_signal_handlers_in_place(
+    monkeypatch: pytest.MonkeyPatch, received: list[int]
+) -> None:
+    server = uvicorn.Server(uvicorn.Config(entry_point_app(monkeypatch)))
+    before = [signal.getsignal(signum) for signum in _STOP_SIGNALS]
+
+    async def force_the_exit() -> None:
+        with server.capture_signals():
+            server.config.load()
+            running = LifespanOn(server.config)
+            async with asyncio.timeout(EVENT_TIMEOUT):
+                await running.startup()
+            signal.raise_signal(signal.SIGINT)
+            signal.raise_signal(signal.SIGINT)
+
+    asyncio.run(force_the_exit())
+    after = [signal.getsignal(signum) for signum in _STOP_SIGNALS]
+    assert server.force_exit
+    assert received == [signal.SIGINT, signal.SIGINT]
     assert after == before
 
 

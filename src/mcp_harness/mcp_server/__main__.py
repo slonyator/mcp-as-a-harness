@@ -171,7 +171,8 @@ class _EndStreamsOnStop:
 
         Uvicorn has installed its handlers by the time the lifespan starts. Only
         the main thread may replace them, and a signal without a Python handler
-        keeps its default action.
+        keeps its default action. After a forced exit Uvicorn restores the
+        process handlers before the lifespan is cancelled, and those stay.
         """
         if threading.current_thread() is not threading.main_thread():
             yield
@@ -192,8 +193,8 @@ class _EndStreamsOnStop:
         try:
             yield
         finally:
-            for signum, handler in replaced.items():
-                _ = signal.signal(signum, handler)
+            for signum in [s for s in replaced if signal.getsignal(s) is note]:
+                _ = signal.signal(signum, replaced[signum])
 
 
 def main() -> None:
