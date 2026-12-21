@@ -1,5 +1,6 @@
 """Shared MCP contract: task schemas, event payloads and protocol names."""
 
+from enum import StrEnum
 from typing import Annotated, Final, Literal, Self, final
 
 from fastmcp import Client
@@ -83,6 +84,22 @@ class TaskClaim(BaseModel):
 class _ClaimAnswer(BaseModel):
     is_error: Literal[False] = Field(default=False, alias="isError")
     claim: TaskClaim = Field(alias="structuredContent")
+
+
+class Refusal(StrEnum):
+    """Why the server refuses a hand-back, as its tool error text words it."""
+
+    NOT_WAITING = "not waiting"
+    CLAIMED_BY_ANOTHER = "claimed by another worker"
+
+    def text(self, task_id: str) -> str:
+        """Build the tool error text that refuses a hand-back of `task_id`."""
+        return f"task {task_id} is {self.value}"
+
+    @classmethod
+    def recognises(cls, text: str, task_id: str) -> bool:
+        """Whether `text` refuses a hand-back of `task_id` for any of the reasons."""
+        return text in (refusal.text(task_id) for refusal in cls)
 
 
 class TaskCreated(BaseModel):
