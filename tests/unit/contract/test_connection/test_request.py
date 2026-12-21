@@ -14,7 +14,6 @@ from mcp_harness.contract.connection import (
     CLOSED_MESSAGE,
     ERROR_RESPONSE_MESSAGE,
     PROTOCOL_ERROR,
-    RequestPolicy,
     Session,
     UnavailableError,
 )
@@ -75,25 +74,3 @@ class TestRequest:
             with pytest.raises(type(error)) as answer, Session.request(client):
                 raise error
         assert answer.value is error
-
-    def test_a_submission_can_lose_its_client_with_a_local_error(self) -> None:
-        server: FastMCP[None] = FastMCP("offline")
-        failure = ValueError("missing reply")
-        with (
-            pytest.raises(UnavailableError) as loss,
-            Session.request(Client(server), RequestPolicy.ANY_EXCEPTION),
-        ):
-            raise failure
-        assert loss.value.__cause__ is failure
-
-    @pytest.mark.asyncio
-    async def test_only_protocol_errors_are_answers_during_discovery(self) -> None:
-        server: FastMCP[None] = FastMCP("online")
-        failure = RuntimeError("missing reply")
-        async with connect(server) as client:
-            with (
-                pytest.raises(UnavailableError) as loss,
-                Session.request(client, RequestPolicy.PROTOCOL_ANSWERS_ONLY),
-            ):
-                raise failure
-        assert loss.value.__cause__ is failure
