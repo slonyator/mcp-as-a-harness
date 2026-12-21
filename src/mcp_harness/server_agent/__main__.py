@@ -18,6 +18,7 @@ from mcp_harness.contract import (
     COMPLETE_TASK,
     FAIL_TASK,
     PROTOCOL_ERROR,
+    Refusal,
     Session,
     UnavailableError,
 )
@@ -33,7 +34,7 @@ EXPECTED_OUTCOMES: Final = (
         for outcome in (
             telemetry.Outcome(
                 name=f"tools/call {tool}",
-                message="task .+ is (not waiting|claimed by another worker)",
+                message=Refusal.pattern(),
             ),
             telemetry.Outcome(
                 name=f"tools/call {tool}", code="-32000", raised=(PROTOCOL_ERROR,)

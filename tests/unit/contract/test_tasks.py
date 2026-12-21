@@ -1,4 +1,5 @@
 import asyncio
+import re
 from collections.abc import Sequence
 from typing import final, override
 
@@ -23,6 +24,7 @@ from mcp_harness.contract import (
     TASK_FAILED,
     Instructions,
     Payload,
+    Refusal,
     Revision,
     Subscription,
     TaskCancelled,
@@ -267,6 +269,50 @@ class TestAsk:
         async with connect(instance) as client:
             with pytest.raises(ValidationError):
                 _ = await TaskClaim.ask(client, "t1", "worker-a", seconds=EVENT_TIMEOUT)
+
+
+class TestText:
+    @pytest.mark.parametrize(
+        ("refusal", "text"),
+        [
+            (Refusal.NOT_WAITING, "task a1 is not waiting"),
+            (Refusal.CLAIMED_BY_ANOTHER, "task a1 is claimed by another worker"),
+        ],
+    )
+    def test_names_the_task_and_the_reason(self, refusal: Refusal, text: str) -> None:
+        assert refusal.text("a1") == text
+
+
+class TestRecognises:
+    @pytest.mark.parametrize("refusal", Refusal)
+    def test_recognises_the_text_of_each_refusal(self, refusal: Refusal) -> None:
+        assert Refusal.recognises(refusal.text("a1"), "a1")
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "Unknown tool: fail_task",
+            "task a2 is not waiting",
+            "task a1 is not waiting yet",
+        ],
+        ids=["unrelated", "other-task", "longer"],
+    )
+    def test_does_not_recognise_another_text(self, text: str) -> None:
+        assert not Refusal.recognises(text, "a1")
+
+
+class TestPattern:
+    @pytest.mark.parametrize("refusal", Refusal)
+    def test_matches_each_refusal_of_any_task(self, refusal: Refusal) -> None:
+        assert re.fullmatch(Refusal.pattern(), refusal.text("a1"))
+
+    @pytest.mark.parametrize(
+        "text",
+        ["Unknown tool: fail_task", "task a1 is not waiting yet"],
+        ids=["unrelated", "longer"],
+    )
+    def test_does_not_match_another_text(self, text: str) -> None:
+        assert not re.fullmatch(Refusal.pattern(), text)
 
 
 class TestIsAbsent:
