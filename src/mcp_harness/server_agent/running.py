@@ -57,10 +57,9 @@ EXPECTED_OUTCOMES: Final = (
 A server restart closes the task.created stream, and the listener resumes. A
 claim whose answer runs out of time is claimed again on a new session. A
 hand-back the server rejects as no longer waiting or claimed by another
-worker, or that is cut, refused or
-runs out of time, is logged and skipped. A run that fails with a caught type is
-handed back as a failure and logged once, so the spans of its selection and of
-its run are no error.
+worker, or that is cut, refused or runs out of time, is logged and skipped. A
+run that fails with a caught type is handed back as a failure and logged once,
+so the spans of its selection and of its run are no error.
 """
 
 
@@ -75,7 +74,7 @@ class Connect[TransportT: ClientTransport](Protocol):
 
 
 @final
-class Running[TransportT: ClientTransport]:
+class Loop[TransportT: ClientTransport]:
     """Listen until the process is told to stop with SIGTERM.
 
     The session connects with the Events and Skills extensions through

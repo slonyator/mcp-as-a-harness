@@ -8,7 +8,7 @@ from logfire.testing import CaptureLogfire
 
 from mcp_harness.contract import UnavailableError
 from mcp_harness.mcp_server import Instance
-from mcp_harness.server_agent.running import Running
+from mcp_harness.server_agent.running import Loop
 from tests.conftest import EVENT_TIMEOUT, tolerate_unclosed_push_stream
 from tests.spans import ERROR_LEVEL, error_records, exception_types, logs
 from tests.support.client import INFO, wait_for_logs
@@ -24,11 +24,9 @@ class TestRun:
     async def test_sigterm_stops_the_listener_once(
         self, capfire: CaptureLogfire
     ) -> None:
-        running = Running(
-            served(Instance.create()), RecordingModel().worker(), attempts=1
-        )
+        loop = Loop(served(Instance.create()), RecordingModel().worker(), attempts=1)
         with tolerate_unclosed_push_stream():
-            listening = asyncio.create_task(running.run())
+            listening = asyncio.create_task(loop.run())
             await wait_for_logs(capfire, SUBSCRIBED, 2)
             signal.raise_signal(signal.SIGTERM)
             signal.raise_signal(signal.SIGTERM)
@@ -42,9 +40,9 @@ class TestRun:
     async def test_a_failed_listener_is_logged_once_and_propagates(
         self, capfire: CaptureLogfire
     ) -> None:
-        running = Running(served(down_server()), RecordingModel().worker(), attempts=1)
+        loop = Loop(served(down_server()), RecordingModel().worker(), attempts=1)
         with pytest.raises(UnavailableError):
-            await running.run()
+            await loop.run()
         [failed] = logs(capfire, "event agent failed")
         attributes = failed.attributes or {}
         assert attributes["logfire.level_num"] == ERROR_LEVEL

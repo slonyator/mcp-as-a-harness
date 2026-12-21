@@ -27,7 +27,7 @@ from mcp_harness.contract import (
     TaskCreated,
 )
 from mcp_harness.mcp_server import Instance
-from mcp_harness.server_agent.running import Running
+from mcp_harness.server_agent.running import Loop
 from tests.conftest import EVENT_TIMEOUT, connect, listen, tolerate_unclosed_push_stream
 from tests.spans import descends_from, error_records, finished, logs, span_context
 from tests.support.asgi import serving
@@ -103,12 +103,12 @@ async def event_agent(
     left behind are released while the caller's tolerance of unclosed push
     streams is still in place.
     """
-    running = Running(served(server), model.worker(hold), attempts=1)
+    loop = Loop(served(server), model.worker(hold), attempts=1)
     token = attach(Context())
     try:
         with logfire.span("unrelated listener context"):
             listening = asyncio.create_task(
-                running.run(), context=None if ambient else TaskContext()
+                loop.run(), context=None if ambient else TaskContext()
             )
     finally:
         detach(token)

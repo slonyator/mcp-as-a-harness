@@ -24,7 +24,7 @@ from pydantic_ai.messages import (
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from mcp_harness.contract import TASK_CREATED, Session, TaskResult
-from mcp_harness.server_agent.running import Connect, Running
+from mcp_harness.server_agent.running import Connect, Loop
 from mcp_harness.server_agent.tasks import Worker
 from tests.conftest import EVENT_TIMEOUT, InMemoryClient, listen
 from tests.spans import finished
@@ -276,15 +276,15 @@ async def event_agent(
     `connect` replaces the connection the session opens, so a test can count and
     recognise the worker's clients.
     """
-    running = Running(partial(connect or Session.http, mcp.url), worker, attempts=100)
-    running_listener = asyncio.create_task(running.run())
+    loop = Loop(partial(connect or Session.http, mcp.url), worker, attempts=100)
+    loop_listener = asyncio.create_task(loop.run())
     try:
         yield
     finally:
-        _ = running_listener.cancel()
+        _ = loop_listener.cancel()
         with pytest.raises(asyncio.CancelledError):
             async with asyncio.timeout(EVENT_TIMEOUT):
-                await running_listener
+                await loop_listener
 
 
 async def started(mcp: RestartableMcpServer, description: str) -> str:

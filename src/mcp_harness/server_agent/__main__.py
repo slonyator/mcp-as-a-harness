@@ -9,7 +9,7 @@ from pydantic_ai.exceptions import UserError
 
 from mcp_harness import telemetry
 from mcp_harness.contract import Session, UnavailableError
-from mcp_harness.server_agent.running import Running
+from mcp_harness.server_agent.running import Loop
 from mcp_harness.server_agent.settings import InvalidError, Settings
 from mcp_harness.server_agent.tasks import Worker
 
@@ -30,13 +30,13 @@ def main() -> None:
         model=settings.model,
         attempts=settings.connect_attempts,
     )
-    running = Running(
+    loop = Loop(
         partial(Session.http, settings.mcp_url),
         worker,
         attempts=settings.connect_attempts,
     )
     try:
-        asyncio.run(running.run())
+        asyncio.run(loop.run())
     except UnavailableError as error:
         raise SystemExit(str(error)) from error
     finally:
