@@ -24,9 +24,9 @@ from pydantic import TypeAdapter
 from mcp_harness import telemetry
 from mcp_harness.client import gateway
 from mcp_harness.client.api import App
-from mcp_harness.client.gateway import LOST_TASK, Snapshot
+from mcp_harness.client.gateway import LOST_TASK, ServerError, Snapshot
 from mcp_harness.client.routes import Receipt
-from mcp_harness.contract import PROCESS_TASK, PROTOCOL_ERROR, Session
+from mcp_harness.contract import PROCESS_TASK, Session
 from mcp_harness.mcp_server import Instance
 from mcp_harness.mcp_server import __main__ as server_entry
 from tests.conftest import EVENT_TIMEOUT, tolerate_unclosed_push_stream
@@ -340,7 +340,7 @@ async def test_another_invalid_params_error_on_a_status_read_stays_an_error(
                     mcp, served, capfire, "Rejected."
                 )
                 rejecting.armed = True
-                with pytest.raises(PROTOCOL_ERROR, match="bad params for test"):
+                with pytest.raises(ServerError, match="bad params for test"):
                     _ = await get(served, f"/tasks/{task_id}")
     spans = not_found_spans(capfire)
     assert len(spans) == 3

@@ -269,4 +269,4 @@ async def test_a_servers_own_poll_error_ends_the_task_failed_with_one_frame(
     assert len(polls.seconds) == polled_at_the_end
     [span] = logs(capfire, WAIT_SPAN)
     assert span.status.status_code is StatusCode.ERROR
-    assert exception_types(span) == ["mcp.shared.exceptions.MCPError"]
+    assert exception_types(span) == ["mcp_harness.client.gateway.ServerError"]

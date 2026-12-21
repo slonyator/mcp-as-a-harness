@@ -5,20 +5,25 @@ has an outcome; that outcome is stored, logged and published to the open streams
 """
 
 import asyncio
-from collections.abc import AsyncGenerator, Callable
+from collections.abc import AsyncGenerator
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, suppress
 from typing import final
 
 import anyio
 import logfire
-from fastmcp.exceptions import ToolError
 from opentelemetry import context, trace
 from opentelemetry.trace import SpanContext
 
 from mcp_harness.client.broadcast import Subscribers
-from mcp_harness.client.gateway import NotFoundError, Snapshot, TaskServer
+from mcp_harness.client.gateway import (
+    NotFoundError,
+    ServerError,
+    Snapshot,
+    StartRefusedError,
+    TaskServer,
+)
 from mcp_harness.client.review import Accepted, Reviewer, RevisionRequested, Verdict
-from mcp_harness.contract import PROTOCOL_ERROR, TaskResult, UnavailableError
+from mcp_harness.contract import TaskResult, UnavailableError
 
 
 class StoppedError(Exception):
@@ -244,13 +249,16 @@ class Coordinator:
                 await self._server.cancel(work.revision_id)
                 return self._cancelled(work.revision_id)
             return await self._followed(work.revision_id)
-        except (UnavailableError, NotFoundError, ToolError, PROTOCOL_ERROR) as error:
+        except (
+            UnavailableError,
+            NotFoundError,
+            ServerError,
+            StartRefusedError,
+        ) as error:
             return self._failed(task_id, self._reason(error))
 
     async def _followed(self, task_id: str) -> Snapshot:
-        return await self._server.follow(
-            task_id, lost=self._lost(task_id), woken=self._woken(task_id)
-        )
+        return await self._server.follow(task_id)
 
     @staticmethod
     def _revision_failed(task_id: str, revision_id: str | None, reason: str) -> None:
@@ -280,17 +288,3 @@ class Coordinator:
     @staticmethod
     def _failed(task_id: str, error: str) -> Snapshot:
         return Snapshot(task_id=task_id, status="failed", error=error)
-
-    @staticmethod
-    def _woken(task_id: str) -> Callable[[str], None]:
-        def log(event_type: str) -> None:
-            logfire.info("task woken {task_id}", task_id=task_id, event_type=event_type)
-
-        return log
-
-    @staticmethod
-    def _lost(task_id: str) -> Callable[[Exception], None]:
-        def log(_error: Exception) -> None:
-            logfire.warning("task connection lost {task_id}", task_id=task_id)
-
-        return log
