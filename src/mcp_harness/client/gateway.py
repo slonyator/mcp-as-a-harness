@@ -301,12 +301,17 @@ class TaskServer:
                     wake.event.clear()
                 status = await self._polled(task_id, lost)
         except NotFoundError:
-            return Snapshot(task_id=task_id, status="failed", error=LOST_TASK)
+            return self._given_up(task_id, LOST_TASK)
         except UnavailableError:
-            return Snapshot(task_id=task_id, status="failed", error=UNREACHABLE)
+            return self._given_up(task_id, UNREACHABLE)
         finally:
             del self._wakes[task_id]
         return snapshot
+
+    @staticmethod
+    def _given_up(task_id: str, reason: str) -> Snapshot:
+        logfire.warning("task given up {task_id}", task_id=task_id, reason=reason)
+        return Snapshot(task_id=task_id, status="failed", error=reason)
 
     @asynccontextmanager
     async def listening(self) -> AsyncGenerator[None]:
