@@ -2,6 +2,7 @@
 
 import asyncio
 import signal
+import time
 
 import pytest
 from fastmcp_events import EventsClientExtension
@@ -9,8 +10,15 @@ from logfire.testing import CaptureLogfire
 from mcp.types import INVALID_PARAMS
 
 from mcp_harness import telemetry
-from mcp_harness.contract import TASK_CREATED, Session
+from mcp_harness.contract import (
+    TASK_COMPLETED,
+    TASK_CREATED,
+    TASK_FAILED,
+    Session,
+    UnavailableError,
+)
 from mcp_harness.contract.connection import MCP_ERROR
+from tests.conftest import tolerate_unclosed_push_stream
 from tests.spans import error_records
 from tests.support.ports import free_port
 from tests.support.service_process import (
@@ -20,7 +28,11 @@ from tests.support.service_process import (
     service_process,
     stopped,
 )
-from tests.support.tasks import known_by_id, start_task
+from tests.support.sessions import drain
+from tests.support.tasks import STREAM_ENDED, known_by_id, start_task
+
+_GRACE_SECONDS = 2.0
+"""How long FastMCP lets Uvicorn wait for open requests before it cancels them."""
 
 
 @pytest.mark.asyncio
@@ -86,3 +98,51 @@ async def test_mcp_server_flushes_after_closing_an_open_event_stream(
     assert [
         fields[1:4] for fields in exported if fields[0] == "MCP server stopped"
     ] == [["INTERNAL", "False", "9"]]
+
+
+@pytest.mark.asyncio
+async def test_mcp_server_ends_event_streams_left_open_without_waiting_for_its_grace(
+    capfire: CaptureLogfire,
+) -> None:
+    port = free_port()
+    url = f"http://127.0.0.1:{port}/mcp"
+    with tolerate_unclosed_push_stream(), telemetry.ExpectedOutcomes((STREAM_ENDED,)):
+        async with (
+            service_process("mcp", port) as process,
+            asyncio.timeout(READY_SECONDS),
+            Session(
+                lambda: Session.http(url, EventsClientExtension()), attempts=1
+            ) as session,
+            Session.http(url) as client,
+        ):
+            feeds = [
+                await session.follow(event_type)
+                for event_type in (TASK_CREATED, TASK_COMPLETED, TASK_FAILED)
+            ]
+            following = [asyncio.create_task(drain(aiter(feed))) for feed in feeds]
+            for feed in feeds:
+                await feed.wait_active()
+            task = await start_task(client)
+            status = await task.status()
+            signalled = time.monotonic()
+            process.send_signal(signal.SIGTERM)
+            lines = await stopped(process)
+            elapsed = time.monotonic() - signalled
+            losses = await asyncio.gather(*following, return_exceptions=True)
+    records = [
+        line.removeprefix(EXPORT).split(" | ") for line in exported_before_flush(lines)
+    ]
+    assert status.status == "working"
+    assert [
+        line
+        for line in lines
+        if line.startswith("ERROR") or "Exception in ASGI application" in line
+    ] == []
+    assert elapsed < _GRACE_SECONDS
+    assert process.returncode == -signal.SIGTERM
+    assert [type(loss) for loss in losses] == [UnavailableError] * 3
+    assert [fields[1:3] for fields in records if fields[0] == "events/stream"] == [
+        ["SERVER", "False"]
+    ] * 3
+    assert [fields[0] for fields in records][-1] == "MCP server stopped"
+    assert error_records(capfire) == []

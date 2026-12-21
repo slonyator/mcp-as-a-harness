@@ -1,10 +1,17 @@
 """Serve the MCP server over Streamable HTTP."""
 
 import asyncio
+import contextlib
 import os
+import signal
+import threading
+from collections.abc import Generator
+from types import FrameType
 from typing import Final, cast, final
 
 import logfire
+from mcp.shared.inbound import MCP_METHOD_HEADER
+from starlette.datastructures import Headers
 from starlette.middleware import Middleware
 from starlette.responses import Response
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -23,6 +30,8 @@ EXPECTED_OUTCOMES: Final = (
     ),
 )
 """A status read or a cancel of an unknown Task is the client's miss."""
+STREAM_METHOD: Final = "events/stream"
+STOP_SIGNALS: Final = (signal.SIGTERM, signal.SIGINT)
 
 
 @final
@@ -73,6 +82,121 @@ class _AnswerHealthProbe:
         await self._app(scope, receive, send)
 
 
+@final
+class _Stream:
+    """One event stream's channels, which report a disconnect on a stop."""
+
+    def __init__(self, receive: Receive, send: Send, stopping: asyncio.Event) -> None:
+        """Wrap the channels of a request; `stopping` is set when the server stops."""
+        self._receive = receive
+        self._send = send
+        self._stopping = stopping
+        self._opened = asyncio.Event()
+
+    async def receive(self) -> Message:
+        """The client's next message, or a disconnect once an open stream must end."""
+        receiving = asyncio.create_task(self._received())
+        stopped = asyncio.create_task(self._stopped())
+        either = asyncio.Event()
+
+        def wake(_task: asyncio.Task[Message]) -> None:
+            either.set()
+
+        receiving.add_done_callback(wake)
+        stopped.add_done_callback(wake)
+        try:
+            _ = await either.wait()
+            return (receiving if receiving.done() else stopped).result()
+        finally:
+            _ = receiving.cancel()
+            _ = stopped.cancel()
+
+    async def send(self, message: Message) -> None:
+        """Send a message, noting whether the response is left open."""
+        await self._send(message)
+        starts = cast("str", message["type"]) == "http.response.start"
+        if starts or cast("bool", message.get("more_body", False)):
+            self._opened.set()
+        else:
+            self._opened.clear()
+
+    async def finish(self) -> None:
+        """End the body of a response the app left open."""
+        if self._opened.is_set():
+            last: Message = {"type": "http.response.body", "more_body": False}
+            await self._send(last)
+
+    async def _received(self) -> Message:
+        return await self._receive()
+
+    async def _stopped(self) -> Message:
+        _ = await self._opened.wait()
+        _ = await self._stopping.wait()
+        return {"type": "http.disconnect"}
+
+
+@final
+class _EndStreamsOnStop:
+    """End the open event streams as soon as a signal stops the server.
+
+    Uvicorn waits for open requests before it tells the app to shut down, and an
+    event stream never finishes on its own. Left open, it would be cancelled
+    when the graceful timeout expires. Every other request keeps that time.
+    """
+
+    def __init__(self, app: ASGIApp) -> None:
+        """Wrap the app whose event streams are ended."""
+        self._app = app
+        self._stopping = asyncio.Event()
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        """Forward the call, ending an event stream when the server stops."""
+        kind = cast("str", scope["type"])
+        if kind == "lifespan":
+            with self._noting_signals():
+                await self._app(scope, receive, send)
+        elif (
+            kind == "http"
+            and Headers(scope=scope).get(MCP_METHOD_HEADER) == STREAM_METHOD
+        ):
+            stream = _Stream(receive, send, self._stopping)
+            await self._app(scope, stream.receive, stream.send)
+            await stream.finish()
+        else:
+            await self._app(scope, receive, send)
+
+    @contextlib.contextmanager
+    def _noting_signals(self) -> Generator[None]:
+        """Note a stop signal, then handle it as before, until the lifespan ends.
+
+        Uvicorn has installed its handlers by the time the lifespan starts. Only
+        the main thread may replace them, and a signal without a Python handler
+        keeps its default action. After a forced exit Uvicorn restores the
+        process handlers before the lifespan is cancelled, and those stay.
+        """
+        if threading.current_thread() is not threading.main_thread():
+            yield
+            return
+        loop = asyncio.get_running_loop()
+        replaced = {
+            signum: handler
+            for signum in STOP_SIGNALS
+            if not isinstance(handler := signal.getsignal(signum), int | None)
+        }
+
+        def note(signum: int, frame: FrameType | None) -> None:
+            _ = loop.call_soon_threadsafe(self._stopping.set)
+            replaced[signal.Signals(signum)](signum, frame)
+
+        for signum in replaced:
+            _ = signal.signal(signum, note)
+        try:
+            yield
+        finally:
+            for signum in [s for s in replaced if signal.getsignal(s) is note]:
+                _ = signal.signal(signum, replaced[signum])
+
+
 def main() -> None:
     """Configure telemetry, then serve Streamable HTTP until stopped."""
     service = telemetry.Service("mcp-server", distributed_tracing=True)
@@ -82,6 +206,7 @@ def main() -> None:
     middleware = [
         Middleware(_DrainOnLifespan, service=service),
         Middleware(_AnswerHealthProbe),
+        Middleware(_EndStreamsOnStop),
     ]
     logfire.info(
         "MCP server starting",
