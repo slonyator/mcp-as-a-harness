@@ -39,6 +39,11 @@ def main() -> None:
     )
     try:
         App(connect, url, model, attempts=attempts).serve(host, port)
+    except SystemExit:
+        logfire.error(
+            "client agent failed to serve on {host}:{port}", host=host, port=port
+        )
+        raise
     finally:
         service.flush()
 

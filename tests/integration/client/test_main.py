@@ -6,6 +6,7 @@ import pytest
 import uvicorn
 from fastapi import FastAPI
 from fastmcp.client.transports import ClientTransport
+from logfire.testing import CaptureLogfire
 from mcp.client.extension import ClientExtension
 from pydantic import BaseModel, InstanceOf, TypeAdapter
 
@@ -13,6 +14,7 @@ from mcp_harness.client import __main__ as entry
 from mcp_harness.client.api import App
 from mcp_harness.contract import Session
 from mcp_harness.telemetry import Service
+from tests.spans import ERROR_LEVEL, logs
 
 type Call = tuple[str | int | None, ...]
 MODEL = "openai:gpt-test"
@@ -22,6 +24,7 @@ VARIABLES = (
     "CLIENT_HOST",
     "CLIENT_PORT",
 )
+SERVE_FAILED: Final = "client agent failed to serve on {host}:{port}"
 
 
 class ServerConfig(BaseModel):
@@ -115,7 +118,7 @@ def record(monkeypatch: pytest.MonkeyPatch) -> list[Call]:
 
 
 def test_main_serves_the_instrumented_app_with_defaults(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, capfire: CaptureLogfire
 ) -> None:
     monkeypatch.setenv("MODEL", MODEL)
     calls = record(monkeypatch)
@@ -130,6 +133,7 @@ def test_main_serves_the_instrumented_app_with_defaults(
         ("run", "127.0.0.1", 8001, 5),
         ("flush",),
     ]
+    assert logs(capfire, SERVE_FAILED) == []
 
 
 def test_main_reads_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -173,7 +177,7 @@ def test_main_module_entry_point(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_main_flushes_when_the_server_fails_to_start(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, capfire: CaptureLogfire
 ) -> None:
     monkeypatch.setenv("MODEL", MODEL)
     calls = record(monkeypatch)
@@ -187,3 +191,7 @@ def test_main_flushes_when_the_server_fails_to_start(
     with pytest.raises(SystemExit):
         entry.main()
     assert calls[-1] == ("flush",)
+    [failure] = logs(capfire, SERVE_FAILED)
+    attributes = failure.attributes or {}
+    assert attributes["logfire.level_num"] == ERROR_LEVEL
+    assert (attributes["host"], attributes["port"]) == ("127.0.0.1", 8001)
