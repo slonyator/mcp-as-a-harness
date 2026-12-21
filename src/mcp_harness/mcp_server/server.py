@@ -47,6 +47,7 @@ from mcp_harness.contract import (
     TASK_CREATED,
     TASK_FAILED,
     NonEmptyStr,
+    Refusal,
     Revision,
     TaskCancelled,
     TaskClaim,
@@ -448,7 +449,7 @@ class Instance:
             claimant=claimant,
             outcome="not_waiting",
         )
-        return ToolResult(content=f"task {task_id} is not waiting", is_error=True)
+        return ToolResult(content=Refusal.NOT_WAITING.text(task_id), is_error=True)
 
     @staticmethod
     def _claimed_by_another(
@@ -462,7 +463,7 @@ class Instance:
             outcome="taken",
         )
         return ToolResult(
-            content=f"task {task_id} is claimed by another worker", is_error=True
+            content=Refusal.CLAIMED_BY_ANOTHER.text(task_id), is_error=True
         )
 
     @staticmethod
