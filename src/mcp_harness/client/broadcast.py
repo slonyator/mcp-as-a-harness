@@ -113,26 +113,15 @@ class Waits:
         """Settle the Task, in a trace of its own linked to `link`.
 
         The scope sits inside the span, so ending the wait ends the span
-        without an error. An unexpected error ends the Task failed with one
-        frame and stays on the span as an error.
+        without an error. An unexpected error passes through after the outcome
+        is reported, and stays on the span as an error.
         """
         _ = context.attach(context.Context())
         with logfire.span(
             "task wait {task_id}", task_id=task_id, _links=[(link, None)]
         ):
             with scope:
-                try:
-                    snapshot = await coordinator.settle(task_id)
-                except Exception as error:
-                    self._report(
-                        Snapshot(
-                            task_id=task_id,
-                            status="failed",
-                            error=str(error) or type(error).__name__,
-                        )
-                    )
-                    raise
-                self._report(snapshot)
+                await coordinator.settle(task_id, self._report)
             if scope.cancelled_caught:
                 logfire.warning("task wait stopped {task_id}", task_id=task_id)
 
