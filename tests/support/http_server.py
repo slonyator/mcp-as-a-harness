@@ -136,4 +136,6 @@ async def serve_holding(mcp: RestartableMcpServer) -> Unanswered:
 def deployed_app(server: FastMCP[None] | None = None) -> Starlette:
     """The HTTP app the MCP server is deployed as, around `server` or a new one."""
     service = telemetry.Service("mcp-server", distributed_tracing=True)
-    return Deployment.app(server or Instance.create(), service)
+    return (server or Instance.create()).http_app(
+        path=Deployment.PATH, middleware=Deployment.middleware(service)
+    )

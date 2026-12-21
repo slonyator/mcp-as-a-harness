@@ -9,9 +9,7 @@ from types import FrameType
 from typing import Final, cast, final
 
 import logfire
-from fastmcp import FastMCP
 from mcp.shared.inbound import MCP_METHOD_HEADER
-from starlette.applications import Starlette
 from starlette.datastructures import Headers
 from starlette.middleware import Middleware
 from starlette.responses import Response
@@ -201,10 +199,3 @@ class Deployment:
             Middleware(_AnswerHealthProbe),
             Middleware(_EndStreamsOnStop),
         ]
-
-    @staticmethod
-    def app(server: FastMCP[None], service: telemetry.Service) -> Starlette:
-        """The HTTP app of `server`, with the layers it is deployed with."""
-        return server.http_app(
-            path=Deployment.PATH, middleware=Deployment.middleware(service)
-        )

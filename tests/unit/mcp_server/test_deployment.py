@@ -9,6 +9,8 @@ import httpx2
 import pytest
 from fastmcp import FastMCP
 from logfire.testing import CaptureLogfire
+from opentelemetry.sdk.trace import ReadableSpan
+from starlette.applications import Starlette
 
 from mcp_harness import telemetry
 from mcp_harness.mcp_server import Instance
@@ -67,21 +69,24 @@ async def stop_flushing_first(
     return before_release, forwarded
 
 
+def layered(server: FastMCP[None]) -> Starlette:
+    return server.http_app(
+        path=Deployment.PATH, middleware=Deployment.middleware(service())
+    )
+
+
+def own_attributes(record: ReadableSpan) -> list[str]:
+    return [
+        name
+        for name in dict(record.attributes or {})
+        if not name.startswith(("code.", "logfire."))
+    ]
+
+
 class TestMiddleware:
     @pytest.mark.asyncio
-    async def test_layers_an_app_that_answers_a_health_probe(self) -> None:
-        app = Instance.create().http_app(
-            path=Deployment.PATH, middleware=Deployment.middleware(service())
-        )
-        answer = await probe(app)
-        assert answer.status_code == httpx2.codes.OK
-        assert answer.content == b'{"status":"ok"}'
-
-
-class TestApp:
-    @pytest.mark.asyncio
     async def test_answers_a_health_probe_itself(self, capfire: CaptureLogfire) -> None:
-        answer = await probe(Deployment.app(Instance.create(), service()))
+        answer = await probe(layered(Instance.create()))
         assert answer.status_code == httpx2.codes.OK
         assert answer.headers["content-type"] == "application/json"
         assert answer.content == b'{"status":"ok"}'
@@ -93,12 +98,13 @@ class TestApp:
     async def test_flushes_telemetry_before_the_shutdown_acknowledgment(
         self, monkeypatch: pytest.MonkeyPatch, capfire: CaptureLogfire
     ) -> None:
-        app = Deployment.app(Instance.create(), service())
+        app = layered(Instance.create())
         before, forwarded = await stop_flushing_first(app, monkeypatch)
         assert [message["type"] for message in before] == ["lifespan.startup.complete"]
         assert forwarded[-1]["type"] == "lifespan.shutdown.complete"
         [stop] = logs(capfire, "MCP server stopped")
         assert (stop.attributes or {})["logfire.level_num"] == 9
+        assert own_attributes(stop) == []
 
     @pytest.mark.asyncio
     async def test_flushes_before_acknowledging_a_failed_shutdown(
@@ -110,9 +116,15 @@ class TestApp:
             msg = "teardown-marker"
             raise RuntimeError(msg)
 
-        app = Deployment.app(FastMCP("failing", lifespan=failing), service())
+        app = layered(FastMCP("failing", lifespan=failing))
         before, forwarded = await stop_flushing_first(app, monkeypatch)
         assert [message["type"] for message in before] == ["lifespan.startup.complete"]
         assert forwarded[-1]["type"] == "lifespan.shutdown.failed"
         [stop] = logs(capfire, "MCP server shutdown failed")
         assert (stop.attributes or {})["logfire.level_num"] == 13
+        assert own_attributes(stop) == []
+        assert [
+            span.name
+            for span in finished(capfire, "")
+            if "teardown-marker" in f"{span.name} {dict(span.attributes or {})}"
+        ] == []
