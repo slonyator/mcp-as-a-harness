@@ -187,7 +187,7 @@ class _EndStreamsOnStop:
 
 @final
 class Deployment:
-    """The path, the layers and the app the MCP server is served as."""
+    """The path and the layers the MCP server is served with."""
 
     PATH: Final = "/mcp"
 
