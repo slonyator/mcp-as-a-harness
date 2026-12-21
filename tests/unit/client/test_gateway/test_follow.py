@@ -471,11 +471,9 @@ class TestFollow:
         assert snapshot == Snapshot(task_id=task_id, status="completed", result=RESULT)
 
     @pytest.mark.asyncio
-    async def test_raises_a_servers_own_error_as_itself(
-        self, capfire: CaptureLogfire
-    ) -> None:
+    async def test_raises_a_servers_own_error_as_itself(self) -> None:
         losses: list[Exception] = []
-        async with rejected_task(capfire, attempts=3) as (server, task_id, _):
+        async with rejected_task(attempts=3) as (server, task_id, _):
             with pytest.raises(PROTOCOL_ERROR, match="bad params for test"):
                 _ = await server.follow(task_id, lost=losses.append, woken=ignore_wake)
 

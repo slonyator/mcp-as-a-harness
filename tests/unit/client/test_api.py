@@ -92,7 +92,7 @@ class TestBuild:
             return connect(source)
 
         app = App(events_connect, source, "test", attempts=1).build()
-        async with serving(app) as served, ending_tasks(source, capfire):
+        async with serving(app) as served, ending_tasks(source):
             at_startup = events.copy()
             connected_at_startup = attribute_levels(
                 capfire, _CONNECTED, "logfire.level_num"

@@ -166,14 +166,12 @@ class TestStart:
 
 class TestRead:
     @pytest.mark.asyncio
-    async def test_reads_a_task_still_waiting_as_working(
-        self, capfire: CaptureLogfire
-    ) -> None:
+    async def test_reads_a_task_still_waiting_as_working(self) -> None:
         mcp = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
         async with (
             Session(lambda: connect(mcp), attempts=1) as session,
             connect(mcp),
-            ending_tasks(mcp, capfire),
+            ending_tasks(mcp),
         ):
             server = TaskServer(session)
             task_id = await server.start(TEXT)
@@ -254,10 +252,8 @@ class TestRead:
         assert task_reads(capfire) == []
 
     @pytest.mark.asyncio
-    async def test_another_invalid_params_error_is_raised_as_itself(
-        self, capfire: CaptureLogfire
-    ) -> None:
-        async with rejected_task(capfire) as (server, task_id, _):
+    async def test_another_invalid_params_error_is_raised_as_itself(self) -> None:
+        async with rejected_task() as (server, task_id, _):
             with pytest.raises(PROTOCOL_ERROR, match="bad params for test"):
                 _ = await server.read(task_id)
 
@@ -293,10 +289,8 @@ class TestCancel:
         ] == []
 
     @pytest.mark.asyncio
-    async def test_another_invalid_params_error_is_raised_as_itself(
-        self, capfire: CaptureLogfire
-    ) -> None:
-        async with rejected_task(capfire, method="tasks/cancel") as (
+    async def test_another_invalid_params_error_is_raised_as_itself(self) -> None:
+        async with rejected_task(method="tasks/cancel") as (
             server,
             task_id,
             rejecting,
@@ -315,7 +309,7 @@ class TestRevise:
         async with (
             Session(lambda: connect(mcp), attempts=1) as session,
             connect(mcp) as client,
-            ending_tasks(mcp, capfire),
+            ending_tasks(mcp),
         ):
             server = TaskServer(session)
             original = await server.start(TEXT)

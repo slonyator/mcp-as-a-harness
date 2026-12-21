@@ -110,7 +110,7 @@ class TestRunning:
         polls = FastPolls()
         mcp = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
         async with (
-            ending_tasks(mcp, capfire),
+            ending_tasks(mcp),
             following(mcp, polls) as (waits, _client),
         ):
             stream = waits.open()
@@ -289,7 +289,7 @@ class TestStart:
         async with (
             Session(lambda: connect(mcp), attempts=1) as session,
             connect(mcp),
-            ending_tasks(mcp, capfire),
+            ending_tasks(mcp),
         ):
             async with waits.running(
                 *coordinated(TaskServer(session, sleep=FastPolls()))

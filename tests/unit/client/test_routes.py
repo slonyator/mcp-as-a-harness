@@ -72,7 +72,7 @@ class TestCreate:
         app = app_on(server)
         async with (
             connect(server),
-            ending_tasks(server, capfire),
+            ending_tasks(server),
             serving(app) as served,
         ):
             response = await served.post_task({"text": "Summarize this text."})
@@ -91,7 +91,7 @@ class TestCreate:
         app = app_on(server)
         async with (
             connect(server) as subscriber,
-            ending_tasks(server, capfire),
+            ending_tasks(server),
             serving(app) as served,
         ):
             rejected = await served.post_task(payload)
@@ -108,13 +108,11 @@ class TestCreate:
 
 class TestRead:
     @pytest.mark.asyncio
-    async def test_get_task_reads_a_waiting_task_as_working(
-        self, capfire: CaptureLogfire
-    ) -> None:
+    async def test_get_task_reads_a_waiting_task_as_working(self) -> None:
         server = held_server()
         async with (
             connect(server),
-            ending_tasks(server, capfire),
+            ending_tasks(server),
             serving(app_on(server)) as served,
         ):
             task_id = await posted(served)
