@@ -1,8 +1,9 @@
 import asyncio
 import importlib.util
+import signal
 import threading
 from collections.abc import Callable, Iterable
-from types import TracebackType
+from types import FrameType, TracebackType
 from typing import Self, cast, final
 
 import httpx2
@@ -131,6 +132,44 @@ def test_module_runs_main_as_script(monkeypatch: pytest.MonkeyPatch) -> None:
     assert script.loader is not None
     script.loader.exec_module(importlib.util.module_from_spec(script))
     assert [call[0] for call in calls] == ["configure", "expect", "run"]
+
+
+@pytest.mark.parametrize("failure", [None, RuntimeError("the server failed")])
+def test_main_serves_with_the_default_interrupt_action_and_restores_the_handler(
+    monkeypatch: pytest.MonkeyPatch, failure: RuntimeError | None
+) -> None:
+    _ = record(monkeypatch)
+    serving: list[bool] = []
+
+    def run(
+        _self: FastMCP[None],
+        transport: str,
+        *,
+        host: str,
+        port: int,
+        path: str,
+        middleware: list[Middleware],
+    ) -> None:
+        _ = (transport, host, port, path, middleware)
+        serving.append(signal.getsignal(signal.SIGINT) is signal.SIG_DFL)
+        if failure is not None:
+            raise failure
+
+    def interrupted(_signum: int, _frame: FrameType | None) -> None:
+        """Stand in for the handler of the process that calls the entry point."""
+
+    monkeypatch.setattr("fastmcp.FastMCP.run", run)
+    raised: RuntimeError | None = None
+    previous = signal.signal(signal.SIGINT, interrupted)
+    try:
+        entry.main()
+    except RuntimeError as error:
+        raised = error
+    finally:
+        left = signal.signal(signal.SIGINT, previous)
+    assert serving == [True]
+    assert raised is failure
+    assert left is interrupted
 
 
 def record_timeout(monkeypatch: pytest.MonkeyPatch) -> list[float]:
