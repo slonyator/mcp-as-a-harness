@@ -35,6 +35,8 @@ from tests.support.asgi import serving
 from tests.support.client import (
     FastPolls,
     ScriptedReview,
+    healthy,
+    http_health,
     instrumentation_undone,
     request_spans,
     wait_for_logs,
@@ -121,7 +123,7 @@ def client_app(
 ) -> FastAPI:
     return App(
         lambda: connect(server),
-        server,
+        healthy,
         model,
         attempts=1,
         sleep=polls,
@@ -262,7 +264,7 @@ async def test_the_posted_text_reaches_the_task_unchanged(
                 connect=functools.partial(
                     Session.http, mcp.url, EventsClientExtension()
                 ),
-                url=mcp.url,
+                health=http_health(mcp.url),
                 model=ScriptedReview().model,
                 attempts=1,
                 sleep=FastPolls(),

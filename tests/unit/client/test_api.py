@@ -25,6 +25,7 @@ from tests.support.asgi import serving
 from tests.support.client import (
     INFO,
     ScriptedReview,
+    healthy,
     instrumentation_undone,
 )
 from tests.support.ports import free_port
@@ -91,7 +92,7 @@ class TestBuild:
             events.append("client connect")
             return connect(source)
 
-        app = App(events_connect, source, "test", attempts=1).build()
+        app = App(events_connect, healthy, "test", attempts=1).build()
         async with serving(app) as served, ending_tasks(source):
             at_startup = events.copy()
             connected_at_startup = attribute_levels(
@@ -123,7 +124,7 @@ class TestBuild:
             msg = "Client failed to connect: All connection attempts failed"
             raise RuntimeError(msg)
 
-        app = App(unreachable, Instance.create(), "test", attempts=2).build()
+        app = App(unreachable, healthy, "test", attempts=2).build()
         with pytest.raises(UnavailableError, match="after 2 attempts"):
             async with serving(app):
                 pytest.fail("started unexpectedly")
@@ -135,7 +136,7 @@ class TestBuild:
     async def test_openapi_lists_the_task_and_event_operations(self) -> None:
         server = Instance.create()
         app = App(
-            lambda: connect(server), server, ScriptedReview().model, attempts=1
+            lambda: connect(server), healthy, ScriptedReview().model, attempts=1
         ).build()
         async with serving(app) as served:
             response = await served.http.get("/openapi.json")
@@ -195,7 +196,7 @@ class TestServe:
             killed.append(received)
 
         server = Instance.create()
-        app = App(lambda: connect(server), server, "test", attempts=1)
+        app = App(lambda: connect(server), healthy, "test", attempts=1)
         port = free_port()
         previous = signal.signal(signal.SIGTERM, would_kill)
         try:

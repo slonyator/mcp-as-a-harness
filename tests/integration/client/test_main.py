@@ -1,3 +1,4 @@
+import asyncio
 import importlib.util
 import socket
 from contextlib import AbstractAsyncContextManager
@@ -13,7 +14,7 @@ from pydantic import BaseModel, InstanceOf, TypeAdapter
 
 from mcp_harness.client import __main__ as entry
 from mcp_harness.client.api import App
-from mcp_harness.contract import Session
+from mcp_harness.contract import Probe, Session
 from mcp_harness.mcp_server import Instance
 from mcp_harness.telemetry import Service
 from tests.conftest import InMemoryClient, connect, tolerate_unclosed_push_stream
@@ -59,17 +60,27 @@ class ReviewerRecorder:
         self.created.append(model)
 
 
+class ProbeRecorder:
+    def __init__(self) -> None:
+        self.urls: list[str] = []
+
+    async def __call__(self, url: str, _timeout_seconds: float) -> None:
+        self.urls.append(url)
+
+
 def record_app(monkeypatch: pytest.MonkeyPatch, calls: list[Call]) -> None:
     """Record how the app is built, instrumented and run."""
     built: list[FastAPI] = []
     reviewers = ReviewerRecorder()
     build = App[ClientTransport].build
+    probes = ProbeRecorder()
 
     def recording_build(self: App[ClientTransport]) -> FastAPI:
         _ = self.reviewer()
+        asyncio.run(self.health())
         created = (
             str(self.connect()),
-            str(self.url),
+            probes.urls[0],
             reviewers.created[0],
             self.attempts,
         )
@@ -94,6 +105,7 @@ def record_app(monkeypatch: pytest.MonkeyPatch, calls: list[Call]) -> None:
         return True
 
     monkeypatch.setattr("mcp_harness.client.api.Reviewer", reviewers)
+    monkeypatch.setattr(Probe, "check", probes)
     monkeypatch.setattr(App, "build", recording_build)
     monkeypatch.setattr("logfire.instrument_fastapi", instrument_fastapi)
     monkeypatch.setattr("uvicorn.Server.run", run)

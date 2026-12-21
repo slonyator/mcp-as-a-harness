@@ -30,6 +30,7 @@ from tests.support.client import (
     WARN,
     FastPolls,
     ScriptedReview,
+    http_health,
     logged_task_ids,
     wait_for_logs,
 )
@@ -100,7 +101,7 @@ async def client_and_server() -> AsyncGenerator[
     async with serving_server(server.http_app(path="/mcp")) as mcp:
         client = App(
             partial(Session.http, mcp.url, EventsClientExtension()),
-            mcp.url,
+            http_health(mcp.url),
             ScriptedReview().model,
             attempts=1,
             sleep=FastPolls(),

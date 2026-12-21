@@ -56,6 +56,7 @@ from tests.support.client import (
     WARN,
     FastPolls,
     ScriptedReview,
+    http_health,
     instrumentation_undone,
     logged_task_ids,
     reopened_streams,
@@ -107,7 +108,7 @@ def app_for(mcp: RestartableMcpServer, polls: FastPolls | None = None) -> FastAP
     connect = functools.partial(Session.http, mcp.url, EventsClientExtension())
     app = App(
         connect,
-        mcp.url,
+        http_health(mcp.url),
         ScriptedReview().model,
         attempts=1,
         sleep=polls or FastPolls(),

@@ -1,29 +1,27 @@
 """Per-application resources, set up by the lifespan and injected into routes."""
 
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from typing import Annotated, Final, TypedDict
 
 from fastapi import Depends, Request
-from fastmcp import FastMCP
 
 from mcp_harness.client.broadcast import Waits
 from mcp_harness.client.coordination import Coordinator
 from mcp_harness.client.gateway import Snapshot
-from mcp_harness.contract import Probe, UnavailableError
 
 PROBE_TIMEOUT_SECONDS: Final = 2
 """The deadline of one health probe, shorter than that of an MCP call."""
 
 
-type Source = str | FastMCP[None]
-"""Where the agent's MCP server is: a URL, or a server in this process."""
+type HealthCheck = Callable[[], Awaitable[None]]
+"""Returns when the MCP server is healthy; raises `UnavailableError` if not."""
 
 
 class State(TypedDict):
     """What the lifespan makes available to every request."""
 
     coordinator: Coordinator
-    url: Source
+    health: HealthCheck
     waits: Waits
 
 
@@ -39,17 +37,9 @@ class Provider:
     """The dependencies that routes declare, each read from the request state."""
 
     @staticmethod
-    def address(request: StateRequest) -> str:
-        """Return the URL of the MCP server, which only an HTTP server has."""
-        url = request.state["url"]
-        if not isinstance(url, str):
-            raise UnavailableError
-        return url
-
-    @staticmethod
-    async def health(address: Annotated[str, Depends(address)]) -> None:
+    async def health(request: StateRequest) -> None:
         """Probe the MCP server once; an unhealthy server is unavailable."""
-        await Probe.check(address, PROBE_TIMEOUT_SECONDS)
+        await request.state["health"]()
 
     @staticmethod
     def coordinator(request: StateRequest) -> Coordinator:
