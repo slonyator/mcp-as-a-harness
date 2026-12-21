@@ -5,7 +5,7 @@ has an outcome; that outcome is stored, logged and published to the open streams
 """
 
 import asyncio
-from collections.abc import AsyncGenerator, Callable
+from collections.abc import AsyncGenerator
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, suppress
 from typing import final
 
