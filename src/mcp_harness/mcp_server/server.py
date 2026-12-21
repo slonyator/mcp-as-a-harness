@@ -67,6 +67,9 @@ SOURCE_TEXT: Final = (
 )
 
 
+type HandBack = Literal["resolved", "taken", "not_waiting"]
+
+
 @dataclass(slots=True)
 class Waiter:
     """A task body waiting for a hand-back, and the worker that claimed it."""
@@ -121,19 +124,21 @@ class Waiters:
             raise ToolError(outcome)
         return outcome
 
-    def complete(self, task_id: str, result: TaskResult) -> bool:
-        """Hand a result to the waiting task; false when none is waiting."""
-        if not self._resolve(task_id, result):
-            return False
-        logfire.info("task completed {task_id}", task_id=task_id)
-        return True
+    def complete(
+        self, task_id: str, result: TaskResult, claimant: str | None
+    ) -> HandBack:
+        """Hand a result to the waiting task, if this claimant may."""
+        answer = self._resolve(task_id, result, claimant)
+        if answer == "resolved":
+            logfire.info("task completed {task_id}", task_id=task_id)
+        return answer
 
-    def fail(self, task_id: str, message: str) -> bool:
-        """Fail the waiting task with a message; false when none is waiting."""
-        if not self._resolve(task_id, message):
-            return False
-        logfire.warning("task errored {task_id}", task_id=task_id)
-        return True
+    def fail(self, task_id: str, message: str, claimant: str | None) -> HandBack:
+        """Fail the waiting task with a message, if this claimant may."""
+        answer = self._resolve(task_id, message, claimant)
+        if answer == "resolved":
+            logfire.warning("task errored {task_id}", task_id=task_id)
+        return answer
 
     def claim(self, task_id: str, claimant: str) -> TaskClaim:
         """Claim the waiting task for one claimant, until the task ends.
@@ -151,17 +156,21 @@ class Waiters:
             return self._refuse(task_id, claimant, "taken")
         return TaskClaim(outcome="granted")
 
-    def is_claimed_by_another(self, task_id: str, claimant: str | None) -> bool:
-        """Whether the task waits for a claimant other than this one."""
-        waiter = self._find(task_id)
-        return waiter is not None and waiter.claimant not in (None, claimant)
+    def _resolve(
+        self, task_id: str, outcome: TaskResult | str, claimant: str | None
+    ) -> HandBack:
+        """Resolve the waiting task, unless another claimant holds it.
 
-    def _resolve(self, task_id: str, outcome: TaskResult | str) -> bool:
+        Nothing is awaited between the check and the resolution, so no claim
+        can land in between.
+        """
         waiter = self._find(task_id)
         if waiter is None:
-            return False
+            return "not_waiting"
+        if waiter.claimant not in (None, claimant):
+            return "taken"
         waiter.future.set_result(outcome)
-        return True
+        return "resolved"
 
     def _find(self, task_id: str) -> Waiter | None:
         waiter = self._waiting.get(task_id)
@@ -522,10 +531,11 @@ class Instance:
             task_id: str, result: TaskResult, claimant: NonEmptyStr | None = None
         ) -> ToolResult:
             """Hand a result to a waiting task."""
-            if waiters.is_claimed_by_another(task_id, claimant):
-                return Instance._claimed_by_another(task_id, COMPLETE_TASK, claimant)
-            if waiters.complete(task_id, result):
+            answer = waiters.complete(task_id, result, claimant)
+            if answer == "resolved":
                 return ToolResult(content=f"task {task_id} completed")
+            if answer == "taken":
+                return Instance._claimed_by_another(task_id, COMPLETE_TASK, claimant)
             return Instance._not_waiting(task_id, COMPLETE_TASK, claimant)
 
         _ = mcp.tool(complete_task, run_in_thread=False)
@@ -536,10 +546,11 @@ class Instance:
             task_id: str, message: NonEmptyStr, claimant: NonEmptyStr | None = None
         ) -> ToolResult:
             """Fail a waiting task with a message."""
-            if waiters.is_claimed_by_another(task_id, claimant):
-                return Instance._claimed_by_another(task_id, FAIL_TASK, claimant)
-            if waiters.fail(task_id, message):
+            answer = waiters.fail(task_id, message, claimant)
+            if answer == "resolved":
                 return ToolResult(content=f"task {task_id} failed")
+            if answer == "taken":
+                return Instance._claimed_by_another(task_id, FAIL_TASK, claimant)
             return Instance._not_waiting(task_id, FAIL_TASK, claimant)
 
         _ = mcp.tool(fail_task, run_in_thread=False)
