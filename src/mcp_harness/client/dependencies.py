@@ -47,16 +47,9 @@ class Provider:
         return request.state["coordinator"]
 
     @staticmethod
-    def streams(request: StateRequest) -> Streams:
-        """Return the streams the outcomes are published to."""
-        return request.state["streams"]
-
-    @staticmethod
-    def stream(
-        streams: Annotated[Streams, Depends(streams)],
-    ) -> AsyncGenerator[Snapshot]:
+    def stream(request: StateRequest) -> AsyncGenerator[Snapshot]:
         """Open the stream before the response to the caller starts."""
-        return streams.open()
+        return request.state["streams"].open()
 
 
 type HealthDep = Annotated[None, Depends(Provider.health)]
