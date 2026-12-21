@@ -67,12 +67,11 @@ ENDING_TYPES: Final = (TASK_COMPLETED, TASK_FAILED, TASK_CANCELLED)
 READ_PAUSE: Final = 0.01
 
 
-def ignore_loss(_error: Exception) -> None:
-    return None
+WOKEN: Final = "task woken {task_id}"
 
 
-def ignore_wake(_event_type: str) -> None:
-    return None
+def woken_types(capfire: CaptureLogfire) -> list[str]:
+    return [attribute(log, "event_type") for log in logs(capfire, WOKEN)]
 
 
 @final
@@ -216,12 +215,9 @@ class TestFollow:
             Session(lambda: connect(mcp), attempts=1) as session,
             connect(mcp) as client,
         ):
-            losses: list[Exception] = []
             server = TaskServer(session, sleep=polls)
             task_id = await server.start(TEXT)
-            following = asyncio.create_task(
-                server.follow(task_id, lost=losses.append, woken=ignore_wake)
-            )
+            following = asyncio.create_task(server.follow(task_id))
             async with asyncio.timeout(EVENT_TIMEOUT):
                 _ = await polls.polled.wait()
             await hand_back_when_waiting(client, capfire, task_id)
@@ -241,15 +237,10 @@ class TestFollow:
                 connect(mcp) as client,
             ):
                 server = TaskServer(session, sleep=polls)
-                woken: list[str] = []
                 async with server.listening():
                     polls.arm()
                     task_id = await server.start(TEXT)
-                    following = asyncio.create_task(
-                        server.follow(
-                            task_id, lost=lambda _error: None, woken=woken.append
-                        )
-                    )
+                    following = asyncio.create_task(server.follow(task_id))
                     await polls.entered()
                     await hand_back_when_waiting(client, capfire, task_id)
                     async with asyncio.timeout(EVENT_TIMEOUT):
@@ -257,8 +248,8 @@ class TestFollow:
                 polls.release()
 
         assert snapshot == Snapshot(task_id=task_id, status="completed", result=RESULT)
-        assert woken == ["task.completed"]
-        assert logged_task_ids(capfire, "task woken {task_id}") == []
+        assert woken_types(capfire) == ["task.completed"]
+        assert logged_task_ids(capfire, WOKEN) == [task_id]
 
     @pytest.mark.asyncio
     async def test_a_pause_that_fails_ends_the_wait_with_its_error(self) -> None:
@@ -281,9 +272,7 @@ class TestFollow:
             task_id = await server.start(TEXT)
             with pytest.raises(RuntimeError, match="pause failed") as failure:
                 async with asyncio.timeout(EVENT_TIMEOUT):
-                    _ = await server.follow(
-                        task_id, lost=ignore_loss, woken=ignore_wake
-                    )
+                    _ = await server.follow(task_id)
 
         assert failure.type is RuntimeError
         assert exited.is_set()
@@ -316,9 +305,7 @@ class TestFollow:
                 server = TaskServer(session, sleep=slow_to_cancel)
                 async with server.listening():
                     task_id = await server.start(TEXT)
-                    following = asyncio.create_task(
-                        server.follow(task_id, lost=ignore_loss, woken=ignore_wake)
-                    )
+                    following = asyncio.create_task(server.follow(task_id))
                     async with asyncio.timeout(EVENT_TIMEOUT):
                         _ = await entered.wait()
                     await hand_back_when_waiting(client, capfire, task_id)
@@ -351,9 +338,7 @@ class TestFollow:
                 try:
                     async with server.listening():
                         task_id = await server.start(TEXT)
-                        following = asyncio.create_task(
-                            server.follow(task_id, lost=ignore_loss, woken=ignore_wake)
-                        )
+                        following = asyncio.create_task(server.follow(task_id))
                         async with asyncio.timeout(EVENT_TIMEOUT):
                             _ = await stubborn.entered.wait()
                         await hand_back_when_waiting(client, capfire, task_id)
@@ -392,7 +377,6 @@ class TestFollow:
         endings.patch(monkeypatch)
         relays: list[Relayed[FastMCPTransport]] = relaying(monkeypatch, TASK_COMPLETED)
         mcp = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
-        woken: list[str] = []
         with tolerate_unclosed_push_stream():
             async with (
                 Session(lambda: connect(mcp), attempts=1) as session,
@@ -405,13 +389,11 @@ class TestFollow:
                     task_id = await server.start(TEXT)
                     forged = await endings.forge(task_id, TaskCompleted)
                     await relays[0].delivered(forged)
-                    following = asyncio.create_task(
-                        server.follow(task_id, lost=ignore_loss, woken=woken.append)
-                    )
+                    following = asyncio.create_task(server.follow(task_id))
                     await polls.entered()
                     await asyncio.sleep(SETTLE)
                     reads_before = len(finished(capfire, SEND_GET))
-                    woken_before = list(woken)
+                    woken_before = woken_types(capfire)
                     await hand_back_when_waiting(client, capfire, task_id)
                     async with asyncio.timeout(EVENT_TIMEOUT):
                         snapshot = await following
@@ -420,7 +402,7 @@ class TestFollow:
         assert woken_before == []
         assert reads_before == 1
         assert snapshot == Snapshot(task_id=task_id, status="completed", result=RESULT)
-        assert woken == ["task.completed"]
+        assert woken_types(capfire) == ["task.completed"]
 
     @pytest.mark.asyncio
     async def test_a_wake_during_a_read_ends_the_next_pause(
@@ -433,7 +415,6 @@ class TestFollow:
         mcp = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
         holding = HoldRead()
         mcp.add_middleware(holding)
-        woken: list[str] = []
         with tolerate_unclosed_push_stream():
             async with (
                 Session(lambda: connect(mcp), attempts=1) as session,
@@ -444,9 +425,7 @@ class TestFollow:
                     await wait_for_logs(capfire, FOLLOWED, len(ENDING_TYPES))
                     polls.arm()
                     task_id = await server.start(TEXT)
-                    following = asyncio.create_task(
-                        server.follow(task_id, lost=ignore_loss, woken=woken.append)
-                    )
+                    following = asyncio.create_task(server.follow(task_id))
                     await polls.entered()
                     holding.armed = True
                     polls.release()
@@ -458,10 +437,10 @@ class TestFollow:
                     holding.release.set()
                     await polls.entered()
                     for _ in range(int(EVENT_TIMEOUT / READ_PAUSE)):
-                        if woken:
+                        if woken_types(capfire):
                             break
                         await asyncio.sleep(READ_PAUSE)
-                    woken_during_the_read = list(woken)
+                    woken_during_the_read = woken_types(capfire)
                     await hand_back_when_waiting(client, capfire, task_id)
                     async with asyncio.timeout(EVENT_TIMEOUT):
                         snapshot = await following
@@ -472,12 +451,9 @@ class TestFollow:
 
     @pytest.mark.asyncio
     async def test_raises_a_servers_own_error_as_itself(self) -> None:
-        losses: list[Exception] = []
         async with rejected_task(attempts=3) as (server, task_id, _):
             with pytest.raises(PROTOCOL_ERROR, match="bad params for test"):
-                _ = await server.follow(task_id, lost=losses.append, woken=ignore_wake)
-
-        assert losses == []
+                _ = await server.follow(task_id)
 
 
 class TestListening:
@@ -529,9 +505,7 @@ class TestListening:
                     await wait_for_logs(capfire, UNHEARD, len(ENDING_TYPES))
                     polls.arm()
                     task_id = await server.start(TEXT)
-                    following = asyncio.create_task(
-                        server.follow(task_id, lost=ignore_loss, woken=ignore_wake)
-                    )
+                    following = asyncio.create_task(server.follow(task_id))
                     await polls.entered()
                     await hand_back_when_waiting(client, capfire, task_id)
                     polls.release()
@@ -556,7 +530,6 @@ class TestListening:
         polls = FastPolls()
         mcp = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
         monkeypatch.setattr(Subscription, "open", unreadable_first)
-        woken: list[str] = []
         with tolerate_unclosed_push_stream():
             async with (
                 Session(lambda: connect(mcp), attempts=1) as session,
@@ -567,9 +540,7 @@ class TestListening:
                     await wait_for_logs(capfire, FOLLOWED, len(ENDING_TYPES))
                     polls.arm()
                     task_id = await server.start(TEXT)
-                    following = asyncio.create_task(
-                        server.follow(task_id, lost=ignore_loss, woken=woken.append)
-                    )
+                    following = asyncio.create_task(server.follow(task_id))
                     await polls.entered()
                     await hand_back_when_waiting(client, capfire, task_id)
                     async with asyncio.timeout(EVENT_TIMEOUT):
@@ -578,7 +549,7 @@ class TestListening:
 
         unreadable = logs(capfire, UNREADABLE)
         assert snapshot == Snapshot(task_id=task_id, status="completed", result=RESULT)
-        assert woken == ["task.completed"]
+        assert woken_types(capfire) == ["task.completed"]
         assert [attribute(log, "event_type") for log in unreadable] == [TASK_COMPLETED]
         assert [attribute(log, "logfire.level_num") for log in unreadable] == [
             str(WARN)
@@ -607,9 +578,7 @@ class TestListening:
                     advanced = {relay.name: relay.cursor for relay in first}
                     polls.arm()
                     lost_task = await server.start(TEXT)
-                    following = asyncio.create_task(
-                        server.follow(lost_task, lost=ignore_loss, woken=ignore_wake)
-                    )
+                    following = asyncio.create_task(server.follow(lost_task))
                     await polls.entered()
                     reachable.refuse()
                     cutting = asyncio.create_task(reachable.cut())

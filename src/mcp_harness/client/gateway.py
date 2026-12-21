@@ -279,32 +279,30 @@ class TaskServer:
                 raise NotFoundError(self._not_found(task_id)) from error
             raise
 
-    async def follow(
-        self,
-        task_id: str,
-        *,
-        lost: Callable[[Exception], None],
-        woken: Callable[[str], None],
-    ) -> Snapshot:
+    async def follow(self, task_id: str) -> Snapshot:
         """Follow a Task this service started until it has ended.
 
         While the Task is working, pause until the server's poll interval has
-        passed or an ending event for the Task arrives, `woken` hearing the
-        type of the ending that ended a pause, and read it again. The event
-        only ends the pause; the read decides. A lost client is replaced and
-        the read repeated, `lost` hearing of each loss, and every successful
-        read renews the budget. The server forgetting the Task ends as failed
-        with `LOST_TASK`, and a server that stays away for the whole budget
-        ends as failed with `UNREACHABLE`.
+        passed or an ending event for the Task arrives, logging the type of
+        the ending that ended a pause, and read it again. The event only ends
+        the pause; the read decides. A lost client is replaced and the read
+        repeated, logging each loss, and every successful read renews the
+        budget. The server forgetting the Task ends as failed with `LOST_TASK`,
+        and a server that stays away for the whole budget ends as failed with
+        `UNREACHABLE`.
         """
         wake = self._wakes[task_id] = _Wake()
         try:
-            status = await self._polled(task_id, lost)
+            status = await self._polled(task_id)
             while (snapshot := status.snapshot()).status == "working":
                 if await self._paused(status.poll_seconds, wake):
-                    woken(wake.event_type)
+                    logfire.info(
+                        "task woken {task_id}",
+                        task_id=task_id,
+                        event_type=wake.event_type,
+                    )
                     wake.event.clear()
-                status = await self._polled(task_id, lost)
+                status = await self._polled(task_id)
         except NotFoundError:
             return self._given_up(task_id, LOST_TASK)
         except UnavailableError:
@@ -497,7 +495,10 @@ class TaskServer:
             wake.event_type = event_type
             wake.event.set()
 
-    async def _polled(self, task_id: str, lost: Callable[[Exception], None]) -> _Status:
+    async def _polled(self, task_id: str) -> _Status:
+        def lost(_error: Exception) -> None:
+            logfire.warning("task connection lost {task_id}", task_id=task_id)
+
         try:
             answer = await self._poll(self._started[task_id], lost)
         except PROTOCOL_ERROR as error:
