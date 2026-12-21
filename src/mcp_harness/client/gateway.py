@@ -20,6 +20,7 @@ from opentelemetry import context, trace
 from opentelemetry.trace import SpanContext
 from pydantic import BaseModel, Field, ValidationError
 
+from mcp_harness.client.wakes import Table, Tasks
 from mcp_harness.contract import (
     PROCESS_TASK,
     PROTOCOL_ERROR,
@@ -76,15 +77,6 @@ ENDINGS: Final[tuple[tuple[str, Ending], ...]] = (
     (TASK_CANCELLED, TaskCancelled),
 )
 """The event types that announce a Task's end, each with its payload model."""
-
-
-@final
-class _Wake:
-    """The wake of one followed Task and the type of the ending that set it."""
-
-    def __init__(self) -> None:
-        self.event = asyncio.Event()
-        self.event_type = ""
 
 
 @final
@@ -186,10 +178,8 @@ class TaskServer:
 
         `sleep` is the pause between the polls of a followed Task.
         """
-        self._sleep = sleep
         self._started: dict[str, ClientCreateTaskResult] = {}
-        self._wakes: dict[str, _Wake] = {}
-        self._timers: set[asyncio.Task[None]] = set()
+        self._table = Table(sleep=sleep, bound=TIMEOUT_SECONDS)
         self._follow: Callable[[str], Awaitable[_Followed]] = partial(
             self._follow_on, session
         )
@@ -293,24 +283,21 @@ class TaskServer:
         and a server that stays away for the whole budget ends as failed with
         `UNREACHABLE`.
         """
-        wake = self._wakes[task_id] = _Wake()
         try:
-            status = await self._polled(task_id)
-            while (snapshot := status.snapshot()).status == "working":
-                if await self._paused(status.poll_seconds, wake):
-                    logfire.info(
-                        "task woken {task_id}",
-                        task_id=task_id,
-                        event_type=wake.event_type,
-                    )
-                    wake.event.clear()
+            async with self._table.waiting(task_id) as waiter:
                 status = await self._polled(task_id)
+                while (snapshot := status.snapshot()).status == "working":
+                    if (ending := await waiter.pause(status.poll_seconds)) is not None:
+                        logfire.info(
+                            "task woken {task_id}",
+                            task_id=task_id,
+                            event_type=ending,
+                        )
+                    status = await self._polled(task_id)
         except NotFoundError:
             return self._given_up(task_id, LOST_TASK)
         except UnavailableError:
             return self._given_up(task_id, UNREACHABLE)
-        finally:
-            del self._wakes[task_id]
         return snapshot
 
     @staticmethod
@@ -339,77 +326,11 @@ class TaskServer:
                 scope.cancel()
             try:
                 async with asyncio.timeout(TIMEOUT_SECONDS):
-                    await self._joined(tuple(readers))
+                    await Tasks.joined(tuple(readers))
             finally:
                 for reader in readers:
                     _ = reader.cancel()
-            self._raise_failure(tuple(readers))
-
-    async def _paused(self, seconds: float, wake: _Wake) -> bool:
-        """Pause `seconds` or until `wake` is set; whether the wake ended it.
-
-        The first of the timer and the wake to finish ends the pause. A timer
-        that fails ends it with its error, and a cancel of the caller is never
-        swallowed by the cleanup of the loser.
-        """
-        over = asyncio.Event()
-
-        async def elapse() -> None:
-            try:
-                await self._sleep(seconds)
-            finally:
-                over.set()
-
-        async def listen() -> None:
-            try:
-                _ = await wake.event.wait()
-            finally:
-                over.set()
-
-        racers = (asyncio.create_task(elapse()), asyncio.create_task(listen()))
-        self._own(racers)
-        try:
-            _ = await over.wait()
-        finally:
-            for racer in racers:
-                _ = racer.cancel()
-            async with asyncio.timeout(TIMEOUT_SECONDS):
-                await self._joined(racers)
-        self._raise_failure(racers)
-        return wake.event.is_set()
-
-    def _own(self, racers: tuple[asyncio.Task[None], ...]) -> None:
-        """Keep `racers` alive until they end, and read the error of each."""
-
-        def retire(racer: asyncio.Task[None]) -> None:
-            self._timers.discard(racer)
-            _ = racer.cancelled() or racer.exception()
-
-        for racer in racers:
-            self._timers.add(racer)
-            racer.add_done_callback(retire)
-
-    @staticmethod
-    async def _joined(racers: tuple[asyncio.Task[None], ...]) -> None:
-        pending = set(racers)
-        gone = asyncio.Event()
-
-        def leave(racer: asyncio.Task[None]) -> None:
-            pending.discard(racer)
-            if not pending:
-                gone.set()
-
-        for racer in racers:
-            racer.add_done_callback(leave)
-        if not pending:
-            gone.set()
-        _ = await gone.wait()
-
-    @staticmethod
-    def _raise_failure(racers: tuple[asyncio.Task[None], ...]) -> None:
-        for racer in racers:
-            if not racer.cancelled() and (failure := racer.exception()) is not None:
-                raise failure
+            Tasks.raise_failure(tuple(readers))
 
     async def _reading(
         self,
@@ -435,7 +356,7 @@ class TaskServer:
                 for announcing in announcements:
                     _ = announcing.cancel()
                 with anyio.CancelScope(shield=True):
-                    await self._joined(tuple(announcements))
+                    await Tasks.joined(tuple(announcements))
 
     async def _listen(
         self,
@@ -492,10 +413,7 @@ class TaskServer:
                 "task ending unreadable {event_type}", event_type=event_type
             )
             return
-        wake = self._wakes.get(ended.task_id)
-        if wake is not None:
-            wake.event_type = event_type
-            wake.event.set()
+        self._table.woken(ended.task_id, event_type)
 
     async def _polled(self, task_id: str) -> _Status:
         def lost(_error: Exception) -> None:
