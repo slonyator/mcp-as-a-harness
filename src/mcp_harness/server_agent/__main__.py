@@ -76,6 +76,11 @@ def main() -> None:
     except (InvalidError, UserError) as error:
         raise SystemExit(str(error)) from error
 
+    logfire.info(
+        "event agent starting",
+        model=settings.model,
+        attempts=settings.connect_attempts,
+    )
     extensions = [EventsClientExtension(), SkillsClientExtension()]
     session = Session(
         partial(Session.http, settings.mcp_url, *extensions),
@@ -116,12 +121,16 @@ class _Stoppable[TransportT: ClientTransport]:
         except asyncio.CancelledError:
             if not self._stopping:
                 raise
+        except Exception as error:
+            logfire.error("event agent failed", error_type=type(error).__qualname__)
+            raise
         finally:
             _ = loop.remove_signal_handler(signal.SIGTERM)
 
     def _cancel(self, listener: asyncio.Task[None]) -> None:
         if not self._stopping:
             self._stopping = True
+            logfire.info("event agent stopping")
             _ = listener.cancel()
 
     async def _listen(self) -> None:

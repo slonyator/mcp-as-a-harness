@@ -13,10 +13,12 @@ from fastmcp import Client, FastMCP
 from fastmcp.client.transports import ClientTransport, FastMCPTransport
 from fastmcp.skills import SkillsClientExtension
 from fastmcp_events import EventsClientExtension
+from logfire.testing import CaptureLogfire
 from mcp.client.extension import ClientExtension
 
 from mcp_harness.contract import (
     Session,
+    UnavailableError,
     connection,
 )
 from mcp_harness.mcp_server import Instance
@@ -27,6 +29,14 @@ from mcp_harness.telemetry import Outcome, Service
 from tests.conftest import (
     InMemoryClient,
 )
+from tests.spans import (
+    ERROR_LEVEL,
+    error_records,
+    exception_types,
+    finished,
+    logs,
+)
+from tests.support.client import INFO, WARN
 from tests.support.unreachable import down_server
 
 type Step = tuple[str, ...] | tuple[str, tuple[Outcome, ...]]
@@ -114,10 +124,12 @@ def record(
 
 
 def test_main_configures_before_instrumenting_and_serving(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, capfire: CaptureLogfire
 ) -> None:
     steps = record(monkeypatch)
-    monkeypatch.setenv("MCP_URL", "http://mcp-server:8000/mcp")
+    url = "http://user-marker:password-marker@mcp-server:8000/mcp?token=query-marker"
+    monkeypatch.setenv("MCP_URL", url)
+    monkeypatch.setenv("CONNECT_ATTEMPTS", "4")
     servers: list[str] = []
 
     def worker(model: str, *, server: str) -> Worker:
@@ -130,20 +142,33 @@ def test_main_configures_before_instrumenting_and_serving(
         ("configure", "server-agent"),
         ("instrument",),
         ("expect", entry.EXPECTED_OUTCOMES),
-        ("connect", "http://mcp-server:8000/mcp"),
+        ("connect", url),
         ("listen",),
         ("flush",),
     ]
-    assert servers == ["http://mcp-server:8000/mcp"]
+    assert servers == [url]
+    [starting] = logs(capfire, "event agent starting")
+    attributes = starting.attributes or {}
+    assert attributes["logfire.level_num"] == INFO
+    assert attributes["model"] == "test"
+    assert "server" not in attributes
+    exported = f"{starting.name} {dict(attributes)}"
+    assert "user-marker" not in exported
+    assert "password-marker" not in exported
+    assert "query-marker" not in exported
+    assert attributes["attempts"] == 4
 
 
-def test_missing_model_exits_with_message(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_missing_model_exits_with_message(
+    monkeypatch: pytest.MonkeyPatch, capfire: CaptureLogfire
+) -> None:
     steps = record(monkeypatch)
     monkeypatch.delenv("MODEL")
     with pytest.raises(SystemExit) as exit_info:
         entry.main()
     assert "MODEL is not set" in str(exit_info.value.code)
     assert steps == [("configure", "server-agent"), ("instrument",)]
+    assert logs(capfire, "event agent starting") == []
 
 
 def test_missing_provider_key_exits_with_message(
@@ -158,7 +183,9 @@ def test_missing_provider_key_exits_with_message(
     assert [step[0] for step in steps] == ["configure", "instrument"]
 
 
-def test_exhausted_retries_exit_non_zero(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_exhausted_retries_exit_non_zero(
+    monkeypatch: pytest.MonkeyPatch, capfire: CaptureLogfire
+) -> None:
     down = down_server()
     steps = record(monkeypatch, down)
     monkeypatch.setenv("CONNECT_ATTEMPTS", "3")
@@ -168,6 +195,13 @@ def test_exhausted_retries_exit_non_zero(monkeypatch: pytest.MonkeyPatch) -> Non
         exit_info.value.code == "could not connect to the MCP server after 3 attempts"
     )
     assert [step[0] for step in steps].count("connect") == 3
+    [failed] = logs(capfire, "event agent failed")
+    assert (failed.attributes or {})["logfire.level_num"] == ERROR_LEVEL
+    attributes = failed.attributes or {}
+    assert attributes["error_type"] == UnavailableError.__qualname__
+    assert exception_types(failed) == []
+    exported = f"{failed.name} {dict(attributes)}"
+    assert "could not connect" not in exported
 
 
 def test_script_entry_calls_main(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -185,7 +219,7 @@ def test_script_entry_calls_main(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_sigterm_cancels_listener_and_flushes_after_session_close(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, capfire: CaptureLogfire
 ) -> None:
     steps = record(monkeypatch)
 
@@ -199,10 +233,40 @@ def test_sigterm_cancels_listener_and_flushes_after_session_close(
     entry.main()
 
     assert steps[-1] == ("flush",)
+    [stopping] = logs(capfire, "event agent stopping")
+    assert (stopping.attributes or {})["logfire.level_num"] == INFO
+    assert error_records(capfire) == []
+    assert WARN not in [
+        (span.attributes or {}).get("logfire.level_num")
+        for span in finished(capfire, "")
+    ]
+    assert logs(capfire, "event agent failed") == []
+
+
+def test_listener_error_is_logged_once_and_propagates_after_flush(
+    monkeypatch: pytest.MonkeyPatch, capfire: CaptureLogfire
+) -> None:
+    steps = record(monkeypatch)
+
+    async def broken(_listener: Listener[ClientTransport]) -> None:
+        raise RuntimeError("listener broke: payload-marker")
+
+    monkeypatch.setattr(Listener, "run", broken)
+    with pytest.raises(RuntimeError, match="listener broke"):
+        entry.main()
+
+    assert steps[-1] == ("flush",)
+    [failed] = logs(capfire, "event agent failed")
+    assert (failed.attributes or {})["logfire.level_num"] == ERROR_LEVEL
+    attributes = failed.attributes or {}
+    assert attributes["error_type"] == "RuntimeError"
+    assert exception_types(failed) == []
+    exported = f"{failed.name} {dict(attributes)}"
+    assert "payload-marker" not in exported
 
 
 def test_unrelated_listener_cancellation_propagates_after_flush(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, capfire: CaptureLogfire
 ) -> None:
     steps = record(monkeypatch)
 
@@ -214,3 +278,4 @@ def test_unrelated_listener_cancellation_propagates_after_flush(
         entry.main()
 
     assert steps[-1] == ("flush",)
+    assert logs(capfire, "event agent failed") == []
