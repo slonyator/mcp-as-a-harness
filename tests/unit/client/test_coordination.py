@@ -36,6 +36,7 @@ from tests.support.sessions import STALL_TIMEOUT, session_on
 from tests.support.tasks import (
     CREATED,
     TEXT,
+    RejectTaskReads,
     cancel_task,
     ending_tasks,
     hand_back_failure_when_waiting,
@@ -81,11 +82,18 @@ async def under_review(
 ) -> AsyncGenerator[tuple[Tracked, asyncio.Task[Snapshot]]]:
     """A completed original whose held review has been asked."""
     async with tracked(scripted) as t:
-        settling = asyncio.create_task(t.coordinator.settle(t.task_id))
+        settling = asyncio.create_task(settled(t.coordinator, t.task_id))
         await hand_back_when_waiting(t.client, capfire, t.task_id)
         async with asyncio.timeout(EVENT_TIMEOUT):
             _ = await scripted.entered.wait()
         yield t, settling
+
+
+async def settled(coordinator: Coordinator, task_id: str) -> Snapshot:
+    delivered: list[Snapshot] = []
+    await coordinator.settle(task_id, delivered.append)
+    [snapshot] = delivered
+    return snapshot
 
 
 async def outcome(settling: asyncio.Task[Snapshot]) -> Snapshot:
@@ -128,7 +136,7 @@ class TestTrack:
                     coordinator.track(task_id, TEXT)
                     held.hold("tasks/get")
                     async with asyncio.timeout(EVENT_TIMEOUT):
-                        settled = await coordinator.settle(task_id)
+                        snapshot = await settled(coordinator, task_id)
                     held.release()
                     read = await coordinator.read(task_id)
                     server_read = await server.read(task_id)
@@ -136,7 +144,7 @@ class TestTrack:
 
         failed = Snapshot(task_id=task_id, status="failed", error=UNREACHABLE)
         assert server_read.status == "working"
-        assert settled == failed
+        assert snapshot == failed
         assert read == failed
 
 
@@ -153,7 +161,7 @@ class TestSettle:
             else:
                 await cancel_task(t.client, t.task_id)
             async with asyncio.timeout(EVENT_TIMEOUT):
-                snapshot = await t.coordinator.settle(t.task_id)
+                snapshot = await settled(t.coordinator, t.task_id)
 
         error = "no" if ending == "failed" else None
         assert snapshot == Snapshot(task_id=t.task_id, status=ending, error=error)
@@ -184,6 +192,27 @@ class TestSettle:
             (WARN, t.task_id, reason, revision)
         ]
 
+    @pytest.mark.asyncio
+    async def test_an_unexpected_error_delivers_the_stored_outcome_and_passes_through(
+        self,
+    ) -> None:
+        rejecting = RejectTaskReads()
+        delivered: list[Snapshot] = []
+        async with tracked(ScriptedReview()) as t:
+            t.mcp.add_middleware(rejecting)
+            rejecting.armed = True
+            with pytest.raises(Exception, match="bad params for test") as raised:
+                async with asyncio.timeout(EVENT_TIMEOUT):
+                    await t.coordinator.settle(t.task_id, delivered.append)
+            rejecting.armed = False
+            read = await t.coordinator.read(t.task_id)
+
+        assert type(raised.value).__name__ == "MCPError"
+        assert delivered == [
+            Snapshot(task_id=t.task_id, status="failed", error="bad params for test")
+        ]
+        assert read is delivered[0]
+
 
 class TestRead:
     @pytest.mark.asyncio
@@ -194,7 +223,7 @@ class TestRead:
         async with tracked(scripted) as t:
             await hand_back_when_waiting(t.client, capfire, t.task_id)
             async with asyncio.timeout(EVENT_TIMEOUT):
-                snapshot = await t.coordinator.settle(t.task_id)
+                snapshot = await settled(t.coordinator, t.task_id)
             read = await t.coordinator.read(t.task_id)
 
         failed = Snapshot(

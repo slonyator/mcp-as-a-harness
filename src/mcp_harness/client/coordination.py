@@ -43,18 +43,19 @@ class Coordinator:
         """Open the work on the Task just started for `text`."""
         self._open[task_id] = _Work(text)
 
-    async def settle(self, task_id: str) -> Snapshot:
-        """See the tracked text through to its outcome, store it and return it.
+    async def settle(self, task_id: str, deliver: Callable[[Snapshot], None]) -> None:
+        """See the tracked text through to its outcome, store it and deliver it.
 
-        An unexpected error stores a failed outcome and passes through.
+        An unexpected error makes the outcome failed, and passes through once that
+        is delivered.
         """
         try:
             outcome = await self._settled(task_id, self._open[task_id])
         except Exception as error:
-            self._close(self._failed(task_id, str(error) or type(error).__name__))
+            reason = str(error) or type(error).__name__
+            self._close(self._failed(task_id, reason), deliver)
             raise
-        self._close(outcome)
-        return outcome
+        self._close(outcome, deliver)
 
     async def read(self, task_id: str) -> Snapshot:
         """Read a posted text: its stored outcome, else the Task's status.
@@ -88,9 +89,10 @@ class Coordinator:
             await self._server.cancel(work.revision_id)
         work.scope.cancel()
 
-    def _close(self, outcome: Snapshot) -> None:
+    def _close(self, outcome: Snapshot, deliver: Callable[[Snapshot], None]) -> None:
         self._outcomes[outcome.task_id] = outcome
         del self._open[outcome.task_id]
+        deliver(outcome)
 
     async def _settled(self, task_id: str, work: _Work) -> Snapshot:
         first = await self._followed(task_id)
