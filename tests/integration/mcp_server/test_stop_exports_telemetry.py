@@ -14,6 +14,7 @@ from mcp_harness.contract.connection import MCP_ERROR
 from tests.spans import error_records
 from tests.support.ports import free_port
 from tests.support.service_process import (
+    EXPORT,
     READY_SECONDS,
     exported_before_flush,
     service_process,
@@ -81,3 +82,7 @@ async def test_mcp_server_flushes_after_closing_an_open_event_stream(
         line.startswith("EXPORTED events/stream | SERVER | False | ")
         for line in records
     )
+    exported = [line.removeprefix(EXPORT).split(" | ") for line in records]
+    assert [
+        fields[1:4] for fields in exported if fields[0] == "MCP server stopped"
+    ] == [["INTERNAL", "False", "9"]]

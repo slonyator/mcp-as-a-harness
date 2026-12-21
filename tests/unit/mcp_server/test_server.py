@@ -884,6 +884,12 @@ class TestCreate:
         span = server_span(capfire, f"tools/call {tool}")
         assert str(raised.value) == "task nope is not waiting"
         assert exception_types(span) == []
+        [refused] = logs(capfire, "hand-back refused {task_id}")
+        attributes = refused.attributes or {}
+        assert [
+            attributes.get(name)
+            for name in ("task_id", "tool", "outcome", "logfire.level_num")
+        ] == ["nope", tool, "not_waiting", INFO]
         assert error_logs(caplog) == []
 
     @pytest.mark.asyncio

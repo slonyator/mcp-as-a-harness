@@ -4,6 +4,7 @@ import asyncio
 import os
 from typing import Final, cast, final
 
+import logfire
 from starlette.middleware import Middleware
 from starlette.responses import Response
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -40,10 +41,12 @@ class _DrainOnLifespan:
             return
 
         async def send_after_drain(message: Message) -> None:
-            if cast("str", message["type"]) in (
-                "lifespan.shutdown.complete",
-                "lifespan.shutdown.failed",
-            ):
+            kind = cast("str", message["type"])
+            if kind in ("lifespan.shutdown.complete", "lifespan.shutdown.failed"):
+                if kind == "lifespan.shutdown.failed":
+                    logfire.warn("MCP server shutdown failed")
+                else:
+                    logfire.info("MCP server stopped")
                 await asyncio.to_thread(self._service.flush)
             await send(message)
 
@@ -80,6 +83,12 @@ def main() -> None:
         Middleware(_DrainOnLifespan, service=service),
         Middleware(_AnswerHealthProbe),
     ]
+    logfire.info(
+        "MCP server starting",
+        host=settings.host,
+        port=PORT,
+        result_timeout_seconds=settings.result_timeout_seconds,
+    )
     with telemetry.ExpectedOutcomes(EXPECTED_OUTCOMES):
         server.run(
             transport="http",

@@ -37,6 +37,7 @@ BOUND_SECONDS: Final = 1.0
 INFO: Final = "9"
 CLAIMED: Final = "task claimed {task_id}"
 REFUSED: Final = "task claim refused {task_id}"
+_HAND_BACK_REFUSED: Final = "hand-back refused {task_id}"
 
 
 @final
@@ -182,6 +183,16 @@ async def test_a_claimed_task_takes_a_hand_back_only_from_its_claimant(
     assert claimed.start_time is not None
     assert handed_back.start_time is not None
     assert claimed.start_time < handed_back.start_time
+    assert [
+        attributes_of(
+            record, "task_id", "tool", "claimant", "outcome", "logfire.level_num"
+        )
+        for record in logs(capfire, _HAND_BACK_REFUSED)
+    ] == [
+        (task.task_id, tool, "worker-b", "taken", INFO),
+        (task.task_id, tool, "null", "taken", INFO),
+        (task.task_id, tool, "worker-b", "not_waiting", INFO),
+    ]
 
 
 async def test_a_claim_ends_with_its_task_at_the_bound(
