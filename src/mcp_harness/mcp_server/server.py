@@ -36,6 +36,8 @@ from mcp.types import INVALID_PARAMS, CallToolRequestParams
 from pydantic import BaseModel, ConfigDict, Field
 
 from mcp_harness.contract import (
+    COMPLETE_TASK,
+    FAIL_TASK,
     MCP_ERROR,
     PROCESS_TASK,
     PROTOCOL_ERROR,
@@ -429,11 +431,27 @@ class Instance:
         return mcp
 
     @staticmethod
-    def _not_waiting(task_id: str) -> ToolResult:
+    def _not_waiting(task_id: str, tool: str, claimant: str | None) -> ToolResult:
+        logfire.warning(
+            "hand-back refused {task_id}",
+            task_id=task_id,
+            tool=tool,
+            claimant=claimant,
+            outcome="not_waiting",
+        )
         return ToolResult(content=f"task {task_id} is not waiting", is_error=True)
 
     @staticmethod
-    def _claimed_by_another(task_id: str) -> ToolResult:
+    def _claimed_by_another(
+        task_id: str, tool: str, claimant: str | None
+    ) -> ToolResult:
+        logfire.warning(
+            "hand-back refused {task_id}",
+            task_id=task_id,
+            tool=tool,
+            claimant=claimant,
+            outcome="taken",
+        )
         return ToolResult(
             content=f"task {task_id} is claimed by another worker", is_error=True
         )
@@ -505,10 +523,10 @@ class Instance:
         ) -> ToolResult:
             """Hand a result to a waiting task."""
             if waiters.is_claimed_by_another(task_id, claimant):
-                return Instance._claimed_by_another(task_id)
+                return Instance._claimed_by_another(task_id, COMPLETE_TASK, claimant)
             if waiters.complete(task_id, result):
                 return ToolResult(content=f"task {task_id} completed")
-            return Instance._not_waiting(task_id)
+            return Instance._not_waiting(task_id, COMPLETE_TASK, claimant)
 
         _ = mcp.tool(complete_task, run_in_thread=False)
 
@@ -519,9 +537,9 @@ class Instance:
         ) -> ToolResult:
             """Fail a waiting task with a message."""
             if waiters.is_claimed_by_another(task_id, claimant):
-                return Instance._claimed_by_another(task_id)
+                return Instance._claimed_by_another(task_id, FAIL_TASK, claimant)
             if waiters.fail(task_id, message):
                 return ToolResult(content=f"task {task_id} failed")
-            return Instance._not_waiting(task_id)
+            return Instance._not_waiting(task_id, FAIL_TASK, claimant)
 
         _ = mcp.tool(fail_task, run_in_thread=False)
