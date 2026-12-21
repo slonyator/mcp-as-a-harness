@@ -13,6 +13,7 @@ from starlette.middleware import Middleware
 from mcp_harness.contract import Session
 from mcp_harness.mcp_server import Instance
 from mcp_harness.mcp_server import __main__ as entry
+from mcp_harness.mcp_server.deployment import Deployment
 from mcp_harness.mcp_server.settings import RESULT_TIMEOUT_ENV
 from mcp_harness.telemetry import Outcome, Service
 from tests.conftest import EVENT_TIMEOUT
@@ -95,6 +96,40 @@ def test_main_configures_telemetry_before_serving(
         ("expect", entry.EXPECTED_OUTCOMES),
         ("run", "http", "127.0.0.1", 8000, "/mcp"),
     ]
+
+
+def test_main_serves_the_deployed_layers_bound_to_the_configured_service(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    configured: list[Service] = []
+    served: list[tuple[str, list[Middleware]]] = []
+
+    def configure(service: Service) -> None:
+        configured.append(service)
+
+    def run(
+        _self: FastMCP[None],
+        transport: str,
+        *,
+        host: str,
+        port: int,
+        path: str,
+        middleware: list[Middleware],
+    ) -> None:
+        _ = (transport, host, port)
+        served.append((path, middleware))
+
+    monkeypatch.delenv(RESULT_TIMEOUT_ENV, raising=False)
+    monkeypatch.setattr("mcp_harness.telemetry.Service.configure", configure)
+    monkeypatch.setattr("fastmcp.FastMCP.run", run)
+    entry.main()
+    [service] = configured
+    [(path, layers)] = served
+    expected = Deployment.middleware(service)
+    assert path == Deployment.PATH
+    assert [layer.cls for layer in layers] == [layer.cls for layer in expected]
+    assert [layer.kwargs for layer in layers] == [layer.kwargs for layer in expected]
+    assert [layer.kwargs["service"] for layer in layers if layer.kwargs] == [service]
 
 
 def test_main_reads_host(monkeypatch: pytest.MonkeyPatch) -> None:
