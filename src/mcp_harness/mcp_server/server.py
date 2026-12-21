@@ -342,10 +342,6 @@ class _Committed(BaseModel):
     result: _Outcome | None = None
 
 
-class RefusalError(Exception):
-    """A revision the server refuses."""
-
-
 @final
 class Ledger:
     """The originals the server can revise and the revisions it has seen."""
@@ -357,38 +353,56 @@ class Ledger:
         self._revisions: set[str] = set()
         self._claimed: set[str] = set()
 
-    def record(self, task_id: str, description: str) -> None:
-        """Remember the text of a process_task Task."""
+    def start_process(self, task_id: str, description: str) -> TaskCreated:
+        """Remember a process_task Task and build its created event."""
         self._descriptions[task_id] = description
+        return TaskCreated(task_id=task_id, description=description)
 
-    def record_revision(self, task_id: str) -> None:
-        """Remember a revise_task Task, which can never be revised."""
-        self._revisions.add(task_id)
+    async def start_revision(
+        self, revision_id: str, target: str, feedback: str
+    ) -> TaskCreated:
+        """Remember a revise_task Task, which can never be revised, and admit it.
 
-    async def admit(self, target: str, feedback: str) -> tuple[str, Revision]:
-        """Claim the committed result of `target` for one revision.
+        The committed result of `target` is claimed for this one revision.
+        Nothing is awaited between the check of the claims and the claim, so of
+        two racing revisions exactly one is admitted.
 
         Raises:
-            RefusalError: The target is a revision, has no committed result or was
+            ToolError: The target is a revision, has no committed result or was
                 already revised.
         """
+        self._revisions.add(revision_id)
+        found = await self._find(target)
+        if isinstance(found, str):
+            logfire.warning(
+                "revision refused {task_id}",
+                task_id=target,
+                revision_id=revision_id,
+                reason=found,
+            )
+            raise ToolError(found)
+        description, original_result = found
+        self._claimed.add(target)
+        return TaskCreated(
+            task_id=revision_id,
+            description=description,
+            revision=Revision(
+                original_task_id=target,
+                original_result=original_result,
+                feedback=feedback,
+            ),
+        )
+
+    async def _find(self, target: str) -> tuple[str, TaskResult] | str:
         if target in self._revisions:
-            msg = f"task {target} is a revision"
-            raise RefusalError(msg)
+            return f"task {target} is a revision"
         description = self._descriptions.get(target)
         original_result = None if description is None else await self._committed(target)
         if description is None or original_result is None:
-            msg = f"task {target} has no result to revise"
-            raise RefusalError(msg)
+            return f"task {target} has no result to revise"
         if target in self._claimed:
-            msg = f"task {target} was already revised"
-            raise RefusalError(msg)
-        self._claimed.add(target)
-        return description, Revision(
-            original_task_id=target,
-            original_result=original_result,
-            feedback=feedback,
-        )
+            return f"task {target} was already revised"
+        return description, original_result
 
     async def _committed(self, task_id: str) -> TaskResult | None:
         try:
@@ -458,10 +472,7 @@ class Instance:
             A worker does the work asynchronously as an MCP Task.
             """
             task_id = waiters.task_id(PROCESS_TASK)
-            ledger.record(task_id, description)
-            return await waiters.wait(
-                TaskCreated(task_id=task_id, description=description)
-            )
+            return await waiters.wait(ledger.start_process(task_id, description))
 
         _ = mcp.tool(process_task, task=TaskConfig(mode="required"))
 
@@ -476,22 +487,8 @@ class Instance:
             A worker does the work asynchronously as an MCP Task.
             """
             revision_id = waiters.task_id(REVISE_TASK)
-            ledger.record_revision(revision_id)
-            try:
-                description, revision = await ledger.admit(task_id, feedback)
-            except RefusalError as refusal:
-                reason = str(refusal)
-                logfire.warning(
-                    "revision refused {task_id}",
-                    task_id=task_id,
-                    revision_id=revision_id,
-                    reason=reason,
-                )
-                raise ToolError(reason) from None
             return await waiters.wait(
-                TaskCreated(
-                    task_id=revision_id, description=description, revision=revision
-                )
+                await ledger.start_revision(revision_id, task_id, feedback)
             )
 
         _ = mcp.tool(revise_task, task=TaskConfig(mode="required"))
