@@ -4,7 +4,7 @@ from typing import Final
 
 import pytest
 
-from mcp_harness.client.wakes import Table, Tasks
+from mcp_harness.client.wakes import Table, Tasks, Waiter
 from mcp_harness.contract import TASK_COMPLETED, TASK_FAILED
 from tests.conftest import EVENT_TIMEOUT
 from tests.support.pauses import StubbornTimer
@@ -147,6 +147,29 @@ class TestPause:
             stubborn.release.set()
 
         assert waited < EVENT_TIMEOUT / 2
+
+
+class TestWake:
+    @pytest.mark.asyncio
+    async def test_a_wake_before_the_pause_ends_it_at_once_with_its_type(self) -> None:
+        waiter = Waiter(sleep=endless, bound=EVENT_TIMEOUT)
+
+        waiter.wake(TASK_FAILED)
+        async with asyncio.timeout(EVENT_TIMEOUT):
+            ending = await waiter.pause(LONG_PAUSE)
+
+        assert ending == TASK_FAILED
+
+    @pytest.mark.asyncio
+    async def test_the_last_wake_names_the_ending(self) -> None:
+        waiter = Waiter(sleep=endless, bound=EVENT_TIMEOUT)
+
+        waiter.wake(TASK_FAILED)
+        waiter.wake(TASK_COMPLETED)
+        async with asyncio.timeout(EVENT_TIMEOUT):
+            ending = await waiter.pause(LONG_PAUSE)
+
+        assert ending == TASK_COMPLETED
 
 
 class TestWoken:
