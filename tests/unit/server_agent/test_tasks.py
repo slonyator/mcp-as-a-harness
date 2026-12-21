@@ -145,7 +145,7 @@ async def connected(
 
 class TestProcess:
     @pytest.mark.asyncio
-    async def test_lost_skill_read_repeats_selection_and_hands_back_once(
+    async def test_a_lost_skill_read_is_read_again_and_selects_once(
         self, mocker: MockerFixture, capfire: CaptureLogfire
     ) -> None:
         model = RecordingModel()
@@ -161,15 +161,13 @@ class TestProcess:
             await session.call(lose_read)
             await model.worker().process(session, occurrence)
             outcome = outcome_of(await ended(task))
-        assert len(finished(capfire, "MCP send tools/call claim_task")) == 2
-        assert model.selection_prompts == [description, description]
+        assert len(finished(capfire, "MCP send tools/call claim_task")) == 1
+        assert model.selection_prompts == [description]
         assert model.prompts == [description]
         assert outcome.structured_content == RESULT
         assert templates(capfire) == [
             "task created {task_id}",
             "task claimed {task_id}",
-            "event received {event_type} {task_id}",
-            "skill selection {task_id}",
             "event received {event_type} {task_id}",
             "skill selection {task_id}",
             "skill loaded {skill_uri} for {task_id}",
