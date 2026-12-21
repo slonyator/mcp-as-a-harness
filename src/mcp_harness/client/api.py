@@ -18,7 +18,7 @@ from fastmcp.client.transports import ClientTransport
 from pydantic_ai.models import Model
 
 from mcp_harness import telemetry
-from mcp_harness.client.broadcast import Streams
+from mcp_harness.client.broadcast import Subscribers
 from mcp_harness.client.coordination import Coordinator
 from mcp_harness.client.dependencies import HealthCheck, State
 from mcp_harness.client.gateway import TaskServer
@@ -80,15 +80,15 @@ class _Server(uvicorn.Server):
     when the graceful timeout expires.
     """
 
-    def __init__(self, config: uvicorn.Config, streams: Streams) -> None:
-        """Serve `config`; `streams` holds the app's open event streams."""
+    def __init__(self, config: uvicorn.Config, subscribers: Subscribers) -> None:
+        """Serve `config`; `subscribers` holds the app's open event streams."""
         super().__init__(config)
-        self.streams = streams
+        self.subscribers = subscribers
 
     @override
     async def shutdown(self, sockets: list[socket.socket] | None = None) -> None:
         """End the event streams, then shut down as uvicorn does."""
-        self.streams.close()
+        self.subscribers.close()
         await super().shutdown(sockets)
 
     @override
@@ -117,7 +117,7 @@ class App[TransportT: ClientTransport]:
 
     The client is replaced when the MCP server goes away and a request needs it.
     The app's lifespan also runs the coordinator, whose waits follow every started task;
-    closing the streams ends the app's open event streams.
+    closing the subscribers ends the app's open event streams.
     """
 
     def __init__[ClientT](
@@ -140,7 +140,7 @@ class App[TransportT: ClientTransport]:
         self.reviewer: Callable[[], Reviewer] = lambda: Reviewer(model)
         self.attempts = attempts
         self.sleep = sleep
-        self.streams = Streams()
+        self.subscribers = Subscribers()
 
     def build(self) -> FastAPI:
         """Build the app; its lifespan connects the client and runs the coordinator."""
@@ -161,7 +161,7 @@ class App[TransportT: ClientTransport]:
             port=port,
             timeout_graceful_shutdown=SHUTDOWN_TIMEOUT_SECONDS,
         )
-        _Server(config, self.streams).run()
+        _Server(config, self.subscribers).run()
 
     @asynccontextmanager
     async def _lifespan(self, _app: FastAPI) -> AsyncGenerator[State]:
@@ -173,13 +173,15 @@ class App[TransportT: ClientTransport]:
         with telemetry.ExpectedOutcomes(EXPECTED_OUTCOMES):
             async with Session(self.connect, attempts=self.attempts) as session:
                 task_server = TaskServer(session, sleep=self.sleep)
-                coordinator = Coordinator(task_server, self.reviewer(), self.streams)
+                coordinator = Coordinator(
+                    task_server, self.reviewer(), self.subscribers
+                )
                 async with coordinator.running():
                     logfire.info("client agent connected")
                     yield {
                         "coordinator": coordinator,
                         "health": self.health,
-                        "streams": self.streams,
+                        "subscribers": self.subscribers,
                     }
             logfire.info("client agent disconnected")
 

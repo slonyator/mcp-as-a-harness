@@ -16,7 +16,7 @@ from opentelemetry.trace import StatusCode
 from opentelemetry.util.types import AttributeValue
 
 from mcp_harness.client import gateway
-from mcp_harness.client.broadcast import Streams
+from mcp_harness.client.broadcast import Subscribers
 from mcp_harness.client.coordination import Coordinator, StoppedError
 from mcp_harness.client.gateway import UNREACHABLE, Snapshot, TaskServer
 from mcp_harness.client.review import Reviewer
@@ -73,13 +73,13 @@ async def settle() -> None:
 
 @dataclass(frozen=True, slots=True)
 class Following:
-    """A coordinator running on a session to `mcp`, its streams and a client."""
+    """A coordinator running on a session to `mcp`, its subscribers and a client."""
 
     mcp: FastMCP[None]
     server: TaskServer
     client: InMemoryClient
     coordinator: Coordinator
-    streams: Streams
+    subscribers: Subscribers
 
 
 @dataclass(frozen=True, slots=True)
@@ -119,18 +119,18 @@ async def following(
             Session(lambda: connect(mcp), attempts=1) as session,
         ):
             server = TaskServer(session, sleep=polls or FastPolls())
-            streams = Streams()
+            subscribers = Subscribers()
             reviewer = Reviewer((scripted or ScriptedReview()).model)
-            coordinator = Coordinator(server, reviewer, streams)
+            coordinator = Coordinator(server, reviewer, subscribers)
             async with coordinator.running():
-                yield Following(mcp, server, client, coordinator, streams)
+                yield Following(mcp, server, client, coordinator, subscribers)
 
 
 @asynccontextmanager
 async def tracked(scripted: ScriptedReview) -> AsyncGenerator[Started]:
     mcp = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
     async with ending_tasks(mcp), following(mcp, scripted=scripted) as running:
-        stream = running.streams.open()
+        stream = running.subscribers.open()
         task_id = await running.coordinator.start(TEXT)
         yield Started(running, stream, task_id)
 
@@ -202,10 +202,10 @@ class TestRunning:
         mcp = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
         async with ending_tasks(mcp):
             async with following(mcp, polls) as running:
-                stream = running.streams.open()
+                stream = running.subscribers.open()
                 task_id = await running.coordinator.start(TEXT)
                 await polled(polls)
-            running.streams.close()
+            running.subscribers.close()
             received = await next_snapshot(stream)
 
         [span] = wait_spans(capfire)
@@ -256,7 +256,7 @@ class TestRunning:
         mcp = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
         relays: list[Relayed[FastMCPTransport]] = relaying(monkeypatch, TASK_COMPLETED)
         async with following(mcp, polls) as running, connect(mcp) as other:
-            stream = running.streams.open()
+            stream = running.subscribers.open()
             await wait_for_logs(capfire, FOLLOWED, 3)
             polls.arm()
             local = await running.coordinator.start(TEXT)
@@ -283,7 +283,7 @@ class TestStart:
         polls = FastPolls()
         mcp = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
         async with following(mcp, polls) as running:
-            stream = running.streams.open()
+            stream = running.subscribers.open()
             polls.arm()
             task_id = await running.coordinator.start(TEXT)
             await polls.entered()
@@ -311,7 +311,7 @@ class TestStart:
         polls = FastPolls()
         mcp = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
         async with following(mcp, polls) as running:
-            stream = running.streams.open()
+            stream = running.subscribers.open()
             with logfire.span("request"):
                 link = trace.get_current_span().get_span_context()
                 task_id = await running.coordinator.start(TEXT)
@@ -338,7 +338,7 @@ class TestStart:
     ) -> None:
         mcp = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
         async with following(mcp) as running:
-            streams = [running.streams.open(), running.streams.open()]
+            streams = [running.subscribers.open(), running.subscribers.open()]
             task_id = await running.coordinator.start(TEXT)
             await hand_back_when_waiting(running.client, capfire, task_id)
             received = [await next_snapshot(stream) for stream in streams]
@@ -352,7 +352,7 @@ class TestStart:
     ) -> None:
         mcp = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
         async with following(mcp) as running:
-            stream = running.streams.open()
+            stream = running.subscribers.open()
             task_id = await running.coordinator.start(TEXT)
             await hand_back_failure_when_waiting(running.client, capfire, task_id, "x")
             received = await next_snapshot(stream)
@@ -368,7 +368,7 @@ class TestStart:
     async def test_ends_with_a_cancelled_task(self, capfire: CaptureLogfire) -> None:
         mcp = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
         async with following(mcp) as running:
-            stream = running.streams.open()
+            stream = running.subscribers.open()
             task_id = await running.coordinator.start(TEXT)
             await cancel_task(running.client, task_id)
             received = await next_snapshot(stream)
@@ -427,7 +427,7 @@ class TestStart:
         mcp = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
         mcp.add_middleware(rejecting)
         async with following(mcp) as running:
-            stream = running.streams.open()
+            stream = running.subscribers.open()
             rejecting.armed = True
             task_id = await running.coordinator.start(TEXT)
             received = await next_snapshot(stream)
@@ -444,7 +444,9 @@ class TestStart:
     async def test_starts_nothing_outside_running(self) -> None:
         mcp = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
         async with connect(mcp), Session(lambda: connect(mcp), attempts=1) as session:
-            coordinator = Coordinator(TaskServer(session), Reviewer("test"), Streams())
+            coordinator = Coordinator(
+                TaskServer(session), Reviewer("test"), Subscribers()
+            )
 
             with pytest.raises(StoppedError):
                 _ = await coordinator.start(TEXT)
@@ -464,7 +466,7 @@ class TestStart:
             coordinator = Coordinator(
                 TaskServer(session, sleep=FastPolls()),
                 Reviewer(ScriptedReview().model),
-                Streams(),
+                Subscribers(),
             )
             async with coordinator.running():
                 held.hold("tools/call")
@@ -490,10 +492,10 @@ class TestRead:
                     Session.http(mcp.url, EventsClientExtension()) as client,
                 ):
                     server = TaskServer(session, sleep=FastPolls())
-                    streams = Streams()
-                    coordinator = Coordinator(server, Reviewer("test"), streams)
+                    subscribers = Subscribers()
+                    coordinator = Coordinator(server, Reviewer("test"), subscribers)
                     async with coordinator.running():
-                        stream = streams.open()
+                        stream = subscribers.open()
                         held.hold("tasks/get")
                         task_id = await coordinator.start(TEXT)
                         snapshot = await next_snapshot(stream)

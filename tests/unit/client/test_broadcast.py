@@ -4,7 +4,7 @@ from contextlib import aclosing
 
 import pytest
 
-from mcp_harness.client.broadcast import Streams
+from mcp_harness.client.broadcast import Subscribers
 from mcp_harness.client.gateway import Snapshot
 from tests.conftest import EVENT_TIMEOUT
 
@@ -27,11 +27,11 @@ class TestOpen:
     async def test_a_stream_gets_only_what_is_published_while_it_is_open(
         self,
     ) -> None:
-        streams = Streams()
-        streams.publish(DONE)
-        late = streams.open()
+        subscribers = Subscribers()
+        subscribers.publish(DONE)
+        late = subscribers.open()
 
-        streams.close()
+        subscribers.close()
 
         assert await next_snapshot(late) is None
 
@@ -39,12 +39,12 @@ class TestOpen:
 class TestPublish:
     @pytest.mark.asyncio
     async def test_every_open_stream_gets_each_outcome_in_order(self) -> None:
-        streams = Streams()
-        opened = [streams.open(), streams.open()]
+        subscribers = Subscribers()
+        opened = [subscribers.open(), subscribers.open()]
         other = Snapshot(task_id="t2", status="cancelled")
 
-        streams.publish(DONE)
-        streams.publish(other)
+        subscribers.publish(DONE)
+        subscribers.publish(other)
 
         for stream in opened:
             assert [await next_snapshot(stream), await next_snapshot(stream)] == [
@@ -54,13 +54,13 @@ class TestPublish:
 
     @pytest.mark.asyncio
     async def test_reaches_no_stream_its_reader_has_closed(self) -> None:
-        streams = Streams()
-        stream = streams.open()
-        streams.publish(DONE)
+        subscribers = Subscribers()
+        stream = subscribers.open()
+        subscribers.publish(DONE)
         async with aclosing(stream):
             _ = await next_snapshot(stream)
 
-        streams.publish(DONE)
+        subscribers.publish(DONE)
 
         assert await next_snapshot(stream) is None
 
@@ -68,20 +68,20 @@ class TestPublish:
 class TestClose:
     @pytest.mark.asyncio
     async def test_ends_every_open_stream(self) -> None:
-        streams = Streams()
-        opened = [streams.open(), streams.open()]
+        subscribers = Subscribers()
+        opened = [subscribers.open(), subscribers.open()]
         waiting = [asyncio.create_task(next_snapshot(stream)) for stream in opened]
         await settle()
 
-        streams.close()
+        subscribers.close()
 
         assert [await task for task in waiting] == [None, None]
 
     @pytest.mark.asyncio
     async def test_a_stream_opened_after_closing_ends_at_once(self) -> None:
-        streams = Streams()
-        streams.close()
+        subscribers = Subscribers()
+        subscribers.close()
 
-        received = await next_snapshot(streams.open())
+        received = await next_snapshot(subscribers.open())
 
         assert received is None

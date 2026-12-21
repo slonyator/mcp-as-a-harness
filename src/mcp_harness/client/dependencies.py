@@ -5,7 +5,7 @@ from typing import Annotated, Final, TypedDict
 
 from fastapi import Depends, Request
 
-from mcp_harness.client.broadcast import Streams
+from mcp_harness.client.broadcast import Subscribers
 from mcp_harness.client.coordination import Coordinator
 from mcp_harness.client.gateway import Snapshot
 
@@ -22,7 +22,7 @@ class State(TypedDict):
 
     coordinator: Coordinator
     health: HealthCheck
-    streams: Streams
+    subscribers: Subscribers
 
 
 class StateRequest(Request[State]):
@@ -49,7 +49,7 @@ class Provider:
     @staticmethod
     def stream(request: StateRequest) -> AsyncGenerator[Snapshot]:
         """Open the stream before the response to the caller starts."""
-        return request.state["streams"].open()
+        return request.state["subscribers"].open()
 
 
 type HealthDep = Annotated[None, Depends(Provider.health)]

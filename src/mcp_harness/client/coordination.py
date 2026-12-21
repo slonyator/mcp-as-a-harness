@@ -15,7 +15,7 @@ from fastmcp.exceptions import ToolError
 from opentelemetry import context, trace
 from opentelemetry.trace import SpanContext
 
-from mcp_harness.client.broadcast import Streams
+from mcp_harness.client.broadcast import Subscribers
 from mcp_harness.client.gateway import NotFoundError, Snapshot, TaskServer
 from mcp_harness.client.review import Accepted, Reviewer, RevisionRequested, Verdict
 from mcp_harness.contract import PROTOCOL_ERROR, TaskResult, UnavailableError
@@ -47,12 +47,12 @@ class Coordinator:
     """
 
     def __init__(
-        self, server: TaskServer, reviewer: Reviewer, streams: Streams
+        self, server: TaskServer, reviewer: Reviewer, subscribers: Subscribers
     ) -> None:
-        """Follow Tasks on `server`, review with `reviewer`, publish to `streams`."""
+        """Follow Tasks on `server`, review with `reviewer`, tell `subscribers`."""
         self._server = server
         self._reviewer = reviewer
-        self._streams = streams
+        self._subscribers = subscribers
         self._open: dict[str, _Work] = {}
         self._outcomes: dict[str, Snapshot] = {}
         self._waits: dict[asyncio.Task[None], anyio.CancelScope] = {}
@@ -180,7 +180,7 @@ class Coordinator:
             logfire.warning("task result failed {task_id}", task_id=outcome.task_id)
         else:
             logfire.info("task cancelled {task_id}", task_id=outcome.task_id)
-        self._streams.publish(outcome)
+        self._subscribers.publish(outcome)
 
     async def _settled(self, task_id: str, work: _Work) -> Snapshot:
         first = await self._followed(task_id)

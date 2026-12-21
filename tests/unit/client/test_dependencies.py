@@ -7,7 +7,7 @@ from starlette.responses import Response
 from starlette.routing import Route
 
 from mcp_harness.client import dependencies
-from mcp_harness.client.broadcast import Streams
+from mcp_harness.client.broadcast import Subscribers
 from mcp_harness.client.coordination import Coordinator
 from mcp_harness.client.dependencies import (
     HealthCheck,
@@ -29,8 +29,8 @@ def app_state(health: HealthCheck = healthy) -> State:
     server = TaskServer(Session(lambda: connect(Instance.create()), attempts=1))
     return {
         "health": health,
-        "coordinator": Coordinator(server, Reviewer("test"), Streams()),
-        "streams": Streams(),
+        "coordinator": Coordinator(server, Reviewer("test"), Subscribers()),
+        "subscribers": Subscribers(),
     }
 
 
@@ -77,10 +77,10 @@ class TestStream:
         state = app_state()
         earlier = Snapshot(task_id="earlier", status="cancelled")
         published = Snapshot(task_id="published", status="cancelled")
-        state["streams"].publish(earlier)
+        state["subscribers"].publish(earlier)
         stream = Provider.stream(request_of(state))
 
-        state["streams"].publish(published)
+        state["subscribers"].publish(published)
         async with asyncio.timeout(EVENT_TIMEOUT):
             received = await anext(stream, None)
 
