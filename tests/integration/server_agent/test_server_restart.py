@@ -13,13 +13,11 @@ from logfire.testing import CaptureLogfire
 from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.trace import StatusCode
 
-from mcp_harness import telemetry
 from mcp_harness.contract import (
     PROTOCOL_ERROR,
     Session,
     Subscription,
 )
-from mcp_harness.server_agent import __main__ as entry
 from tests.conftest import EVENT_TIMEOUT, collect, tolerate_unclosed_push_stream
 from tests.spans import error_records, exception_types, is_error, logs, span_context
 from tests.support.client import WARN, logged_task_ids, wait_for_logs
@@ -58,7 +56,6 @@ async def test_a_server_restart_under_the_event_agent_is_a_warning(
     capfire: CaptureLogfire,
 ) -> None:
     with (
-        telemetry.ExpectedOutcomes(entry.EXPECTED_OUTCOMES),
         tolerate_unclosed_push_stream(),
     ):
         async with (
@@ -112,7 +109,6 @@ async def test_a_cancellation_after_a_server_restart_still_stops_the_task(
 ) -> None:
     model = HeldModel()
     with (
-        telemetry.ExpectedOutcomes(entry.EXPECTED_OUTCOMES),
         tolerate_unclosed_push_stream(),
     ):
         async with (
@@ -149,7 +145,6 @@ async def test_an_unknown_event_on_the_stream_stays_an_error(
     capfire: CaptureLogfire,
 ) -> None:
     with (
-        telemetry.ExpectedOutcomes(entry.EXPECTED_OUTCOMES),
         tolerate_unclosed_push_stream(),
     ):
         async with (

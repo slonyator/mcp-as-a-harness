@@ -5,7 +5,7 @@ from collections import Counter
 from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from functools import partial
-from typing import Final, Literal, final
+from typing import Final, Literal, Protocol, final
 
 import pytest
 from fastmcp import Client, FastMCP
@@ -14,6 +14,7 @@ from fastmcp.skills import SkillsClientExtension
 from fastmcp_events import EventOccurrence, EventsClientExtension
 from fastmcp_tasks.client import ToolTask
 from logfire.testing import CaptureLogfire
+from mcp.client.extension import ClientExtension
 from opentelemetry.sdk.trace import ReadableSpan
 from pydantic import JsonValue, TypeAdapter
 from pydantic_ai.messages import (
@@ -23,7 +24,7 @@ from pydantic_ai.messages import (
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from mcp_harness.contract import TASK_CREATED, Session, TaskResult
-from mcp_harness.server_agent.events import Listener
+from mcp_harness.server_agent.running import Running
 from mcp_harness.server_agent.tasks import Worker
 from tests.conftest import EVENT_TIMEOUT, InMemoryClient, listen
 from tests.spans import finished
@@ -229,9 +230,10 @@ async def created_occurrences(
     return list(zip(occurrences, tasks, strict=True))
 
 
-type WorkerConnect = Callable[
-    [str], AbstractAsyncContextManager[Client[StreamableHttpTransport]]
-]
+class WorkerConnect(Protocol):
+    def __call__(
+        self, url: str, *extensions: ClientExtension
+    ) -> AbstractAsyncContextManager[Client[StreamableHttpTransport]]: ...
 
 
 @final
@@ -243,9 +245,8 @@ class WorkerConnections:
 
     @asynccontextmanager
     async def __call__(
-        self, url: str
+        self, url: str, *extensions: ClientExtension
     ) -> AsyncGenerator[Client[StreamableHttpTransport]]:
-        extensions = [EventsClientExtension(), SkillsClientExtension()]
         async with Session.http(url, *extensions) as client:
             self.clients.append(client)
             yield client
@@ -257,24 +258,13 @@ async def event_agent(
     worker: Worker,
     connect: WorkerConnect | None = None,
 ) -> AsyncGenerator[None]:
-    """Run the event agent against `mcp` as its entry point wires it.
+    """Run the event agent against `mcp` as its entry point runs it.
 
     `connect` replaces the connection the session opens, so a test can count and
     recognise the worker's clients.
     """
-    extensions = [EventsClientExtension(), SkillsClientExtension()]
-    session = Session(
-        partial(connect, mcp.url)
-        if connect
-        else partial(Session.http, mcp.url, *extensions),
-        attempts=100,
-    )
-
-    async def listen() -> None:
-        async with session:
-            await Listener(session, worker).run()
-
-    running_listener = asyncio.create_task(listen())
+    running = Running(partial(connect or Session.http, mcp.url), worker, attempts=100)
+    running_listener = asyncio.create_task(running.run())
     try:
         yield
     finally:

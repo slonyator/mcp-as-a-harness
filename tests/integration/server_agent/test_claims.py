@@ -18,10 +18,8 @@ from opentelemetry.util.types import AttributeValue
 from pydantic_ai.models.function import FunctionModel
 from starlette.types import ASGIApp
 
-from mcp_harness import telemetry
 from mcp_harness.contract import CLAIM_TASK, Session
 from mcp_harness.mcp_server import Instance
-from mcp_harness.server_agent import __main__ as entry
 from mcp_harness.server_agent.tasks import CALL_TIMEOUT_SECONDS, Worker
 from tests.conftest import EVENT_TIMEOUT, tolerate_unclosed_push_stream
 from tests.spans import descends_from, error_records, exception_types, finished, logs
@@ -74,7 +72,6 @@ def claimants(capfire: CaptureLogfire, template: str) -> list[AttributeValue]:
 async def serving(app: ASGIApp | None = None) -> AsyncGenerator[RestartableMcpServer]:
     """Serve an MCP server, with `app` in place of the default one, to the agents."""
     with (
-        telemetry.ExpectedOutcomes(entry.EXPECTED_OUTCOMES),
         tolerate_unclosed_push_stream(),
     ):
         async with RestartableMcpServer() as mcp:

@@ -18,10 +18,8 @@ from fastmcp.client.transports import StreamableHttpTransport
 from logfire.testing import CaptureLogfire
 from opentelemetry.sdk.trace import ReadableSpan
 
-from mcp_harness import telemetry
 from mcp_harness.contract import Session
 from mcp_harness.mcp_server import Instance
-from mcp_harness.server_agent import __main__ as entry
 from tests.conftest import EVENT_TIMEOUT, tolerate_unclosed_push_stream
 from tests.spans import descends_from, error_records, finished, logs
 from tests.support.client import INFO, WARN, wait_for_logs
@@ -71,7 +69,6 @@ async def stack(capfire: CaptureLogfire, model: HeldModel) -> AsyncGenerator[Sta
     server.add_middleware(unanswered)
     connections = WorkerConnections()
     with (
-        telemetry.ExpectedOutcomes(entry.EXPECTED_OUTCOMES),
         tolerate_unclosed_push_stream(),
     ):
         async with RestartableMcpServer() as mcp:
