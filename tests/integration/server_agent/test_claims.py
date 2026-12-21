@@ -199,6 +199,9 @@ async def test_a_lost_claim_answer_is_claimed_again_on_a_new_session(
     *,
     warned: bool,
 ) -> None:
+    """A cut answer closes the whole client, so an event stream may report the
+    loss before the claim request has ended; a stalled one only the claim sees.
+    """
     model = RecordingModel()
     worker = Worker(FunctionModel(model), server=SERVER, call_seconds=call_seconds)
     app = ToolFault(
@@ -225,7 +228,9 @@ async def test_a_lost_claim_answer_is_claimed_again_on_a_new_session(
     assert len(sends) == 2
     [lost] = logs(capfire, "MCP connection lost")
     [reopened] = logs(capfire, "MCP connection reopened")
-    assert (sends[0].end_time or 0) <= (lost.start_time or 0)
+    first_claim = sends[0].start_time if fault is Fault.CUT else sends[0].end_time
+    assert (first_claim or 0) <= (lost.start_time or 0)
+    assert (sends[0].end_time or 0) <= (sends[1].start_time or 0)
     assert (lost.start_time or 0) <= (reopened.start_time or 0)
     assert (reopened.start_time or 0) <= (sends[1].start_time or 0)
     assert (sends[1].end_time or 0) <= (selecting.start_time or 0)
