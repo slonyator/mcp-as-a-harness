@@ -29,6 +29,7 @@ class Tolerance:
 
     def __init__(self) -> None:
         self.users: int = 0
+        self.used: bool = False
         self.scope: warnings.catch_warnings[None] = warnings.catch_warnings()
 
 
@@ -120,6 +121,21 @@ def isolate(capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch) -> None:
     _ = capfire
 
 
+@pytest.fixture(autouse=True)
+def collect_held_streams() -> Generator[None]:
+    """Collect the push streams a test still held when its tolerance ended.
+
+    Only a test that used the tolerance pays for the collection, which runs in a
+    tolerance of its own. Left to the end of the session, those streams would
+    warn when neither that nor the test's filter for the send side is in place.
+    """
+    yield
+    if tolerance.used:
+        with tolerate_unclosed_push_stream():
+            pass
+        tolerance.used = False
+
+
 @asynccontextmanager
 async def connect(server: FastMCP[None]) -> AsyncGenerator[InMemoryClient]:
     """Connect an in-memory client with the Events extension to `server`."""
@@ -148,8 +164,13 @@ def tolerate_unclosed_push_stream() -> Generator[None]:
     The last one out also collects garbage, so a stream kept alive by a
     reference cycle warns while the filter is still in place.
 
-    The fastmcp-events client never closes a push stream's receive side.
+    The fastmcp-events client never closes a push stream's receive side. It
+    leaves the send side open too when the server ended a stream and the client
+    reopens it after its own session closed. The client keeps that side
+    registered, so it lives as long as the test holds the client, past this
+    scope; `collect_held_streams` collects it after the test.
     """
+    tolerance.used = True
     if tolerance.users == 0:
         tolerance.scope = warnings.catch_warnings()
         tolerance.scope.__enter__()

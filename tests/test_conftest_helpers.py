@@ -1,5 +1,7 @@
+import os
 import re
 import warnings
+from pathlib import Path
 
 import pytest
 
@@ -55,6 +57,7 @@ def test_nested_and_out_of_order_scopes_keep_protection() -> None:
 
 WARNS = """
 import warnings
+from pathlib import Path
 
 
 def test_warns():
@@ -93,3 +96,34 @@ def test_ignores_only_the_anyio_send_stream_warning(
         "no:asyncio",
     )
     result.assert_outcomes(passed=passed, failed=1 - passed)
+
+
+HOLDS = """
+import anyio
+from tests.conftest import tolerate_unclosed_push_stream
+
+
+def test_holds_an_open_stream():
+    with tolerate_unclosed_push_stream():
+        send, receive = anyio.create_memory_object_stream[int](1)
+        {closed}.close()
+        held = [{held}]
+        held.append(held)
+"""
+
+
+@pytest.mark.parametrize(("held", "closed"), [("send", "receive"), ("receive", "send")])
+def test_a_stream_the_test_still_holds_after_the_scope_does_not_fail_the_run(
+    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch, held: str, closed: str
+) -> None:
+    root = Path(__file__).parent.parent
+    monkeypatch.setenv("PYTHONPATH", os.pathsep.join([str(root), str(root / "src")]))
+    _ = pytester.makeconftest(
+        "from tests.conftest import collect_held_streams, pytest_collection_modifyitems"
+    )
+    _ = pytester.makepyfile(HOLDS.format(held=held, closed=closed))
+    result = pytester.runpytest_subprocess(
+        "-W", "error", "-p", "no:cacheprovider", "-p", "no:tach", "-p", "no:asyncio"
+    )
+    result.assert_outcomes(passed=1)
+    assert result.ret == pytest.ExitCode.OK
