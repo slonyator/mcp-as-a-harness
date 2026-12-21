@@ -30,7 +30,7 @@ from tests.support.client import (
     instrumentation_undone,
     waits_connection_logs,
 )
-from tests.support.http_server import RestartableMcpServer, entry_point_app
+from tests.support.http_server import RestartableMcpServer, deployed_app
 from tests.support.unreachable import silent_health_app
 
 pytestmark = [
@@ -100,7 +100,7 @@ async def test_a_healthy_server_gets_200_and_no_telemetry(
 ) -> None:
     async with RestartableMcpServer() as mcp:
         await mcp.stop()
-        await mcp.start(entry_point_app(monkeypatch))
+        await mcp.start(deployed_app())
         app = served_by_entry_point(client_app(mcp), monkeypatch)
         async with serving(app) as served:
             status, body = await probe(served)
@@ -118,12 +118,12 @@ async def test_a_stopped_server_gets_503_and_no_telemetry(
 ) -> None:
     async with RestartableMcpServer() as mcp:
         await mcp.stop()
-        await mcp.start(entry_point_app(monkeypatch))
+        await mcp.start(deployed_app())
         app = served_by_entry_point(client_app(mcp), monkeypatch)
         async with serving(app) as served:
             await mcp.stop()
             first = await served.http.get("/health")
-            await mcp.start(entry_point_app(monkeypatch))
+            await mcp.start(deployed_app())
             recovered = await probe(served)
     assert_unavailable(first)
     assert recovered == (200, HEALTH_BODY)
@@ -138,7 +138,7 @@ async def test_a_server_that_never_answers_gets_503_at_the_deadline(
     monkeypatch.setattr(dependencies, "PROBE_TIMEOUT_SECONDS", 0.3)
     async with RestartableMcpServer() as mcp:
         await mcp.stop()
-        await mcp.start(entry_point_app(monkeypatch))
+        await mcp.start(deployed_app())
         app = served_by_entry_point(client_app(mcp), monkeypatch)
         async with serving(app) as served:
             await mcp.stop()
@@ -155,7 +155,7 @@ async def test_a_health_request_with_an_empty_host_leaves_no_span(
 ) -> None:
     async with RestartableMcpServer() as mcp:
         await mcp.stop()
-        await mcp.start(entry_point_app(monkeypatch))
+        await mcp.start(deployed_app())
         app = served_by_entry_point(client_app(mcp), monkeypatch)
         async with serving(app) as served:
             health = await served.http.get("/health", headers={"host": ""})

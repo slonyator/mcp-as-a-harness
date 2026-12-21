@@ -5,15 +5,13 @@ import logging
 from types import TracebackType
 from typing import Final, Self, final, override
 
-import pytest
 import uvicorn
 from fastmcp import FastMCP
 from starlette.applications import Starlette
-from starlette.middleware import Middleware
 
 from mcp_harness import telemetry
 from mcp_harness.mcp_server import Instance
-from mcp_harness.mcp_server import __main__ as entry
+from mcp_harness.mcp_server.deployment import Deployment
 from tests.conftest import EVENT_TIMEOUT
 from tests.support.asgi import ASGIApp
 from tests.support.ports import free_port
@@ -135,27 +133,7 @@ async def serve_holding(mcp: RestartableMcpServer) -> Unanswered:
     return held
 
 
-def entry_point_app(monkeypatch: pytest.MonkeyPatch) -> Starlette:
-    """The HTTP app the MCP server's entry point serves, with its own layers."""
-    launched: list[tuple[FastMCP[None], str, list[Middleware]]] = []
-
-    def run(
-        self: FastMCP[None],
-        transport: str,
-        *,
-        host: str,
-        port: int,
-        path: str,
-        middleware: list[Middleware],
-    ) -> None:
-        del transport, host, port
-        launched.append((self, path, middleware))
-
-    def configure(_service: telemetry.Service) -> None:
-        return None
-
-    monkeypatch.setattr("mcp_harness.telemetry.Service.configure", configure)
-    monkeypatch.setattr("fastmcp.FastMCP.run", run)
-    entry.main()
-    [(server, path, layers)] = launched
-    return server.http_app(path=path, middleware=layers)
+def deployed_app(server: FastMCP[None] | None = None) -> Starlette:
+    """The HTTP app the MCP server is deployed as, around `server` or a new one."""
+    service = telemetry.Service("mcp-server", distributed_tracing=True)
+    return Deployment.app(server or Instance.create(), service)

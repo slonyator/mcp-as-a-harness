@@ -9,7 +9,7 @@ from types import FrameType
 import httpx2
 import pytest
 import uvicorn
-from fastmcp import Client, FastMCP
+from fastmcp import Client
 from fastmcp.client.transports import StreamableHttpTransport
 from fastmcp_events import EventsClientExtension
 from logfire.testing import CaptureLogfire
@@ -23,7 +23,7 @@ from mcp_harness.mcp_server import Instance
 from tests.conftest import EVENT_TIMEOUT, tolerate_unclosed_push_stream
 from tests.spans import error_records
 from tests.support.asgi import AsgiValue, lifespan
-from tests.support.http_server import RestartableMcpServer, entry_point_app
+from tests.support.http_server import RestartableMcpServer, deployed_app
 from tests.support.sessions import drain
 from tests.support.streams import OPEN_SUBSCRIPTION
 from tests.support.tasks import STREAM_ENDED, ending_tasks, start_task
@@ -55,7 +55,6 @@ def record_stop_signals() -> Generator[list[int]]:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("signum", _STOP_SIGNALS)
 async def test_a_stop_ends_an_event_stream_and_still_answers_a_request_in_flight(
-    monkeypatch: pytest.MonkeyPatch,
     capfire: CaptureLogfire,
     received: list[int],
     signum: signal.Signals,
@@ -63,15 +62,9 @@ async def test_a_stop_ends_an_event_stream_and_still_answers_a_request_in_flight
     held = Unanswered()
     server = Instance.create()
     server.add_middleware(held)
-
-    def create(*, result_timeout_seconds: float) -> FastMCP[None]:
-        del result_timeout_seconds
-        return server
-
-    monkeypatch.setattr(Instance, "create", staticmethod(create))
     async with ending_tasks(server):
         mcp = RestartableMcpServer()
-        await mcp.start(entry_point_app(monkeypatch))
+        await mcp.start(deployed_app(server))
         try:
             with (
                 tolerate_unclosed_push_stream(),
@@ -109,7 +102,7 @@ async def test_a_stop_ends_an_event_stream_and_still_answers_a_request_in_flight
 
 @pytest.mark.asyncio
 async def test_a_stop_leaves_an_open_response_that_is_no_event_stream_to_finish(
-    monkeypatch: pytest.MonkeyPatch, received: list[int]
+    received: list[int],
 ) -> None:
     release = asyncio.Event()
 
@@ -121,7 +114,7 @@ async def test_a_stop_leaves_an_open_response_that_is_no_event_stream_to_finish(
     async def answer(_request: Request) -> Response:
         return StreamingResponse(chunks())
 
-    app = entry_point_app(monkeypatch)
+    app = deployed_app()
     app.add_route("/slow", answer)
     mcp = RestartableMcpServer()
     await mcp.start(app)
@@ -149,11 +142,9 @@ async def test_a_stop_leaves_an_open_response_that_is_no_event_stream_to_finish(
 
 
 @pytest.mark.asyncio
-async def test_a_refused_event_stream_is_answered_with_its_error(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_a_refused_event_stream_is_answered_with_its_error() -> None:
     mcp = RestartableMcpServer()
-    await mcp.start(entry_point_app(monkeypatch))
+    await mcp.start(deployed_app())
 
     async def refusal(client: Client[StreamableHttpTransport]) -> str:
         with pytest.raises(MCP_ERROR, match="Unknown event") as refused:
@@ -174,9 +165,9 @@ async def test_a_refused_event_stream_is_answered_with_its_error(
 
 @pytest.mark.asyncio
 async def test_the_signal_handlers_are_restored_when_the_lifespan_ends(
-    monkeypatch: pytest.MonkeyPatch, received: list[int]
+    received: list[int],
 ) -> None:
-    app = entry_point_app(monkeypatch)
+    app = deployed_app()
     before = [signal.getsignal(signum) for signum in _STOP_SIGNALS]
     state: dict[str, AsgiValue] = {}
     async with lifespan(app, state):
@@ -192,9 +183,9 @@ async def test_the_signal_handlers_are_restored_when_the_lifespan_ends(
 
 
 def test_a_forced_exit_leaves_the_prior_signal_handlers_in_place(
-    monkeypatch: pytest.MonkeyPatch, received: list[int]
+    received: list[int],
 ) -> None:
-    server = uvicorn.Server(uvicorn.Config(entry_point_app(monkeypatch)))
+    server = uvicorn.Server(uvicorn.Config(deployed_app()))
     before = [signal.getsignal(signum) for signum in _STOP_SIGNALS]
 
     async def force_the_exit() -> None:
@@ -214,10 +205,10 @@ def test_a_forced_exit_leaves_the_prior_signal_handlers_in_place(
 
 
 @pytest.mark.asyncio
-async def test_a_server_outside_the_main_thread_leaves_the_signal_handlers_alone(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    app = entry_point_app(monkeypatch)
+async def test_a_server_outside_the_main_thread_leaves_the_signal_handlers_alone() -> (
+    None
+):
+    app = deployed_app()
     before = [signal.getsignal(signum) for signum in _STOP_SIGNALS]
     served: list[tuple[bool, bool]] = []
 
