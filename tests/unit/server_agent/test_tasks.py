@@ -178,6 +178,30 @@ class TestProcess:
         ]
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("step", ["list_skills", "read_skill"])
+    async def test_a_connect_failure_while_reading_skills_is_a_loss_not_a_task_failure(
+        self, step: str, mocker: MockerFixture, capfire: CaptureLogfire
+    ) -> None:
+        model = RecordingModel()
+        description = "Lost, not failed."
+
+        async def lose(client: InMemoryClient) -> None:
+            _ = mocker.patch.object(
+                client, step, side_effect=RuntimeError("Client failed to connect: lost")
+            )
+
+        async with connected(server()) as (client, session):
+            [(occurrence, task)] = await created_occurrences(client, [description])
+            await session.call(lose)
+            await model.worker().process(session, occurrence)
+            outcome = outcome_of(await ended(task))
+        assert finished(capfire, "MCP send tools/call fail_task") == []
+        assert logs(capfire, "task failed {task_id}") == []
+        assert model.prompts == [description]
+        assert not outcome.is_error
+        assert outcome.structured_content == RESULT
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize(
         "answer",
         [
