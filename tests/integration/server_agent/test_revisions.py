@@ -7,10 +7,8 @@ import pytest
 from logfire.testing import CaptureLogfire
 from opentelemetry.sdk.trace import ReadableSpan
 
-from mcp_harness import telemetry
 from mcp_harness.contract import SKILL_FILE, Session
 from mcp_harness.mcp_server.server import SKILLS_DIR
-from mcp_harness.server_agent import __main__ as entry
 from tests.conftest import EVENT_TIMEOUT, tolerate_unclosed_push_stream
 from tests.spans import error_records, finished, logs
 from tests.support.client import wait_for_logs
@@ -72,7 +70,6 @@ async def serving(
     capfire: CaptureLogfire, model: RecordingModel
 ) -> AsyncGenerator[RestartableMcpServer]:
     async with AsyncExitStack() as stack:
-        _ = stack.enter_context(telemetry.ExpectedOutcomes(entry.EXPECTED_OUTCOMES))
         _ = stack.enter_context(tolerate_unclosed_push_stream())
         mcp = await stack.enter_async_context(RestartableMcpServer())
         async with event_agent(mcp, model.worker()):

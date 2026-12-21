@@ -20,7 +20,6 @@ from mcp_harness.client.api import App
 from mcp_harness.client.routes import Receipt
 from mcp_harness.contract import Session
 from mcp_harness.mcp_server import __main__ as server_entry
-from mcp_harness.server_agent import __main__ as agent_entry
 from mcp_harness.server_agent.tasks import Worker
 from tests.conftest import tolerate_unclosed_push_stream
 from tests.spans import error_records
@@ -68,7 +67,6 @@ async def serving_server(
     """Serve `app` over HTTP, expecting what the MCP server and event agent expect."""
     with (
         telemetry.ExpectedOutcomes(server_entry.EXPECTED_OUTCOMES),
-        telemetry.ExpectedOutcomes(agent_entry.EXPECTED_OUTCOMES),
         tolerate_unclosed_push_stream(),
     ):
         async with RestartableMcpServer() as mcp:

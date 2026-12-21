@@ -25,10 +25,8 @@ from pydantic import BaseModel, JsonValue
 from pydantic_ai.messages import ModelMessage, ModelResponse
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
-from mcp_harness import telemetry
 from mcp_harness.contract import CLAIM_TASK, Session, TaskResult, connection
 from mcp_harness.mcp_server import Instance
-from mcp_harness.server_agent import __main__ as entry
 from mcp_harness.server_agent.tasks import Worker
 from tests.conftest import EVENT_TIMEOUT, tolerate_unclosed_push_stream
 from tests.spans import (
@@ -159,7 +157,6 @@ async def serving(
 ) -> AsyncGenerator[RestartableMcpServer]:
     """Serve an MCP server, with `fault` on its first hand-back, to the worker."""
     with (
-        telemetry.ExpectedOutcomes(entry.EXPECTED_OUTCOMES),
         tolerate_unclosed_push_stream(),
     ):
         async with RestartableMcpServer() as mcp:
@@ -217,7 +214,6 @@ async def test_a_run_that_fails_with_an_uncaught_type_stays_an_error(
 ) -> None:
     model = RecordingModel(fail_on="Will fail.", error=UncaughtError("unexpected"))
     with (
-        telemetry.ExpectedOutcomes(entry.EXPECTED_OUTCOMES),
         tolerate_unclosed_push_stream(),
     ):
         mcp = Instance.create()
@@ -295,7 +291,6 @@ async def test_an_unreachable_server_is_a_warning_and_the_agent_continues(
     monkeypatch.setattr(connection, "RETRY_INTERVAL_SECONDS", RETRY_SECONDS)
     model = RecordingModel()
     with (
-        telemetry.ExpectedOutcomes(entry.EXPECTED_OUTCOMES),
         tolerate_unclosed_push_stream(),
     ):
         async with RestartableMcpServer() as mcp:
@@ -438,7 +433,6 @@ async def test_a_rejected_hand_back_is_a_warning(
         return model(messages, info)
 
     with (
-        telemetry.ExpectedOutcomes(entry.EXPECTED_OUTCOMES),
         tolerate_unclosed_push_stream(),
     ):
         async with RestartableMcpServer() as mcp:
@@ -514,7 +508,6 @@ async def test_a_hand_back_code_with_an_unrelated_exception_stays_an_error(
     capfire: CaptureLogfire, closed: str
 ) -> None:
     with (
-        telemetry.ExpectedOutcomes(entry.EXPECTED_OUTCOMES),
         pytest.raises(ValueError, match="unrelated"),
     ):
         fail_hand_back(closed)

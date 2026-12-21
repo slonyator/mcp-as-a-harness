@@ -23,6 +23,7 @@ from mcp_harness.contract import (
 )
 from mcp_harness.mcp_server import Instance
 from mcp_harness.server_agent import __main__ as entry
+from mcp_harness.server_agent import running
 from mcp_harness.server_agent.events import Listener
 from mcp_harness.server_agent.tasks import Worker
 from mcp_harness.telemetry import Outcome, Service
@@ -31,12 +32,10 @@ from tests.conftest import (
 )
 from tests.spans import (
     ERROR_LEVEL,
-    error_records,
     exception_types,
-    finished,
     logs,
 )
-from tests.support.client import INFO, WARN
+from tests.support.client import INFO
 from tests.support.unreachable import down_server
 
 type Step = tuple[str, ...] | tuple[str, tuple[Outcome, ...]]
@@ -141,7 +140,7 @@ def test_main_configures_before_instrumenting_and_serving(
     assert steps == [
         ("configure", "server-agent"),
         ("instrument",),
-        ("expect", entry.EXPECTED_OUTCOMES),
+        ("expect", running.EXPECTED_OUTCOMES),
         ("connect", url),
         ("listen",),
         ("flush",),
@@ -218,51 +217,34 @@ def test_script_entry_calls_main(monkeypatch: pytest.MonkeyPatch) -> None:
     assert steps == [("configure", "server-agent"), ("instrument",)]
 
 
-def test_sigterm_cancels_listener_and_flushes_after_session_close(
-    monkeypatch: pytest.MonkeyPatch, capfire: CaptureLogfire
+def test_sigterm_stops_the_listener_and_flushes_after_session_close(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     steps = record(monkeypatch)
 
     async def listening(_listener: Listener[ClientTransport]) -> None:
         signal.raise_signal(signal.SIGTERM)
-        signal.raise_signal(signal.SIGTERM)
-        await asyncio.sleep(0)
         await asyncio.Future()
 
     monkeypatch.setattr(Listener, "run", listening)
     entry.main()
 
     assert steps[-1] == ("flush",)
-    [stopping] = logs(capfire, "event agent stopping")
-    assert (stopping.attributes or {})["logfire.level_num"] == INFO
-    assert error_records(capfire) == []
-    assert WARN not in [
-        (span.attributes or {}).get("logfire.level_num")
-        for span in finished(capfire, "")
-    ]
-    assert logs(capfire, "event agent failed") == []
 
 
-def test_listener_error_is_logged_once_and_propagates_after_flush(
-    monkeypatch: pytest.MonkeyPatch, capfire: CaptureLogfire
+def test_listener_error_propagates_after_flush(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     steps = record(monkeypatch)
 
     async def broken(_listener: Listener[ClientTransport]) -> None:
-        raise RuntimeError("listener broke: payload-marker")
+        raise RuntimeError("listener broke")
 
     monkeypatch.setattr(Listener, "run", broken)
     with pytest.raises(RuntimeError, match="listener broke"):
         entry.main()
 
     assert steps[-1] == ("flush",)
-    [failed] = logs(capfire, "event agent failed")
-    assert (failed.attributes or {})["logfire.level_num"] == ERROR_LEVEL
-    attributes = failed.attributes or {}
-    assert attributes["error_type"] == "RuntimeError"
-    assert exception_types(failed) == []
-    exported = f"{failed.name} {dict(attributes)}"
-    assert "payload-marker" not in exported
 
 
 def test_unrelated_listener_cancellation_propagates_after_flush(

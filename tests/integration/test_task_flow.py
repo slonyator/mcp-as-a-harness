@@ -5,7 +5,6 @@ import functools
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from contextvars import Context as TaskContext
-from functools import partial
 from typing import Final
 
 import logfire
@@ -28,7 +27,7 @@ from mcp_harness.contract import (
     TaskCreated,
 )
 from mcp_harness.mcp_server import Instance
-from mcp_harness.server_agent.events import Listener
+from mcp_harness.server_agent.running import Loop
 from tests.conftest import EVENT_TIMEOUT, connect, listen, tolerate_unclosed_push_stream
 from tests.spans import descends_from, error_records, finished, logs, span_context
 from tests.support.asgi import serving
@@ -42,7 +41,7 @@ from tests.support.client import (
     wait_for_logs,
 )
 from tests.support.following import post, serving_server
-from tests.support.server_agent import RESULT, RecordingModel, connect_agent
+from tests.support.server_agent import RESULT, RecordingModel, served
 from tests.support.server_agent import event_agent as served_agent
 
 pytestmark = pytest.mark.asyncio
@@ -98,24 +97,29 @@ async def event_agent(
     *,
     ambient: bool,
 ) -> AsyncGenerator[None]:
-    """Run the event agent against `server`, its model held until `hold` is set."""
-    async with Session(partial(connect_agent, server), attempts=1) as session:
-        listener = Listener(session, model.worker(hold))
-        token = attach(Context())
-        try:
-            with logfire.span("unrelated listener context"):
-                running = asyncio.create_task(
-                    listener.run(), context=None if ambient else TaskContext()
-                )
-        finally:
-            detach(token)
-        try:
-            await wait_for_logs(capfire, SUBSCRIBED, 2)
-            yield
-        finally:
-            _ = running.cancel()
-            with pytest.raises(asyncio.CancelledError):
-                await running
+    """Run the event agent against `server`, its model held until `hold` is set.
+
+    The loop turns once after the stop, so the tasks the cancelled listener
+    left behind are released while the caller's tolerance of unclosed push
+    streams is still in place.
+    """
+    loop = Loop(served(server), model.worker(hold), attempts=1)
+    token = attach(Context())
+    try:
+        with logfire.span("unrelated listener context"):
+            listening = asyncio.create_task(
+                loop.run(), context=None if ambient else TaskContext()
+            )
+    finally:
+        detach(token)
+    try:
+        await wait_for_logs(capfire, SUBSCRIBED, 2)
+        yield
+    finally:
+        _ = listening.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await listening
+        await asyncio.sleep(0)
 
 
 def client_app(

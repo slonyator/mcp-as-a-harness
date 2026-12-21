@@ -11,10 +11,8 @@ from logfire.testing import CaptureLogfire
 from opentelemetry import trace
 from opentelemetry.trace import SpanKind
 
-from mcp_harness import telemetry
 from mcp_harness.contract import SKILL_FILE, Session
 from mcp_harness.mcp_server.server import SKILLS_DIR
-from mcp_harness.server_agent import __main__ as entry
 from mcp_harness.server_agent.tasks import Worker
 from tests.conftest import tolerate_unclosed_push_stream
 from tests.spans import (
@@ -288,20 +286,19 @@ async def test_a_running_agent_follows_a_newly_published_version(
     capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     model = RecordingModel()
-    with telemetry.ExpectedOutcomes(entry.EXPECTED_OUTCOMES):
-        async with publishing(
-            capfire, monkeypatch, tmp_path, "Version one.", model.worker()
-        ) as mcp:
-            first = await started(mcp, "First.")
-            await wait_for_completed(capfire, first)
-            await wait_for_logs(capfire, EVENT_TASK, 1)
-            await mcp.stop()
-            publish_skill(tmp_path, TASK_SKILL, "Version two.", "Published again.")
-            await mcp.start()
-            await wait_for_pending(capfire, STREAM, 2)
-            second = await started(mcp, "Second.")
-            await wait_for_completed(capfire, second)
-            await wait_for_logs(capfire, EVENT_TASK, 2)
+    async with publishing(
+        capfire, monkeypatch, tmp_path, "Version one.", model.worker()
+    ) as mcp:
+        first = await started(mcp, "First.")
+        await wait_for_completed(capfire, first)
+        await wait_for_logs(capfire, EVENT_TASK, 1)
+        await mcp.stop()
+        publish_skill(tmp_path, TASK_SKILL, "Version two.", "Published again.")
+        await mcp.start()
+        await wait_for_pending(capfire, STREAM, 2)
+        second = await started(mcp, "Second.")
+        await wait_for_completed(capfire, second)
+        await wait_for_logs(capfire, EVENT_TASK, 2)
     assert model.offered == [
         {TASK_SKILL: "Published."},
         {TASK_SKILL: "Published again."},
