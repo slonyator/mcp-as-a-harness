@@ -1,4 +1,5 @@
 import asyncio
+from collections.abc import Awaitable, Callable
 from typing import Final
 
 import logfire
@@ -10,7 +11,7 @@ from pydantic import TypeAdapter
 
 from mcp_harness.client.api import App
 from mcp_harness.client.gateway import Snapshot
-from mcp_harness.contract import TASK_CREATED, TaskCreated
+from mcp_harness.contract import HEALTH_BODY, TASK_CREATED, TaskCreated
 from mcp_harness.mcp_server import Instance
 from tests.conftest import EVENT_TIMEOUT, connect, listen
 from tests.spans import exception_types, server_span
@@ -18,8 +19,10 @@ from tests.support.asgi import Served, serving
 from tests.support.client import (
     FastPolls,
     ScriptedReview,
+    healthy,
     instrumentation_undone,
     logged_task_ids,
+    unhealthy,
 )
 from tests.support.tasks import (
     RESULT,
@@ -38,10 +41,12 @@ def held_server() -> FastMCP[None]:
     return Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
 
 
-def app_on(server: FastMCP[None]) -> FastAPI:
+def app_on(
+    server: FastMCP[None], health: Callable[[], Awaitable[None]] = healthy
+) -> FastAPI:
     return App(
         lambda: connect(server),
-        server,
+        health,
         ScriptedReview().model,
         attempts=1,
         sleep=FastPolls(),
@@ -218,8 +223,16 @@ class TestStream:
 
 class TestCheck:
     @pytest.mark.asyncio
-    async def test_a_server_without_an_http_address_is_unavailable(self) -> None:
-        app = app_on(held_server())
+    async def test_a_healthy_server_answers_the_health_body(self) -> None:
+        app = app_on(held_server(), healthy)
+        async with serving(app) as served:
+            response = await served.http.get("/health")
+        assert response.status_code == 200
+        assert response.content == HEALTH_BODY
+
+    @pytest.mark.asyncio
+    async def test_an_unhealthy_server_is_unavailable(self) -> None:
+        app = app_on(held_server(), unhealthy)
         async with serving(app) as served:
             response = await served.http.get("/health")
         assert response.status_code == 503

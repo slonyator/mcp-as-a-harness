@@ -3,6 +3,8 @@
 import asyncio
 from collections.abc import (
     AsyncGenerator,
+    Awaitable,
+    Callable,
     Generator,
     Mapping,
     Sequence,
@@ -32,11 +34,14 @@ from pydantic_ai.messages import (
 )
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
+from mcp_harness.client import dependencies
 from mcp_harness.contract import (
     PROCESS_TASK,
     TASK_CREATED,
     Payload,
+    Probe,
     TaskResult,
+    UnavailableError,
 )
 from mcp_harness.contract.upstream.tasks import ToolCall
 from tests.conftest import EVENT_TIMEOUT, listen
@@ -398,3 +403,21 @@ async def skill_read(capfire: CaptureLogfire) -> None:
         await asyncio.sleep(REOPEN_POLL)
     msg = "the event agent never read the skill"
     raise AssertionError(msg)
+
+
+def http_health(url: str) -> Callable[[], Awaitable[None]]:
+    """The health check of the MCP server at `url`, as the entry point builds it."""
+
+    async def check() -> None:
+        await Probe.check(url, dependencies.PROBE_TIMEOUT_SECONDS)
+
+    return check
+
+
+async def healthy() -> None:
+    """A health check of a server that always answers."""
+
+
+async def unhealthy() -> None:
+    """A health check of a server that never answers."""
+    raise UnavailableError

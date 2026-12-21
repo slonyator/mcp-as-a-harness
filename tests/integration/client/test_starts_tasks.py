@@ -49,6 +49,7 @@ from tests.support.client import (
     WARN,
     FastPolls,
     ScriptedReview,
+    http_health,
     instrumentation_undone,
     logged_task_ids,
     request_spans,
@@ -83,7 +84,9 @@ COMPLETED: Final = "task completed {task_id}"
 
 def app_with(mcp: RestartableMcpServer, model: FunctionModel) -> FastAPI:
     connect = functools.partial(Session.http, mcp.url, EventsClientExtension())
-    return App(connect, mcp.url, model, attempts=1, sleep=FastPolls()).build()
+    return App(
+        connect, http_health(mcp.url), model, attempts=1, sleep=FastPolls()
+    ).build()
 
 
 def client_app(mcp: RestartableMcpServer) -> FastAPI:

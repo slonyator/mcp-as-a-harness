@@ -26,6 +26,7 @@ from tests.support.asgi import BASE_URL, Served, serving
 from tests.support.client import (
     FastPolls,
     ScriptedReview,
+    http_health,
     instrumentation_undone,
     waits_connection_logs,
 )
@@ -47,7 +48,13 @@ def traced_requests(monkeypatch: pytest.MonkeyPatch) -> Generator[None]:
 
 def client_app(mcp: RestartableMcpServer) -> App[StreamableHttpTransport]:
     connect = functools.partial(Session.http, mcp.url, EventsClientExtension())
-    return App(connect, mcp.url, ScriptedReview().model, attempts=1, sleep=FastPolls())
+    return App(
+        connect,
+        http_health(mcp.url),
+        ScriptedReview().model,
+        attempts=1,
+        sleep=FastPolls(),
+    )
 
 
 def served_by_entry_point(

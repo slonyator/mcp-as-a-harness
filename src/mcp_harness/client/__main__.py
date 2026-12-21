@@ -9,8 +9,9 @@ from fastmcp_events import EventsClientExtension
 
 from mcp_harness import telemetry
 from mcp_harness.client.api import App
+from mcp_harness.client.dependencies import PROBE_TIMEOUT_SECONDS
 from mcp_harness.client.gateway import TIMEOUT_SECONDS
-from mcp_harness.contract import Session
+from mcp_harness.contract import Probe, Session
 
 DEFAULT_MCP_URL: Final = "http://127.0.0.1:8000/mcp"
 DEFAULT_CONNECT_ATTEMPTS: Final = 20
@@ -37,8 +38,9 @@ def main() -> None:
     connect = functools.partial(
         Session.http, url, EventsClientExtension(), timeout=TIMEOUT_SECONDS
     )
+    health = functools.partial(Probe.check, url, PROBE_TIMEOUT_SECONDS)
     try:
-        App(connect, url, model, attempts=attempts).serve(host, port)
+        App(connect, health, model, attempts=attempts).serve(host, port)
     except SystemExit:
         logfire.error(
             "client agent failed to serve on {host}:{port}", host=host, port=port

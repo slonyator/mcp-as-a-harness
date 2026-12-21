@@ -20,7 +20,7 @@ from pydantic_ai.models import Model
 from mcp_harness import telemetry
 from mcp_harness.client.broadcast import Waits
 from mcp_harness.client.coordination import Coordinator
-from mcp_harness.client.dependencies import Source, State
+from mcp_harness.client.dependencies import HealthCheck, State
 from mcp_harness.client.gateway import TaskServer
 from mcp_harness.client.review import Reviewer
 from mcp_harness.client.routes import Events, Health, Tasks
@@ -123,7 +123,7 @@ class App[TransportT: ClientTransport]:
     def __init__[ClientT](
         self,
         connect: Callable[[], AbstractAsyncContextManager[Client[TransportT]]],
-        url: Source,
+        health: HealthCheck,
         model: Model[ClientT] | str,
         *,
         attempts: int,
@@ -131,10 +131,12 @@ class App[TransportT: ClientTransport]:
     ) -> None:
         """Connect with `connect`, up to `attempts` times, and run `model`.
 
+        `health` probes the MCP server for the health route.
+
         `sleep` is the pause between polls of a started task.
         """
         self.connect = connect
-        self.url = url
+        self.health = health
         self.reviewer: Callable[[], Reviewer] = lambda: Reviewer(model)
         self.attempts = attempts
         self.sleep = sleep
@@ -176,7 +178,7 @@ class App[TransportT: ClientTransport]:
                     logfire.info("client agent connected")
                     yield {
                         "coordinator": coordinator,
-                        "url": self.url,
+                        "health": self.health,
                         "waits": self.waits,
                     }
             logfire.info("client agent disconnected")
