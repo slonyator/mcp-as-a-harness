@@ -21,6 +21,7 @@ from mcp_harness.contract import (
     TASK_CREATED,
     Instructions,
     Payload,
+    Refusal,
     Session,
     TaskClaim,
     TaskCreated,
@@ -166,10 +167,7 @@ class Worker:
         reason = " ".join(
             block.text for block in result.content if isinstance(block, TextContent)
         )
-        if reason in (
-            f"task {task_id} is not waiting",
-            f"task {task_id} is claimed by another worker",
-        ):
+        if Refusal.recognises(reason, task_id):
             logfire.warning(
                 "hand-back rejected {task_id}", task_id=task_id, reason=reason
             )
