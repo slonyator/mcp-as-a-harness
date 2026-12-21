@@ -18,7 +18,7 @@ from fastmcp.client.transports import ClientTransport
 from pydantic_ai.models import Model
 
 from mcp_harness import telemetry
-from mcp_harness.client.broadcast import Waits
+from mcp_harness.client.broadcast import Streams
 from mcp_harness.client.coordination import Coordinator
 from mcp_harness.client.dependencies import HealthCheck, State
 from mcp_harness.client.gateway import TaskServer
@@ -80,15 +80,15 @@ class _Server(uvicorn.Server):
     when the graceful timeout expires.
     """
 
-    def __init__(self, config: uvicorn.Config, waits: Waits) -> None:
-        """Serve `config`; `waits` holds the app's open event streams."""
+    def __init__(self, config: uvicorn.Config, streams: Streams) -> None:
+        """Serve `config`; `streams` holds the app's open event streams."""
         super().__init__(config)
-        self.waits = waits
+        self.streams = streams
 
     @override
     async def shutdown(self, sockets: list[socket.socket] | None = None) -> None:
         """End the event streams, then shut down as uvicorn does."""
-        self.waits.close()
+        self.streams.close()
         await super().shutdown(sockets)
 
     @override
@@ -116,8 +116,8 @@ class App[TransportT: ClientTransport]:
     """The client agent: builds its FastAPI app and serves it over HTTP.
 
     The client is replaced when the MCP server goes away and a request needs it.
-    The app's lifespan also runs the waits that follow every started task;
-    closing them ends the app's open event streams.
+    The app's lifespan also runs the coordinator, whose waits follow every started task;
+    closing the streams ends the app's open event streams.
     """
 
     def __init__[ClientT](
@@ -140,10 +140,10 @@ class App[TransportT: ClientTransport]:
         self.reviewer: Callable[[], Reviewer] = lambda: Reviewer(model)
         self.attempts = attempts
         self.sleep = sleep
-        self.waits = Waits()
+        self.streams = Streams()
 
     def build(self) -> FastAPI:
-        """Build the app; its lifespan connects the client and runs the waits."""
+        """Build the app; its lifespan connects the client and runs the coordinator."""
         app = FastAPI(title="MCP Harness client agent", lifespan=self._lifespan)
         app.add_exception_handler(UnavailableError, self._mcp_unavailable)
         app.include_router(Tasks.router)
@@ -161,11 +161,11 @@ class App[TransportT: ClientTransport]:
             port=port,
             timeout_graceful_shutdown=SHUTDOWN_TIMEOUT_SECONDS,
         )
-        _Server(config, self.waits).run()
+        _Server(config, self.streams).run()
 
     @asynccontextmanager
     async def _lifespan(self, _app: FastAPI) -> AsyncGenerator[State]:
-        """Connect the client and run the waits.
+        """Connect the client and run the coordinator.
 
         The waits end while the connection they use is still open; one that
         already failed was recorded on its span, and is not awaited.
@@ -173,13 +173,13 @@ class App[TransportT: ClientTransport]:
         with telemetry.ExpectedOutcomes(EXPECTED_OUTCOMES):
             async with Session(self.connect, attempts=self.attempts) as session:
                 task_server = TaskServer(session, sleep=self.sleep)
-                coordinator = Coordinator(task_server, self.reviewer())
-                async with self.waits.running(task_server, coordinator):
+                coordinator = Coordinator(task_server, self.reviewer(), self.streams)
+                async with coordinator.running():
                     logfire.info("client agent connected")
                     yield {
                         "coordinator": coordinator,
                         "health": self.health,
-                        "waits": self.waits,
+                        "streams": self.streams,
                     }
             logfire.info("client agent disconnected")
 

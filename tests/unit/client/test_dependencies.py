@@ -8,7 +8,7 @@ from starlette.responses import Response
 from starlette.routing import Route
 
 from mcp_harness.client import dependencies
-from mcp_harness.client.broadcast import Waits
+from mcp_harness.client.broadcast import Streams
 from mcp_harness.client.coordination import Coordinator
 from mcp_harness.client.dependencies import (
     HealthCheck,
@@ -31,8 +31,8 @@ def app_state(health: HealthCheck = healthy) -> State:
     server = TaskServer(Session(lambda: connect(Instance.create()), attempts=1))
     return {
         "health": health,
-        "coordinator": Coordinator(server, Reviewer("test")),
-        "waits": Waits(),
+        "coordinator": Coordinator(server, Reviewer("test"), Streams()),
+        "streams": Streams(),
     }
 
 
@@ -73,11 +73,11 @@ class TestCoordinator:
         assert Provider.coordinator(request_of(state)) is state["coordinator"]
 
 
-class TestWaits:
-    def test_returns_the_waits_the_lifespan_runs(self) -> None:
+class TestStreams:
+    def test_returns_the_streams_the_lifespan_publishes_to(self) -> None:
         state = app_state()
 
-        assert Provider.waits(request_of(state)) is state["waits"]
+        assert Provider.streams(request_of(state)) is state["streams"]
 
 
 class TestStream:
@@ -86,17 +86,17 @@ class TestStream:
         self, capfire: CaptureLogfire
     ) -> None:
         mcp = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
-        waits = Waits()
+        streams = Streams()
         with tolerate_unclosed_push_stream():
             async with (
                 connect(mcp) as client,
                 Session(lambda: connect(mcp), attempts=1) as session,
             ):
                 server = TaskServer(session, sleep=FastPolls())
-                coordinator = Coordinator(server, Reviewer("test"))
-                async with waits.running(server, coordinator):
-                    stream = Provider.stream(waits)
-                    task_id = await waits.start(TEXT)
+                coordinator = Coordinator(server, Reviewer("test"), streams)
+                async with coordinator.running():
+                    stream = Provider.stream(streams)
+                    task_id = await coordinator.start(TEXT)
                     await hand_back_when_waiting(client, capfire, task_id)
                     async with asyncio.timeout(EVENT_TIMEOUT):
                         received = await anext(stream, None)
