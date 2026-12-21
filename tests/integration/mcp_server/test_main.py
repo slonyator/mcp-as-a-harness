@@ -1,27 +1,24 @@
-import asyncio
 import importlib.util
 import signal
-import threading
-from collections.abc import Callable, Iterable
+from collections.abc import Iterable
 from types import FrameType, TracebackType
-from typing import Self, cast, final
+from typing import Self, final
 
 import httpx2
 import pytest
 from fastmcp import FastMCP
 from logfire.testing import CaptureLogfire
-from starlette.applications import Starlette
 from starlette.middleware import Middleware
 
 from mcp_harness.contract import Session
 from mcp_harness.mcp_server import Instance
 from mcp_harness.mcp_server import __main__ as entry
+from mcp_harness.mcp_server.deployment import Deployment
 from mcp_harness.mcp_server.settings import RESULT_TIMEOUT_ENV
 from mcp_harness.telemetry import Outcome, Service
 from tests.conftest import EVENT_TIMEOUT
-from tests.spans import error_records, finished, logs
-from tests.support.asgi import ASGIApp, Message, Receive, Scope, Send
-from tests.support.http_server import RestartableMcpServer
+from tests.spans import error_records, logs
+from tests.support.http_server import RestartableMcpServer, deployed_app
 from tests.support.tasks import (
     RESULT,
     ended,
@@ -58,19 +55,7 @@ class Expect:
         _ = (exc_type, exc, traceback)
 
 
-def wrap_in(layer: Middleware, app: ASGIApp) -> ASGIApp:
-    factory = cast("Callable[[ASGIApp, Service], ASGIApp]", layer.cls)
-    return factory(app, cast("Service", layer.kwargs["service"]))
-
-
-def drain_layer(layers: list[Middleware]) -> Middleware:
-    [layer] = [layer for layer in layers if "service" in layer.kwargs]
-    return layer
-
-
-def record(
-    monkeypatch: pytest.MonkeyPatch, layers: list[Middleware] | None = None
-) -> list[Call]:
+def record(monkeypatch: pytest.MonkeyPatch) -> list[Call]:
     recorded: list[Call] = []
 
     def configure(service: Service) -> None:
@@ -88,8 +73,7 @@ def record(
         middleware: list[Middleware],
     ) -> None:
         recorded.append(("run", transport, host, port, path))
-        if layers is not None:
-            layers.extend(middleware)
+        _ = middleware
 
     def expected_outcomes(outcomes: Iterable[Outcome]) -> Expect:
         return Expect(recorded, outcomes)
@@ -112,6 +96,40 @@ def test_main_configures_telemetry_before_serving(
         ("expect", entry.EXPECTED_OUTCOMES),
         ("run", "http", "127.0.0.1", 8000, "/mcp"),
     ]
+
+
+def test_main_serves_the_deployed_layers_bound_to_the_configured_service(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    configured: list[Service] = []
+    served: list[tuple[str, list[Middleware]]] = []
+
+    def configure(service: Service) -> None:
+        configured.append(service)
+
+    def run(
+        _self: FastMCP[None],
+        transport: str,
+        *,
+        host: str,
+        port: int,
+        path: str,
+        middleware: list[Middleware],
+    ) -> None:
+        _ = (transport, host, port)
+        served.append((path, middleware))
+
+    monkeypatch.delenv(RESULT_TIMEOUT_ENV, raising=False)
+    monkeypatch.setattr("mcp_harness.telemetry.Service.configure", configure)
+    monkeypatch.setattr("fastmcp.FastMCP.run", run)
+    entry.main()
+    [service] = configured
+    [(path, layers)] = served
+    expected = Deployment.middleware(service)
+    assert path == Deployment.PATH
+    assert [layer.cls for layer in layers] == [layer.cls for layer in expected]
+    assert [layer.kwargs for layer in layers] == [layer.kwargs for layer in expected]
+    assert [layer.kwargs["service"] for layer in layers if layer.kwargs] == [service]
 
 
 def test_main_reads_host(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -215,149 +233,6 @@ def test_main_exits_on_an_invalid_result_timeout_before_serving(
     assert calls == [("configure", "mcp-server", True, None, None)]
 
 
-async def drive_shutdown_acknowledgment(
-    monkeypatch: pytest.MonkeyPatch, ack: Message
-) -> None:
-    layers: list[Middleware] = []
-    _ = record(monkeypatch, layers)
-    loop = asyncio.get_running_loop()
-    flushing = asyncio.Event()
-    release = threading.Event()
-    forwarded: list[Message] = []
-
-    def force_flush() -> bool:
-        _ = loop.call_soon_threadsafe(flushing.set)
-        return release.wait(EVENT_TIMEOUT)
-
-    async def downstream(scope: Scope, receive: Receive, send: Send) -> None:
-        _ = scope
-        _ = await receive()
-        await send({"type": "lifespan.startup.complete"})
-        _ = await receive()
-        await send(ack)
-
-    incoming: list[Message] = [
-        {"type": "lifespan.startup"},
-        {"type": "lifespan.shutdown"},
-    ]
-
-    async def receive() -> Message:
-        return incoming.pop(0)
-
-    async def send(message: Message) -> None:
-        forwarded.append(message)
-
-    monkeypatch.setattr("logfire.force_flush", force_flush)
-    entry.main()
-    layer = drain_layer(layers)
-    app = wrap_in(layer, downstream)
-    running = asyncio.ensure_future(app({"type": "lifespan"}, receive, send))
-    try:
-        async with asyncio.timeout(EVENT_TIMEOUT):
-            _ = await flushing.wait()
-        before_release = forwarded.copy()
-    finally:
-        release.set()
-        await asyncio.wait_for(running, EVENT_TIMEOUT)
-
-    assert before_release == [
-        {"type": "lifespan.startup.complete"},
-    ]
-    assert forwarded == [*before_release, ack]
-
-
-@pytest.mark.asyncio
-async def test_http_traffic_passes_through_shutdown_middleware(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    layers: list[Middleware] = []
-    _ = record(monkeypatch, layers)
-    entry.main()
-    layer = drain_layer(layers)
-    called = asyncio.Event()
-
-    async def downstream(scope: Scope, receive: Receive, send: Send) -> None:
-        _ = (scope, receive, send)
-        called.set()
-
-    async def unused_receive() -> Message:
-        return {"type": "http.request", "body": b"", "more_body": False}
-
-    async def unused_send(_message: Message) -> None:
-        return None
-
-    await wrap_in(layer, downstream)({"type": "http"}, unused_receive, unused_send)
-
-    assert called.is_set()
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("ack", "logged", "level"),
-    [
-        ({"type": "lifespan.shutdown.complete"}, "MCP server stopped", 9),
-        (
-            {"type": "lifespan.shutdown.failed", "message": "teardown-marker"},
-            "MCP server shutdown failed",
-            13,
-        ),
-    ],
-    ids=["complete", "failed"],
-)
-async def test_shutdown_acknowledgment_waits_for_the_flush(
-    monkeypatch: pytest.MonkeyPatch,
-    capfire: CaptureLogfire,
-    ack: Message,
-    logged: str,
-    level: int,
-) -> None:
-    await drive_shutdown_acknowledgment(monkeypatch, ack)
-
-    stops = [
-        *logs(capfire, "MCP server stopped"),
-        *logs(capfire, "MCP server shutdown failed"),
-    ]
-    [stop] = stops
-    attributes = dict(stop.attributes or {})
-    assert stop.name == logged
-    assert attributes["logfire.level_num"] == level
-    assert [
-        name for name in attributes if not name.startswith(("code.", "logfire."))
-    ] == []
-    assert [
-        span.name
-        for span in finished(capfire, "")
-        if "teardown-marker" in f"{span.name} {dict(span.attributes or {})}"
-    ] == []
-
-
-def served_app(monkeypatch: pytest.MonkeyPatch) -> Starlette:
-    """The HTTP app the entry point serves, built by its own server and layers."""
-    apps: list[Starlette] = []
-
-    def run(
-        self: FastMCP[None],
-        transport: str,
-        *,
-        host: str,
-        port: int,
-        path: str,
-        middleware: list[Middleware],
-    ) -> None:
-        _ = (transport, host, port)
-        apps.append(self.http_app(path=path, middleware=middleware))
-
-    def configure(_service: Service) -> None:
-        return None
-
-    monkeypatch.delenv(RESULT_TIMEOUT_ENV, raising=False)
-    monkeypatch.setattr("mcp_harness.telemetry.Service.configure", configure)
-    monkeypatch.setattr("fastmcp.FastMCP.run", run)
-    entry.main()
-    [app] = apps
-    return app
-
-
 def lifecycle(capfire: CaptureLogfire) -> list[tuple[str, str]]:
     """The created and completed logs in the order they were written."""
     records = [
@@ -372,9 +247,9 @@ def lifecycle(capfire: CaptureLogfire) -> list[tuple[str, str]]:
 
 @pytest.mark.asyncio
 async def test_a_health_probe_is_answered_while_a_task_waits(
-    monkeypatch: pytest.MonkeyPatch, capfire: CaptureLogfire
+    capfire: CaptureLogfire,
 ) -> None:
-    app = served_app(monkeypatch)
+    app = deployed_app()
     mcp = RestartableMcpServer()
     await mcp.start(app)
     try:
