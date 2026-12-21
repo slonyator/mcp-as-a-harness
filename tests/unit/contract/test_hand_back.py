@@ -1,5 +1,4 @@
 import asyncio
-from collections.abc import Awaitable, Callable
 from typing import final, override
 
 import pytest
@@ -14,8 +13,6 @@ from mcp_harness.mcp_server import Instance
 from tests.conftest import EVENT_TIMEOUT, InMemoryClient, connect
 
 RESULT = TaskResult(summary="One sentence.", keywords=["a", "b", "c"])
-
-type Send = Callable[[InMemoryClient, float], Awaitable[Delivery]]
 
 
 async def complete(client: InMemoryClient, seconds: float) -> Delivery:
@@ -61,13 +58,6 @@ def server_answering(
     return server, answering
 
 
-SENDS = pytest.mark.parametrize(
-    "send",
-    [complete, fail],
-    ids=["complete", "fail"],
-)
-
-
 class TestComplete:
     @pytest.mark.asyncio
     async def test_sends_the_result_and_claimant_to_complete_task(self) -> None:
@@ -87,6 +77,43 @@ class TestComplete:
             )
         ]
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("refusal", Refusal)
+    async def test_a_refusal_of_the_task_is_refused_with_its_text(
+        self, refusal: Refusal
+    ) -> None:
+        server, _ = server_answering(refusal.text("a1"))
+        async with connect(server) as client:
+            delivery = await complete(client, EVENT_TIMEOUT)
+
+        assert delivery == Delivery(outcome="refused", reason=refusal.text("a1"))
+
+    @pytest.mark.asyncio
+    async def test_any_other_tool_error_is_errored_with_its_text(self) -> None:
+        server, _ = server_answering("boom")
+        async with connect(server) as client:
+            delivery = await complete(client, EVENT_TIMEOUT)
+
+        assert delivery.outcome == "errored"
+        assert "boom" in delivery.reason
+
+    @pytest.mark.asyncio
+    async def test_a_refusal_of_another_task_is_errored(self) -> None:
+        server, _ = server_answering(Refusal.NOT_WAITING.text("b2"))
+        async with connect(server) as client:
+            delivery = await complete(client, EVENT_TIMEOUT)
+
+        assert delivery.outcome == "errored"
+
+    @pytest.mark.asyncio
+    async def test_an_answer_that_runs_out_of_time_is_lost(self) -> None:
+        server, _ = server_answering(None, stall=EVENT_TIMEOUT)
+        async with connect(server) as client:
+            delivery = await complete(client, 0.05)
+
+        assert delivery.outcome == "lost"
+        assert delivery.reason
+
 
 class TestFail:
     @pytest.mark.asyncio
@@ -100,47 +127,39 @@ class TestFail:
             (FAIL_TASK, {"task_id": "a1", "message": "it broke", "claimant": "w1"})
         ]
 
-
-class TestOutcome:
     @pytest.mark.asyncio
-    @SENDS
     @pytest.mark.parametrize("refusal", Refusal)
     async def test_a_refusal_of_the_task_is_refused_with_its_text(
-        self, send: Send, refusal: Refusal
+        self, refusal: Refusal
     ) -> None:
         server, _ = server_answering(refusal.text("a1"))
         async with connect(server) as client:
-            delivery = await send(client, EVENT_TIMEOUT)
+            delivery = await fail(client, EVENT_TIMEOUT)
 
         assert delivery == Delivery(outcome="refused", reason=refusal.text("a1"))
 
     @pytest.mark.asyncio
-    @SENDS
-    async def test_any_other_tool_error_is_errored_with_its_text(
-        self, send: Send
-    ) -> None:
+    async def test_any_other_tool_error_is_errored_with_its_text(self) -> None:
         server, _ = server_answering("boom")
         async with connect(server) as client:
-            delivery = await send(client, EVENT_TIMEOUT)
+            delivery = await fail(client, EVENT_TIMEOUT)
 
         assert delivery.outcome == "errored"
         assert "boom" in delivery.reason
 
     @pytest.mark.asyncio
-    @SENDS
-    async def test_a_refusal_of_another_task_is_errored(self, send: Send) -> None:
+    async def test_a_refusal_of_another_task_is_errored(self) -> None:
         server, _ = server_answering(Refusal.NOT_WAITING.text("b2"))
         async with connect(server) as client:
-            delivery = await send(client, EVENT_TIMEOUT)
+            delivery = await fail(client, EVENT_TIMEOUT)
 
         assert delivery.outcome == "errored"
 
     @pytest.mark.asyncio
-    @SENDS
-    async def test_an_answer_that_runs_out_of_time_is_lost(self, send: Send) -> None:
+    async def test_an_answer_that_runs_out_of_time_is_lost(self) -> None:
         server, _ = server_answering(None, stall=EVENT_TIMEOUT)
         async with connect(server) as client:
-            delivery = await send(client, 0.05)
+            delivery = await fail(client, 0.05)
 
         assert delivery.outcome == "lost"
         assert delivery.reason

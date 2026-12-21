@@ -155,7 +155,7 @@ class Worker:
                 logfire.error(
                     "hand-back errored {task_id}", task_id=task_id, reason=reason
                 )
-            case "lost":
+            case _:
                 logfire.warning(
                     "hand-back failed {task_id}", task_id=task_id, reason=reason
                 )
