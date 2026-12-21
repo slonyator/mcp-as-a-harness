@@ -889,7 +889,7 @@ class TestCreate:
         assert [
             attributes.get(name)
             for name in ("task_id", "tool", "outcome", "logfire.level_num")
-        ] == ["nope", tool, "not_waiting", WARN]
+        ] == ["nope", tool, "not_waiting", INFO]
         assert error_logs(caplog) == []
 
     @pytest.mark.asyncio

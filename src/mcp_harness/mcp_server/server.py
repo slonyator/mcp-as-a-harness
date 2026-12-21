@@ -432,7 +432,7 @@ class Instance:
 
     @staticmethod
     def _not_waiting(task_id: str, tool: str, claimant: str | None) -> ToolResult:
-        logfire.warning(
+        logfire.info(
             "hand-back refused {task_id}",
             task_id=task_id,
             tool=tool,
@@ -445,7 +445,7 @@ class Instance:
     def _claimed_by_another(
         task_id: str, tool: str, claimant: str | None
     ) -> ToolResult:
-        logfire.warning(
+        logfire.info(
             "hand-back refused {task_id}",
             task_id=task_id,
             tool=tool,

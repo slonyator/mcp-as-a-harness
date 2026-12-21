@@ -177,7 +177,7 @@ def test_main_exits_on_an_invalid_result_timeout_before_serving(
 
 
 async def drive_shutdown_acknowledgment(
-    monkeypatch: pytest.MonkeyPatch, ack: str
+    monkeypatch: pytest.MonkeyPatch, ack: Message
 ) -> None:
     layers: list[Middleware] = []
     _ = record(monkeypatch, layers)
@@ -195,7 +195,7 @@ async def drive_shutdown_acknowledgment(
         _ = await receive()
         await send({"type": "lifespan.startup.complete"})
         _ = await receive()
-        await send({"type": ack})
+        await send(ack)
 
     incoming: list[Message] = [
         {"type": "lifespan.startup"},
@@ -224,7 +224,7 @@ async def drive_shutdown_acknowledgment(
     assert before_release == [
         {"type": "lifespan.startup.complete"},
     ]
-    assert forwarded == [*before_release, {"type": ack}]
+    assert forwarded == [*before_release, ack]
 
 
 @pytest.mark.asyncio
@@ -254,12 +254,42 @@ async def test_http_traffic_passes_through_shutdown_middleware(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "ack", ["lifespan.shutdown.complete", "lifespan.shutdown.failed"]
+    ("ack", "logged", "level"),
+    [
+        ({"type": "lifespan.shutdown.complete"}, "MCP server stopped", 9),
+        (
+            {"type": "lifespan.shutdown.failed", "message": "teardown-marker"},
+            "MCP server shutdown failed",
+            13,
+        ),
+    ],
+    ids=["complete", "failed"],
 )
 async def test_shutdown_acknowledgment_waits_for_the_flush(
-    monkeypatch: pytest.MonkeyPatch, ack: str
+    monkeypatch: pytest.MonkeyPatch,
+    capfire: CaptureLogfire,
+    ack: Message,
+    logged: str,
+    level: int,
 ) -> None:
     await drive_shutdown_acknowledgment(monkeypatch, ack)
+
+    stops = [
+        *logs(capfire, "MCP server stopped"),
+        *logs(capfire, "MCP server shutdown failed"),
+    ]
+    [stop] = stops
+    attributes = dict(stop.attributes or {})
+    assert stop.name == logged
+    assert attributes["logfire.level_num"] == level
+    assert [
+        name for name in attributes if not name.startswith(("code.", "logfire."))
+    ] == []
+    assert [
+        span.name
+        for span in capfire.exporter.exported_spans
+        if "teardown-marker" in f"{span.name} {dict(span.attributes or {})}"
+    ] == []
 
 
 def served_app(monkeypatch: pytest.MonkeyPatch) -> Starlette:

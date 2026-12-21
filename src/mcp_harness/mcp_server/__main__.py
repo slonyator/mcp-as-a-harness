@@ -41,11 +41,12 @@ class _DrainOnLifespan:
             return
 
         async def send_after_drain(message: Message) -> None:
-            if cast("str", message["type"]) in (
-                "lifespan.shutdown.complete",
-                "lifespan.shutdown.failed",
-            ):
-                logfire.info("MCP server stopped")
+            kind = cast("str", message["type"])
+            if kind in ("lifespan.shutdown.complete", "lifespan.shutdown.failed"):
+                if kind == "lifespan.shutdown.failed":
+                    logfire.warn("MCP server shutdown failed")
+                else:
+                    logfire.info("MCP server stopped")
                 await asyncio.to_thread(self._service.flush)
             await send(message)
 
