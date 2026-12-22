@@ -21,7 +21,6 @@ from starlette.responses import Response
 from starlette.routing import Route
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from mcp_harness.contract import HEALTH_PATH
 from tests.support import asgi
 
 DOWN: Final = "down"
@@ -64,11 +63,6 @@ async def never_answer(_request: Request) -> Response:
 def silent_app() -> Starlette:
     """A server that accepts every request on `/mcp` and never answers."""
     return Starlette(routes=[Route("/mcp", never_answer, methods=["GET", "POST"])])
-
-
-def silent_health_app() -> Starlette:
-    """A server that accepts `GET` on the health path and never answers it."""
-    return Starlette(routes=[Route(HEALTH_PATH, never_answer, methods=["GET"])])
 
 
 class Named(BaseModel):
