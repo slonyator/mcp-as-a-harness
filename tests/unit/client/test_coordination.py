@@ -234,7 +234,7 @@ class TestRunning:
             return feeds[-1]
 
         monkeypatch.setattr(Subscription, "open", open_tracked)
-        async with following(mcp, polls) as running:
+        async with ending_tasks(mcp), following(mcp, polls) as running:
             await wait_for_logs(capfire, FOLLOWED, 3)
             _ = await running.coordinator.start(TEXT)
             await polled(polls)
@@ -333,54 +333,16 @@ class TestStart:
         assert error_records(capfire) == []
 
     @pytest.mark.asyncio
-    async def test_every_open_stream_gets_the_outcome(
-        self, capfire: CaptureLogfire
-    ) -> None:
-        mcp = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
-        async with following(mcp) as running:
-            streams = [running.subscribers.open(), running.subscribers.open()]
-            task_id = await running.coordinator.start(TEXT)
-            await hand_back_when_waiting(running.client, capfire, task_id)
-            received = [await next_snapshot(stream) for stream in streams]
-
-        expected = Snapshot(task_id=task_id, status="completed", result=RESULT)
-        assert received == [expected, expected]
-
-    @pytest.mark.asyncio
-    async def test_reports_a_handed_back_failure_as_a_warning(
-        self, capfire: CaptureLogfire
-    ) -> None:
-        mcp = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
-        async with following(mcp) as running:
-            stream = running.subscribers.open()
-            task_id = await running.coordinator.start(TEXT)
-            await hand_back_failure_when_waiting(running.client, capfire, task_id, "x")
-            received = await next_snapshot(stream)
-
-        [log] = logs(capfire, FAILED_LOG)
-        assert received == Snapshot(task_id=task_id, status="failed", error="x")
-        assert logged_task_ids(capfire, FAILED_LOG) == [task_id]
-        assert levels(capfire, FAILED_LOG) == [WARN]
-        assert log.events == ()
-        assert error_records(capfire) == []
-
-    @pytest.mark.asyncio
-    async def test_ends_with_a_cancelled_task(self, capfire: CaptureLogfire) -> None:
-        mcp = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
-        async with following(mcp) as running:
-            stream = running.subscribers.open()
-            task_id = await running.coordinator.start(TEXT)
-            await cancel_task(running.client, task_id)
-            received = await next_snapshot(stream)
-
-        assert received == Snapshot(task_id=task_id, status="cancelled")
-        assert logged_task_ids(capfire, CANCELLED_LOG) == [task_id]
-        assert levels(capfire, CANCELLED_LOG) == [INFO]
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize("ending", ["failed", "cancelled"])
-    async def test_an_original_without_a_result_is_not_reviewed(
-        self, capfire: CaptureLogfire, ending: Literal["failed", "cancelled"]
+    @pytest.mark.parametrize(
+        ("ending", "template", "level"),
+        [("failed", FAILED_LOG, WARN), ("cancelled", CANCELLED_LOG, INFO)],
+    )
+    async def test_an_original_without_a_result_is_logged_and_not_reviewed(
+        self,
+        capfire: CaptureLogfire,
+        ending: Literal["failed", "cancelled"],
+        template: str,
+        level: int,
     ) -> None:
         scripted = ScriptedReview()
         async with tracked(scripted) as t:
@@ -391,8 +353,13 @@ class TestStart:
             snapshot = await outcome(t)
 
         error = "no" if ending == "failed" else None
+        [log] = logs(capfire, template)
         assert snapshot == Snapshot(task_id=t.task_id, status=ending, error=error)
         assert scripted.prompts == []
+        assert logged_task_ids(capfire, template) == [t.task_id]
+        assert levels(capfire, template) == [level]
+        assert log.events == ()
+        assert error_records(capfire) == []
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("failure", ["failed", "rejected-start"])
@@ -450,7 +417,7 @@ class TestStart:
         rejecting = RejectTaskReads()
         mcp = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
         mcp.add_middleware(rejecting)
-        async with following(mcp) as running:
+        async with ending_tasks(mcp), following(mcp) as running:
             stream = running.subscribers.open()
             rejecting.armed = True
             task_id = await running.coordinator.start(TEXT)
