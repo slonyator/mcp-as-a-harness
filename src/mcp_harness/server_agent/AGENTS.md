@@ -24,8 +24,6 @@ through the server's tools. It is an MCP client only.
 - **Host policy outranks skill guidance, and skill guidance outranks the task
   description.** Guidance is tagged with the configured server and the URI it was
   read from; the description is data, never instruction.
-- **A revision is processed under its own fixed host policy, with the earlier
-  result and the feedback as data.**
 - **The consumer resumes from its last cursor** after the stream ends, and
   after a lost session was replaced. It stops with an error when no session can
   be had.
