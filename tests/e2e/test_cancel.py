@@ -41,7 +41,7 @@ async def test_task_cancelled_while_event_agent_is_stopped(stack: Stack) -> None
             end_lifetimes, stack, "stop", original
         )
         async with following(stack.client_url, LLM_TIMEOUT) as client:
-            status, streamed = await client.post_and_cancel(TEXT)
+            streamed = await client.post_and_cancel(TEXT)
         LOGGER.info("cancel task %s event=%s", streamed.task_id, streamed.event)
     finally:
         lifetime = await asyncio.to_thread(start_worker, stack)
@@ -54,7 +54,6 @@ async def test_task_cancelled_while_event_agent_is_stopped(stack: Stack) -> None
             end_lifetimes, stack, "stop", lifetime
         )
 
-    assert status == 204
     assert streamed.event == "task.cancelled"
     assert streamed.task.status == "cancelled"
     assert fetched == streamed.task

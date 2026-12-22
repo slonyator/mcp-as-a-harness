@@ -87,12 +87,12 @@ class Following:
         task_id = await post_task(self.http, text)
         return await find_task(self.lines, task_id)
 
-    async def post_and_cancel(self, text: str) -> tuple[int, Streamed]:
+    async def post_and_cancel(self, text: str) -> Streamed:
         """Cancel as soon as the POST returns and capture the published outcome."""
         task_id = await post_task(self.http, text)
         response = await self.http.delete(f"/tasks/{task_id}")
         assert response.status_code == 204, response.text
-        return response.status_code, await find_task(self.lines, task_id)
+        return await find_task(self.lines, task_id)
 
 
 @asynccontextmanager
