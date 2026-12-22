@@ -106,7 +106,7 @@ class Agent:
         Raises:
             NotStartedError: The run ended, failed or ran out of time without a
                 started Task.
-            StartRefusedError: The server refused the start.
+            StartRefusedError: The server refused the listing or the start.
             UnavailableError: The server could not be reached within the bound.
         """
         tools = ExternalToolset[None](

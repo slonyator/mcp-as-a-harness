@@ -382,3 +382,25 @@ async def test_another_protocol_error_on_the_start_stays_an_error(
     assert coded
     assert all(is_error(span) for span in coded)
     assert logs(capfire, CREATED) == []
+
+
+@pytest.mark.usefixtures("short_deadline")
+async def test_a_rejected_tool_listing_gets_502_and_starts_no_task(
+    capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    server = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
+    server.add_middleware(Rejecting("tools/list"))
+    app = server.http_app(path="/mcp")
+    async with started(app, ScriptedStart().model, monkeypatch) as (_, served):
+        response, _ = await timed_post(served)
+    request = post_request_span(capfire)
+    [refused] = logs(capfire, "start refused")
+    assert response.status_code == 502
+    assert STRINGS.validate_json(response.content) == {
+        "detail": "The server answered the start with an error"
+    }
+    assert (request.attributes or {})["http.status_code"] == 502
+    assert (refused.attributes or {}).get("logfire.level_num") == WARN
+    assert descends_from(capfire, refused, request)
+    assert logs(capfire, "invoke_agent client-agent") == []
+    assert logs(capfire, CREATED) == []

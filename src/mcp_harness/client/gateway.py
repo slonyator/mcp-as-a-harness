@@ -217,8 +217,7 @@ class TaskServer:
         try:
             created = await self._start(description)
         except (ToolError, PROTOCOL_ERROR) as error:
-            logfire.warning("start refused", reason=str(error) or type(error).__name__)
-            raise StartRefusedError(START_REFUSED) from error
+            raise self._refused(error) from error
         self._started[created.task_id] = created
         return created.task_id
 
@@ -226,9 +225,19 @@ class TaskServer:
         """List every tool the server offers, once, within `TIMEOUT_SECONDS`.
 
         Raises:
+            StartRefusedError: The server answered the listing with a protocol
+                error, so no Task can be started.
             UnavailableError: The server could not be reached within the bound.
         """
-        return await self._listed()
+        try:
+            return await self._listed()
+        except PROTOCOL_ERROR as error:
+            raise self._refused(error) from error
+
+    @staticmethod
+    def _refused(error: Exception) -> StartRefusedError:
+        logfire.warning("start refused", reason=str(error) or type(error).__name__)
+        return StartRefusedError(START_REFUSED)
 
     async def call(self, name: str, arguments: dict[str, JsonValue]) -> str:
         """Call the tool `name` once, within `TIMEOUT_SECONDS`; return its text.
