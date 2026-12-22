@@ -9,18 +9,16 @@ Philipp Schmid's [Why I'm Bullish on MCP for 2027](https://www.philschmid.de/mcp
 ```mermaid
 flowchart LR
     U[User] -->|HTTP| C[Client Agent]
-    C -->|"process_task and revise_task as MCP Tasks; tasks/get, tasks/cancel"| M[MCP Server]
+    C -->|"tools/list; process_task as an MCP Task; tasks/get, tasks/cancel"| M[MCP Server]
     M -->|task.created, task.cancelled| S[Server / Event Agent]
     S -->|complete_task / fail_task, skills/list, skills/get| M
 ```
 
-- **`client-agent`** is a FastAPI app. It starts one `process_task` MCP Task with
-  the posted text per successful `POST /tasks`. The
-  service follows every Task it starts to its end, woken by the ending
-  events and polling `tasks/get` as fallback. Its model then reviews a
-  completed result against the posted text and accepts it or asks for one
-  revision through `revise_task`. One outcome per text is streamed to
-  `/events`.
+- **`client-agent`** is a FastAPI app with one PydanticAI agent, wired to every
+  tool the MCP server lists. Per `POST /tasks` its model starts one
+  `process_task` MCP Task for the posted text. The service follows every Task
+  it starts to its end, woken by the ending events and polling `tasks/get` as
+  fallback. One outcome per text is streamed to `/events`.
 - **`mcp-server`** runs `process_task` as an MCP Task in an in-memory Docket
   store with 10 processing slots. It emits `task.created`, serves the skills
   and takes results back through `complete_task` or `fail_task`.
@@ -41,14 +39,12 @@ integration tier proves the race between two.
 | Tool | Input | Behavior |
 |---|---|---|
 | `process_task` | `description` | Task mode is `required`. The result is a `TaskResult`. The body waits for a hand-back for at most `RESULT_TIMEOUT_SECONDS`. |
-| `revise_task` | `task_id`, `feedback` | Task mode is `required`. The result is a `TaskResult`. Revises one completed `process_task` Task once, as a new Task linked to it. A Task that cannot be revised ends with a tool error. |
 | `claim_task` | `task_id`, `claimant` | Claims a waiting Task for one worker until the Task ends. Answers `granted`, `taken` or `not_waiting`. |
 | `complete_task` | `task_id`, `result`, optional `claimant` | A claimed Task takes a hand-back only from its `claimant`; anyone else gets the tool error `task {task_id} is claimed by another worker`. An unclaimed Task takes the first hand-back from anyone. Any hand-back without a waiter returns the tool error `task {task_id} is not waiting`. |
 | `fail_task` | `task_id`, `message`, optional `claimant` | Acknowledges the hand-back and ends the waiting MCP Task as `completed` with an error result. The client reports `failed` with the message as `error`. The same hand-back rules apply. |
 
-- The MCP event `task.created` carries `{task_id, description}` and, for a
-  revision, `revision` with `original_task_id`, `original_result` and
-  `feedback`. Its `event_id` equals `task_id`, and the MCP Task ID is the only work ID.
+- The MCP event `task.created` carries `{task_id, description}`. Its `event_id`
+  equals `task_id`, and the MCP Task ID is the only work ID.
 - A Task gets at most one ending event, once its final state is saved:
   `task.completed`, `task.failed` or `task.cancelled`, with payload `{task_id}`
   and `event_id` `{task_id}:ended`. A Task still running when the server stops
@@ -75,9 +71,9 @@ integration tier proves the race between two.
 
 | Request | Response |
 |---|---|
-| `POST /tasks` with `{"text": "..."}` | `201` with `{"task_id": "..."}`. Blank text is `422`. A start the MCP server refuses or answers with an error is `502`, without a retry. An MCP server that cannot be reached or does not answer within the deadline is `503`. |
+| `POST /tasks` with `{"text": "..."}` | `201` with `{"task_id": "..."}`. Blank text is `422`. A start the MCP server refuses or answers with an error, and a model run that starts no Task, is `502`, without a retry. An MCP server that cannot be reached or does not answer within the deadline is `503`. |
 | `GET /tasks/{task_id}` | `200` with a snapshot containing `task_id`, `status` (`working\|completed\|failed\|cancelled`) and, when available, `result` (a summary and three keywords) or `error` (the failure message). A text reads as working until its outcome is final. Unknown ID is `404` and an unavailable MCP server is `503`. |
-| `DELETE /tasks/{task_id}` | `204` for a known Task, including one that has already ended. It stops a text that is still working, its review and its revision included. Unknown ID is `404` and an unavailable MCP server is `503`. |
+| `DELETE /tasks/{task_id}` | `204` for a known Task, including one that has already ended. It stops a text that is still working. Unknown ID is `404` and an unavailable MCP server is `503`. |
 | `GET /health` | `200` with `{"status":"ok"}` when the MCP server answers its own `GET /health` within a 2 s deadline with no retry. Otherwise `503` with `{"detail": "MCP server unavailable"}`. A health request leaves no span or log in Logfire. |
 | `GET /events` | Server-Sent Events with frames `task.completed\|task.failed\|task.cancelled`. Each `id` is the Task ID and `data` is the GET snapshot, so a failure carries `error`. The stream stays open through MCP outages, has no replay and ends when the client agent shuts down. Each posted text gets one frame, once its outcome is final. |
 

@@ -80,8 +80,3 @@ async def test_completed_task_has_summary_and_three_keywords(
         if message in line
     ]
     assert observed == list(expected)
-    verdicts = (f"review accepted {task_id}", f"revision requested {task_id}")
-    verdict_lines = [
-        line for line in ordered.splitlines() for verdict in verdicts if verdict in line
-    ]
-    assert len(verdict_lines) == 1
