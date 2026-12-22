@@ -457,6 +457,15 @@ class TestRead:
 
 
 class TestOutcome:
+    def test_a_completed_result_without_an_error_stays_completed(self) -> None:
+        answer = TaskStatus.model_validate_json(
+            '{"status":"completed","result":{"isError":false}}'
+        )
+
+        outcome = answer.outcome()
+
+        assert outcome == "completed"
+
     def test_a_completed_tool_error_counts_as_failure(self) -> None:
         answer = TaskStatus.model_validate_json(
             '{"status":"completed","result":{"isError":true}}'
@@ -485,3 +494,15 @@ class TestOutcome:
         outcome = answer.outcome()
 
         assert outcome == expected
+
+
+class TestToolError:
+    def test_a_completed_tool_error_supplies_the_failure_details(self) -> None:
+        answer = TaskStatus.model_validate_json(
+            '{"status":"completed","result":{"isError":true}}'
+        )
+
+        error = answer.tool_error
+
+        assert error is not None
+        assert error is answer.result

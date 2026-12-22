@@ -131,8 +131,8 @@ class _Status(TaskStatus[_ToolOutcome]):
             result = self.result.structured_content if self.result is not None else None
             return Snapshot(task_id=self.task_id, status=status, result=result)
         if status == "failed":
-            if self.status == "completed" and self.result is not None:
-                message = " ".join(block.text for block in self.result.content)
+            if (error := self.tool_error) is not None:
+                message = " ".join(block.text for block in error.content)
             else:
                 message = (
                     (self.error.message if self.error is not None else None)

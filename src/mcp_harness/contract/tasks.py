@@ -60,13 +60,20 @@ class TaskStatus[OutputT: _ToolOutcome = _ToolOutcome](BaseModel):
     status: Literal["working", "input_required", "completed", "failed", "cancelled"]
     result: OutputT | None = None
 
-    def outcome(self) -> Literal["working", "completed", "failed", "cancelled"]:
-        """Return the effective task status."""
+    @property
+    def tool_error(self) -> OutputT | None:
+        """The tool result responsible for a task failure, if any."""
         if (
             self.status == "completed"
             and self.result is not None
             and self.result.is_error
         ):
+            return self.result
+        return None
+
+    def outcome(self) -> Literal["working", "completed", "failed", "cancelled"]:
+        """Return the effective task status."""
+        if self.tool_error is not None:
             return "failed"
         if self.status == "input_required":
             return "working"
