@@ -488,25 +488,29 @@ class TestRun:
         assert recorder.for_task(second.task_id) == []
         assert recorder.for_task(first.task_id) == ["complete_task"]
 
-    @pytest.mark.parametrize("stage", ["selection", "skill read", "run"])
+    @pytest.mark.parametrize(
+        "stage", ["skill listing", "selection", "skill read", "run"]
+    )
     @pytest.mark.asyncio
     async def test_a_running_task_is_stopped_before_its_hand_back(
         self,
         capfire: CaptureLogfire,
-        stage: Literal["selection", "skill read", "run"],
+        stage: Literal["skill listing", "selection", "skill read", "run"],
     ) -> None:
+        held_request = {"skill listing": "skills/list", "skill read": "skills/get"}
         model = HeldModel("selection" if stage == "selection" else "run")
         recorder = HandBackRecorder()
         unanswered = Unanswered()
-        if stage == "skill read":
-            unanswered.hold("skills/get")
+        if stage in held_request:
+            unanswered.hold(held_request[stage])
         async with running(capfire, model, [recorder, unanswered]) as client:
             first = await start_task(client, "First.")
             await settle(
-                (unanswered.held if stage == "skill read" else model.entered).wait()
+                (unanswered.held if stage in held_request else model.entered).wait()
             )
             await first.cancel()
             await wait_for_logs(capfire, STOPPED, 1)
+            listings = unanswered.seen["skills/list"]
             reads = unanswered.seen["skills/get"]
             model.release.set()
             unanswered.release()
@@ -526,11 +530,13 @@ class TestRun:
         ]
         assert span.events == ()
         assert descends_from(capfire, log, span)
-        assert model.selections["First."] == 1
-        assert reads == (0 if stage == "selection" else 1)
+        assert listings == 1
+        assert model.selections["First."] == (0 if stage == "skill listing" else 1)
+        assert reads == (1 if stage in {"skill read", "run"} else 0)
         assert model.runs["First."] == (1 if stage == "run" else 0)
         assert recorder.for_task(first.task_id) == []
         assert logs(capfire, "task failed {task_id}") == []
+        assert unanswered.seen["skills/list"] == listings + 1
         assert unanswered.seen["skills/get"] == reads + 1
         assert recorder.for_task(second.task_id) == ["complete_task"]
 
