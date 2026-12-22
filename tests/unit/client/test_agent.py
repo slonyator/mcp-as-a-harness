@@ -165,6 +165,40 @@ class TestStart:
         assert len(scripted.prompts) == 1 + 1
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("changed", [TEXT[:-1], "Other text.", " "], ids=repr)
+    async def test_a_start_with_another_text_is_returned_to_the_model(
+        self, changed: str, capfire: CaptureLogfire
+    ) -> None:
+        scripted = ScriptedStart(
+            [
+                tool_calls(PROCESS_TASK, [Payload.process(changed)]),
+                tool_calls(PROCESS_TASK, [Payload.process(TEXT)]),
+            ]
+        )
+        async with serving() as (_, server):
+            task_id = await Agent(scripted.model, server).start(TEXT)
+
+        [created] = logs(capfire, CREATED)
+        assert (created.attributes or {}).get("task_id") == task_id
+        assert len(scripted.prompts) == 1 + 1
+
+    @pytest.mark.asyncio
+    async def test_a_run_that_only_changes_the_text_is_not_started(
+        self, capfire: CaptureLogfire
+    ) -> None:
+        scripted = ScriptedStart(
+            [
+                tool_calls(PROCESS_TASK, [Payload.process("Other text.")]),
+                text_reply("Done."),
+            ]
+        )
+        async with serving() as (_, server):
+            with pytest.raises(NotStartedError):
+                _ = await Agent(scripted.model, server).start(TEXT)
+
+        assert logs(capfire, CREATED) == []
+
+    @pytest.mark.asyncio
     async def test_a_run_that_starts_no_task_is_not_started(
         self, capfire: CaptureLogfire
     ) -> None:
@@ -208,7 +242,7 @@ class TestStart:
         scripted = ScriptedStart([tool_calls(PROCESS_TASK, [Payload.process("")])])
         async with serving() as (_, server):
             with pytest.raises(StartRefusedError) as raised:
-                _ = await Agent(scripted.model, server).start(TEXT)
+                _ = await Agent(scripted.model, server).start("")
 
         assert str(raised.value) == START_REFUSED
 

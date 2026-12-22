@@ -141,14 +141,14 @@ class Agent:
             left -= clock() - asked
             if isinstance(run.output, str):
                 raise NotStartedError(NOT_STARTED)
-            made = await self._made(_Calls.read(run.output))
+            made = await self._made(text, _Calls.read(run.output))
             if isinstance(made, str):
                 return made
             prompt, history = None, run.all_messages()
             results: dict[str, dict[str, str]] = {"calls": made}
             answers = _RESULTS.validate_python(results)
 
-    async def _made(self, calls: list[_Call]) -> str | dict[str, str]:
+    async def _made(self, text: str, calls: list[_Call]) -> str | dict[str, str]:
         """Make the model's calls on the server, up to the first started Task.
 
         Answers the id of that Task, else the answer of every call by its id.
@@ -159,16 +159,18 @@ class Agent:
                 answers[call.tool_call_id] = await self._server.call(
                     call.tool_name, call.arguments
                 )
-            elif (task_id := await self._task(call)) is not None:
+            elif (task_id := await self._task(text, call)) is not None:
                 return task_id
             else:
                 answers[call.tool_call_id] = _NO_TEXT
         return answers
 
-    async def _task(self, call: _Call) -> str | None:
-        """Start the Task the model asked for; nothing when it gave no text."""
+    async def _task(self, text: str, call: _Call) -> str | None:
+        """Start the Task the model asked for; nothing unless it gave `text` whole."""
         try:
             start = _Start.model_validate(call.arguments)
         except ValidationError:
+            return None
+        if start.description != text:
             return None
         return await self._server.start(start.description)
