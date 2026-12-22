@@ -33,7 +33,6 @@ from mcp_harness.contract import (
     COMPLETE_TASK,
     FAIL_TASK,
     PROCESS_TASK,
-    REVISE_TASK,
     TASK_CANCELLED,
     TASK_COMPLETED,
     TASK_CREATED,
@@ -61,9 +60,7 @@ from tests.support.http_server import RestartableMcpServer
 
 RESULT = TaskResult(summary="One sentence.", keywords=["a", "b", "c"])
 TEXT = "Some text."
-TOOL_NAMES: Final = frozenset(
-    {CLAIM_TASK, COMPLETE_TASK, FAIL_TASK, PROCESS_TASK, REVISE_TASK}
-)
+TOOL_NAMES: Final = frozenset({CLAIM_TASK, COMPLETE_TASK, FAIL_TASK, PROCESS_TASK})
 
 
 class Block(BaseModel):
@@ -108,13 +105,6 @@ async def start_task[TransportT: ClientTransport](
 ) -> ToolTask:
     """Start process_task as an MCP Task and return its handle."""
     return await ToolCall.start(client, PROCESS_TASK, Payload.process(description))
-
-
-async def start_revision[TransportT: ClientTransport](
-    client: Client[TransportT], task_id: str, feedback: str = "Make it shorter."
-) -> ToolTask:
-    """Start revise_task as an MCP Task and return its handle."""
-    return await ToolCall.start(client, REVISE_TASK, Payload.revise(task_id, feedback))
 
 
 SENTINEL: Final = "Sentinel."

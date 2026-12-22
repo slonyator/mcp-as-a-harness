@@ -25,7 +25,6 @@ TASK_CANCELLED: Final = "task.cancelled"
 CLAIM_TASK: Final = "claim_task"
 COMPLETE_TASK: Final = "complete_task"
 PROCESS_TASK: Final = "process_task"
-REVISE_TASK: Final = "revise_task"
 FAIL_TASK: Final = "fail_task"
 
 SKILL_FILE: Final = "SKILL.md"
@@ -78,19 +77,6 @@ class TaskStatus[OutputT: _ToolOutcome = _ToolOutcome](BaseModel):
         if self.status == "input_required":
             return "working"
         return self.status
-
-
-class Revision(BaseModel):
-    """The link from a revision to the completed task it revises."""
-
-    original_task_id: str
-    original_result: TaskResult
-    feedback: NonEmptyStr
-
-    @staticmethod
-    def is_absent(revision: Revision | None) -> bool:
-        """Whether there is no revision, so a payload leaves the field out."""
-        return revision is None
 
 
 class TaskClaim(BaseModel):
@@ -159,7 +145,6 @@ class TaskCreated(BaseModel):
 
     task_id: str
     description: NonEmptyStr
-    revision: Annotated[Revision | None, Field(exclude_if=Revision.is_absent)] = None
 
     @classmethod
     def parse(cls, occurrence: EventOccurrence) -> Self:
@@ -242,11 +227,6 @@ class Payload:
     def process(description: str) -> dict[str, JsonValue]:
         """Build process_task arguments."""
         return {"description": description}
-
-    @staticmethod
-    def revise(task_id: str, feedback: str) -> dict[str, JsonValue]:
-        """Build revise_task arguments."""
-        return {"task_id": task_id, "feedback": feedback}
 
     @staticmethod
     def claim(task_id: str, claimant: str) -> dict[str, JsonValue]:

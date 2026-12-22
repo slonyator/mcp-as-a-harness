@@ -25,7 +25,6 @@ from mcp_harness.contract import (
     Instructions,
     Payload,
     Refusal,
-    Revision,
     Subscription,
     TaskCancelled,
     TaskClaim,
@@ -77,18 +76,6 @@ class EmptyDescription(BaseModel):
 class RawResult(BaseModel):
     summary: str
     keywords: list[str]
-
-
-class RawRevision(BaseModel):
-    original_task_id: str
-    original_result: RawResult
-    feedback: str
-
-
-class InvalidRevisionCreated(BaseModel):
-    task_id: str
-    description: str
-    revision: RawRevision
 
 
 async def emit_and_receive(payload: BaseModel, event_type: str) -> EventOccurrence:
@@ -316,16 +303,6 @@ class TestPattern:
         assert not re.fullmatch(Refusal.pattern(), text)
 
 
-class TestIsAbsent:
-    def test_is_true_only_without_a_revision(self) -> None:
-        revision = Revision(
-            original_task_id="t1", original_result=RESULT, feedback="Shorter."
-        )
-
-        assert Revision.is_absent(None) is True
-        assert Revision.is_absent(revision) is False
-
-
 class TestClaim:
     def test_builds_the_claim_task_arguments(self) -> None:
         assert Payload.claim("t1", "worker-a") == {
@@ -334,30 +311,9 @@ class TestClaim:
         }
 
 
-class TestRevise:
-    def test_builds_the_revise_task_arguments(self) -> None:
-        assert Payload.revise("t1", "Name the release.") == {
-            "task_id": "t1",
-            "feedback": "Name the release.",
-        }
-
-
 class TestParse:
     @pytest.mark.asyncio
-    async def test_reads_the_link_of_a_revision(self) -> None:
-        payload = TaskCreated(
-            task_id="t2",
-            description="Some text.",
-            revision=Revision(
-                original_task_id="t1", original_result=RESULT, feedback="Shorter."
-            ),
-        )
-        occurrence = await emit_and_receive(payload, TASK_CREATED)
-
-        assert TaskCreated.parse(occurrence) == payload
-
-    @pytest.mark.asyncio
-    async def test_an_original_carries_no_revision_key(self) -> None:
+    async def test_a_created_task_carries_its_id_and_description(self) -> None:
         occurrence = await emit_and_receive(
             TaskCreated(task_id="t", description="Some text."), TASK_CREATED
         )
@@ -365,29 +321,6 @@ class TestParse:
         assert occurrence.model_dump_json(include={"data"}) == (
             '{"data":{"task_id":"t","description":"Some text."}}'
         )
-
-    @pytest.mark.parametrize(
-        ("feedback", "keywords"),
-        [("", ["a", "b", "c"]), ("Shorter.", ["a", "b"])],
-        ids=["empty-feedback", "two-keywords"],
-    )
-    @pytest.mark.asyncio
-    async def test_rejects_an_invalid_revision(
-        self, feedback: str, keywords: list[str]
-    ) -> None:
-        payload = InvalidRevisionCreated(
-            task_id="t",
-            description="Some text.",
-            revision=RawRevision(
-                original_task_id="t1",
-                original_result=RawResult(summary="One.", keywords=keywords),
-                feedback=feedback,
-            ),
-        )
-        occurrence = await emit_and_receive(payload, TASK_CREATED)
-
-        with pytest.raises(ValidationError):
-            _ = TaskCreated.parse(occurrence)
 
     @pytest.mark.asyncio
     async def test_rejects_an_empty_description(self) -> None:
