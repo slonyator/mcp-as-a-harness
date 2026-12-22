@@ -2,14 +2,17 @@ import asyncio
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from typing import Final, Literal
+from typing import Final, Literal, final, override
 
 import logfire
 import pytest
 from fastmcp import FastMCP
 from fastmcp.client.transports import FastMCPTransport
+from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
 from fastmcp_events import EventsClientExtension
 from logfire.testing import CaptureLogfire
+from mcp import MCPError
+from mcp.types import INVALID_PARAMS
 from opentelemetry import trace
 from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.trace import StatusCode
@@ -64,6 +67,27 @@ SETTLE_STEPS: Final = 20
 async def settle() -> None:
     for _ in range(SETTLE_STEPS):
         await asyncio.sleep(0)
+
+
+@final
+class HoldFirstTaskRead(Middleware):
+    def __init__(self) -> None:
+        self.held = asyncio.Event()
+        self.release = asyncio.Event()
+        self._first = True
+
+    @override
+    async def on_message[MessageT, ResultT](
+        self,
+        context: MiddlewareContext[MessageT],
+        call_next: CallNext[MessageT, ResultT],
+    ) -> ResultT:
+        if context.method == "tasks/get" and self._first:
+            self._first = False
+            self.held.set()
+            _ = await self.release.wait()
+            raise MCPError(INVALID_PARAMS, "bad params for test")
+        return await call_next(context)
 
 
 @dataclass(frozen=True, slots=True)
@@ -389,6 +413,29 @@ class TestStart:
 
 
 class TestRead:
+    @pytest.mark.asyncio
+    async def test_a_completed_task_not_yet_settled_never_reads_as_ended(
+        self, capfire: CaptureLogfire
+    ) -> None:
+        holding = HoldFirstTaskRead()
+        mcp = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
+        mcp.add_middleware(holding)
+        async with ending_tasks(mcp), following(mcp) as running:
+            stream = running.subscribers.open()
+            task_id = await running.coordinator.start(TEXT)
+            async with asyncio.timeout(EVENT_TIMEOUT):
+                _ = await holding.held.wait()
+            await hand_back_when_waiting(running.client, capfire, task_id)
+            unsettled = await running.coordinator.read(task_id)
+            holding.release.set()
+            snapshot = await next_snapshot(stream)
+            settled_read = await running.coordinator.read(task_id)
+
+        failed = Snapshot(task_id=task_id, status="failed", error="bad params for test")
+        assert unsettled == Snapshot(task_id=task_id, status="working")
+        assert snapshot == failed
+        assert settled_read == failed
+
     @pytest.mark.asyncio
     async def test_a_text_that_failed_in_an_outage_stays_failed(self) -> None:
         with tolerate_unclosed_push_stream():
