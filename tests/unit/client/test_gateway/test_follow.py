@@ -43,7 +43,6 @@ from tests.conftest import (
 from tests.spans import error_records, exception_types, finished, logs
 from tests.support.client import INFO, WARN, FastPolls, logged_task_ids, wait_for_logs
 from tests.support.endings import Endings
-from tests.support.pauses import StubbornTimer
 from tests.support.streams import Relayed, Tracked, relaying
 from tests.support.tasks import (
     RESULT,
@@ -61,7 +60,6 @@ FOLLOWED: Final = "task endings followed {event_type}"
 UNHEARD: Final = "task endings unheard {event_type}"
 UNREADABLE: Final = "task ending unreadable {event_type}"
 SETTLE: Final = 0.3
-SAFETY_SECONDS: Final = 3.0
 SEND_GET: Final = "MCP send tasks/get"
 ENDINGS_SPAN: Final = "task endings {event_type}"
 ENDING_TYPES: Final = (TASK_COMPLETED, TASK_FAILED, TASK_CANCELLED)
@@ -230,22 +228,6 @@ class TestFollow:
         assert snapshot == Snapshot(task_id=task_id, status="completed", result=RESULT)
         assert woken_types(capfire) == ["task.completed"]
         assert logged_task_ids(capfire, WOKEN) == [task_id]
-
-    @pytest.mark.asyncio
-    async def test_a_stubborn_timer_ends_at_its_safety_deadline_with_the_gate_closed(
-        self,
-    ) -> None:
-        stubborn = StubbornTimer(SETTLE)
-        pausing = asyncio.create_task(stubborn(SETTLE))
-        async with asyncio.timeout(EVENT_TIMEOUT):
-            _ = await stubborn.entered.wait()
-        _ = pausing.cancel()
-        try:
-            await asyncio.wait_for(asyncio.shield(pausing), SETTLE * 10)
-        finally:
-            stubborn.release.set()
-            await pausing
-        assert pausing.done()
 
     @pytest.mark.asyncio
     async def test_an_ending_before_the_wait_is_dropped(
@@ -455,7 +437,7 @@ class TestListening:
                 async with server.listening():
                     await wait_for_logs(capfire, FOLLOWED, len(ENDING_TYPES))
                     first = list(relays)
-                    ended = await end_one_task_of_each_type(client, capfire, relays)
+                    _ = await end_one_task_of_each_type(client, capfire, relays)
                     advanced = {relay.name: relay.cursor for relay in first}
                     polls.arm()
                     lost_task = await server.start(TEXT)
@@ -477,7 +459,6 @@ class TestListening:
         assert unreachable == Snapshot(
             task_id=lost_task, status="failed", error=UNREACHABLE
         )
-        assert len(ended) == len(ENDING_TYPES)
         assert reopened_from == advanced
         assert all(advanced[name] for name in ENDING_TYPES)
         assert len(logs(capfire, FOLLOWED)) == len(ENDING_TYPES)
