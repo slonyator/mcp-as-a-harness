@@ -63,9 +63,11 @@ class ReviewerRecorder:
 class ProbeRecorder:
     def __init__(self) -> None:
         self.urls: list[str] = []
+        self.deadlines: list[int] = []
 
-    async def __call__(self, url: str, _timeout_seconds: float) -> None:
+    async def __call__(self, url: str, timeout_seconds: int) -> None:
         self.urls.append(url)
+        self.deadlines.append(timeout_seconds)
 
 
 def record_app(monkeypatch: pytest.MonkeyPatch, calls: list[Call]) -> None:
@@ -81,6 +83,7 @@ def record_app(monkeypatch: pytest.MonkeyPatch, calls: list[Call]) -> None:
         created = (
             str(self.connect()),
             probes.urls[0],
+            probes.deadlines[0],
             reviewers.created[0],
             self.attempts,
         )
@@ -147,7 +150,7 @@ def test_main_serves_the_instrumented_app_with_defaults(
     assert calls == [
         ("configure", "client-agent"),
         ("instrument pydantic-ai",),
-        ("create", client, url, MODEL, 20),
+        ("create", client, url, 2, MODEL, 20),
         ("instrument fastapi",),
         ("run", "127.0.0.1", 8001, 5),
         ("flush",),
@@ -165,7 +168,7 @@ def test_main_reads_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("CLIENT_PORT", "9000")
     entry.main()
     client = f"client for {url} with ['EventsClientExtension'] and timeout 10.0"
-    assert ("create", client, url, MODEL, 3) in calls
+    assert ("create", client, url, 2, MODEL, 3) in calls
     assert calls[-2] == ("run", "::1", 9000, 5)
 
 
@@ -193,27 +196,6 @@ def test_main_module_entry_point(monkeypatch: pytest.MonkeyPatch) -> None:
     assert spec.loader is not None
     spec.loader.exec_module(importlib.util.module_from_spec(spec))
     assert calls[-2:] == [("run", "127.0.0.1", 8001, 5), ("flush",)]
-
-
-def test_main_flushes_when_the_server_fails_to_start(
-    monkeypatch: pytest.MonkeyPatch, capfire: CaptureLogfire
-) -> None:
-    monkeypatch.setenv("MODEL", MODEL)
-    calls = record(monkeypatch)
-
-    def fail_to_start(
-        _server: uvicorn.Server, _sockets: list[socket.socket] | None = None
-    ) -> None:
-        raise SystemExit(3)
-
-    monkeypatch.setattr("uvicorn.Server.run", fail_to_start)
-    with pytest.raises(SystemExit):
-        entry.main()
-    assert calls[-1] == ("flush",)
-    [failure] = logs(capfire, _SERVE_FAILED)
-    attributes = failure.attributes or {}
-    assert attributes["logfire.level_num"] == ERROR_LEVEL
-    assert (attributes["host"], attributes["port"]) == ("127.0.0.1", 8001)
 
 
 def lifecycle_records(capfire: CaptureLogfire) -> list[str]:
@@ -274,7 +256,9 @@ def test_main_fails_once_when_the_port_is_occupied(
 
     assert exited.value.code == 3
     [failure] = logs(capfire, _SERVE_FAILED)
-    assert (failure.attributes or {})["port"] == port
+    attributes = failure.attributes or {}
+    assert attributes["logfire.level_num"] == ERROR_LEVEL
+    assert (attributes["host"], attributes["port"]) == ("127.0.0.1", port)
     expected = [_CONNECTED, _DISCONNECTED, _SERVE_FAILED]
     assert lifecycle_records(capfire) == expected
     assert at_flush == [expected]
