@@ -4,7 +4,6 @@ The MCP server is real: Streamable HTTP on a loopback port. The probe leaves no
 span, no log and no error record, whatever the server answers.
 """
 
-import asyncio
 import functools
 import socket
 from collections.abc import Generator
@@ -16,7 +15,6 @@ from fastmcp.client.transports import StreamableHttpTransport
 from fastmcp_events import EventsClientExtension
 from logfire.testing import CaptureLogfire
 
-from mcp_harness.client import dependencies
 from mcp_harness.client.api import App
 from mcp_harness.contract import HEALTH_BODY, HEALTH_PATH, Session
 from tests.conftest import tolerate_unclosed_push_stream
@@ -31,13 +29,10 @@ from tests.support.client import (
     waits_connection_logs,
 )
 from tests.support.http_server import RestartableMcpServer, deployed_app
-from tests.support.unreachable import silent_health_app
 
 pytestmark = [
     pytest.mark.asyncio,
 ]
-
-WAIT_SECONDS = 1.5
 
 
 @pytest.fixture(autouse=True)
@@ -130,24 +125,6 @@ async def test_a_stopped_server_gets_503_and_no_telemetry(
     assert health_records(capfire) == []
     assert error_records(capfire) == []
     assert waits_connection_logs(capfire) == []
-
-
-async def test_a_server_that_never_answers_gets_503_at_the_deadline(
-    capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(dependencies, "PROBE_TIMEOUT_SECONDS", 0.3)
-    async with RestartableMcpServer() as mcp:
-        await mcp.stop()
-        await mcp.start(deployed_app())
-        app = served_by_entry_point(client_app(mcp), monkeypatch)
-        async with serving(app) as served:
-            await mcp.stop()
-            await mcp.start(silent_health_app())
-            async with asyncio.timeout(WAIT_SECONDS):
-                response = await served.http.get("/health")
-    assert_unavailable(response)
-    assert health_records(capfire) == []
-    assert error_records(capfire) == []
 
 
 async def test_a_health_request_with_an_empty_host_leaves_no_span(

@@ -31,78 +31,14 @@ from tests.support.service_process import (
 from tests.support.sessions import drain
 from tests.support.tasks import STREAM_ENDED, known_by_id, start_task
 
+UNKNOWN_TASK = telemetry.Outcome(method="tasks/get", code="-32602")
 _GRACE_SECONDS = 2.0
 """How long FastMCP lets Uvicorn wait for open requests before it cancels them."""
 
 
 @pytest.mark.asyncio
-@pytest.mark.filterwarnings(
-    "ignore:Unclosed <MemoryObjectReceiveStream:ResourceWarning"
-)
-async def test_mcp_server_flushes_after_closing_an_open_event_stream(
-    capfire: CaptureLogfire,
-) -> None:
-    port = free_port()
-    url = f"http://127.0.0.1:{port}/mcp"
-    async with (
-        service_process("mcp", port) as process,
-        asyncio.timeout(READY_SECONDS),
-        Session(
-            lambda: Session.http(url, EventsClientExtension()), attempts=1
-        ) as session,
-        Session.http(url) as client,
-    ):
-        with (
-            telemetry.ExpectedOutcomes(
-                (telemetry.Outcome(method="tasks/get", code="-32602"),)
-            ),
-            pytest.raises(MCP_ERROR) as unknown,
-        ):
-            _ = await known_by_id(client, "unknown-on-stop").status()
-        feed = await session.follow(TASK_CREATED)
-        events = feed.__aiter__()
-        receiver = asyncio.create_task(anext(events))
-        await feed.wait_active()
-        task = await start_task(client)
-        received = await asyncio.wait_for(receiver, READY_SECONDS)
-        receiver = asyncio.create_task(anext(events))
-        status = await task.status()
-        process.send_signal(signal.SIGTERM)
-        assert not receiver.done()
-        _ = receiver.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await receiver
-        lines = await stopped(process)
-    assert error_records(capfire) == []
-    assert unknown.value.error.code == INVALID_PARAMS
-    assert unknown.value.error.message == "Task unknown-on-stop not found"
-    assert received.event_id == task.task_id
-    assert status.status == "working"
-    assert process.returncode == -signal.SIGTERM
-    records = exported_before_flush(lines)
-    assert any(
-        line.startswith("EXPORTED tasks/get | SERVER | False | 13 | ")
-        and line.endswith(" | -32602")
-        for line in records
-    )
-    assert any(
-        line.startswith("EXPORTED task created {task_id} | ")
-        and f" | {task.task_id} | " in line
-        for line in records
-    )
-    assert any(
-        line.startswith("EXPORTED events/stream | SERVER | False | ")
-        for line in records
-    )
-    exported = [line.removeprefix(EXPORT).split(" | ") for line in records]
-    assert [
-        fields[1:4] for fields in exported if fields[0] == "MCP server stopped"
-    ] == [["INTERNAL", "False", "9"]]
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("signum", [signal.SIGTERM, signal.SIGINT])
-async def test_mcp_server_ends_event_streams_left_open_without_waiting_for_its_grace(
+async def test_mcp_server_ends_open_event_streams_within_its_grace_and_flushes(
     capfire: CaptureLogfire, signum: signal.Signals
 ) -> None:
     port = free_port()
@@ -116,6 +52,11 @@ async def test_mcp_server_ends_event_streams_left_open_without_waiting_for_its_g
             ) as session,
             Session.http(url) as client,
         ):
+            with (
+                telemetry.ExpectedOutcomes((UNKNOWN_TASK,)),
+                pytest.raises(MCP_ERROR) as unknown,
+            ):
+                _ = await known_by_id(client, "unknown-on-stop").status()
             feeds = [
                 await session.follow(event_type)
                 for event_type in (TASK_CREATED, TASK_COMPLETED, TASK_FAILED)
@@ -130,9 +71,10 @@ async def test_mcp_server_ends_event_streams_left_open_without_waiting_for_its_g
             lines = await stopped(process)
             elapsed = time.monotonic() - signalled
             losses = await asyncio.gather(*following, return_exceptions=True)
-    records = [
-        line.removeprefix(EXPORT).split(" | ") for line in exported_before_flush(lines)
-    ]
+    exported = exported_before_flush(lines)
+    records = [line.removeprefix(EXPORT).split(" | ") for line in exported]
+    assert unknown.value.error.code == INVALID_PARAMS
+    assert unknown.value.error.message == "Task unknown-on-stop not found"
     assert status.status == "working"
     assert [
         line
@@ -147,5 +89,15 @@ async def test_mcp_server_ends_event_streams_left_open_without_waiting_for_its_g
     assert [fields[1:3] for fields in records if fields[0] == "events/stream"] == [
         ["SERVER", "False"]
     ] * 3
-    assert [fields[0] for fields in records][-1] == "MCP server stopped"
+    assert any(
+        line.startswith("EXPORTED tasks/get | SERVER | False | 13 | ")
+        and line.endswith(" | -32602")
+        for line in exported
+    )
+    assert any(
+        line.startswith("EXPORTED task created {task_id} | ")
+        and f" | {task.task_id} | " in line
+        for line in exported
+    )
+    assert records[-1][:4] == ["MCP server stopped", "INTERNAL", "False", "9"]
     assert error_records(capfire) == []

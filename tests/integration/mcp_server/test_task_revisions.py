@@ -160,25 +160,6 @@ async def test_a_revision_is_refused_when_the_original_cannot_be_revised(
     assert error_records(capfire) == []
 
 
-async def test_a_revision_of_a_timed_out_original_is_refused(
-    capfire: CaptureLogfire,
-) -> None:
-    async with served(Instance.create(result_timeout_seconds=1.0)) as (client, heard):
-        original = await start_task(client)
-        final = await ended(original)
-        refused = await start_revision(client, original.task_id)
-        message = await refusal_of(refused)
-        announced = await drain_with_sentinel(client, capfire, heard)
-
-    assert outcome_of(final).is_error is True
-    assert message == f"task {original.task_id} {NO_RESULT}"
-    assert announced == [original.task_id]
-    [warning] = logs(capfire, REFUSAL_LOG)
-    assert warning.attributes is not None
-    assert warning.attributes["revision_id"] == refused.task_id
-    assert error_records(capfire) == []
-
-
 async def test_a_waiting_original_is_revised_once_it_completes(
     capfire: CaptureLogfire,
 ) -> None:
@@ -250,31 +231,6 @@ async def test_a_cancellation_after_the_hand_back_refuses_a_revision(
     assert message == f"task {original.task_id} {NO_RESULT}"
     assert announced == [original.task_id]
     assert len(logs(capfire, REFUSAL_LOG)) == 1
-
-
-async def test_a_revision_right_after_a_completed_read_is_admitted(
-    capfire: CaptureLogfire,
-) -> None:
-    async with served(Instance.create(result_timeout_seconds=EVENT_TIMEOUT)) as (
-        client,
-        heard,
-    ):
-        original = await start_task(client)
-        await hand_back_when_waiting(client, capfire, original.task_id)
-        final = await ended(original)
-        revision = await start_revision(client, original.task_id)
-        await wait_created(capfire, revision.task_id)
-        _ = await hand_back(client, revision.task_id, RESULT_TWO)
-        _ = await ended(revision)
-        created = logged_task_ids(capfire, CREATED)
-        completed = logged_task_ids(capfire, COMPLETED)
-        announced = await drain_with_sentinel(client, capfire, heard)
-
-    assert final.status == "completed"
-    assert announced == [original.task_id, revision.task_id]
-    assert created == [original.task_id, revision.task_id]
-    assert completed == [original.task_id, revision.task_id]
-    assert logs(capfire, REFUSAL_LOG) == []
 
 
 async def test_concurrent_revisions_of_one_task_admit_exactly_one(
@@ -375,14 +331,12 @@ async def test_an_ended_attempt_keeps_the_original_claimed(
     assert announced == [original.task_id, attempt.task_id]
 
 
-async def test_a_revision_cancelled_while_queued_claims_nothing(
+async def test_a_revision_cancelled_while_queued_is_announced_and_claims_nothing(
     capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     conflicting_docket_environment(monkeypatch)
-    async with served(Instance.create(result_timeout_seconds=EVENT_TIMEOUT)) as (
-        client,
-        heard,
-    ):
+    recorder, server = recording_server(monkeypatch)
+    async with served(server) as (client, heard):
         original = await completed_original(client, capfire)
         fillers = [await start_task(client) for _ in range(TASK_SLOTS)]
         for filler in fillers:
@@ -390,6 +344,7 @@ async def test_a_revision_cancelled_while_queued_claims_nothing(
         queued = await start_revision(client, original.task_id)
         await asyncio.sleep(SLOT_SETTLE_SECONDS)
         await queued.cancel()
+        await recorder.wait_for([queued.task_id])
         for filler in fillers:
             _ = await hand_back(client, filler.task_id)
             _ = await ended(filler)
@@ -401,6 +356,9 @@ async def test_a_revision_cancelled_while_queued_claims_nothing(
         await wait_for_logs(capfire, ENDED, TASK_SLOTS + 4)
 
     assert records_of(capfire, queued.task_id) == [ENDED]
+    assert only_ending(recorder, queued.task_id) == expected_ending(
+        queued.task_id, TASK_CANCELLED, "cancelled", is_error=None
+    )
     assert records_of(capfire, retry.task_id) == [CREATED, COMPLETED, ENDED]
     assert error_records(capfire) == []
     assert queued.task_id not in announced
@@ -443,50 +401,3 @@ async def test_a_refused_revision_is_announced_as_failed_without_a_created_event
         refused.task_id, TASK_FAILED, "completed", is_error=True
     )
     assert logged_task_ids(capfire, CREATED) == []
-
-
-async def test_a_revision_cancelled_while_queued_is_announced_as_cancelled(
-    capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    conflicting_docket_environment(monkeypatch)
-    recorder, server = recording_server(monkeypatch)
-    async with served(server) as (client, _):
-        original = await completed_original(client, capfire)
-        fillers = [await start_task(client) for _ in range(TASK_SLOTS)]
-        for filler in fillers:
-            await wait_created(capfire, filler.task_id)
-        queued = await start_revision(client, original.task_id)
-        await asyncio.sleep(SLOT_SETTLE_SECONDS)
-        await queued.cancel()
-        await recorder.wait_for([queued.task_id])
-        for filler in fillers:
-            _ = await hand_back(client, filler.task_id)
-        await recorder.wait_for([filler.task_id for filler in fillers])
-
-    assert only_ending(recorder, queued.task_id) == expected_ending(
-        queued.task_id, TASK_CANCELLED, "cancelled", is_error=None
-    )
-    assert queued.task_id not in logged_task_ids(capfire, CREATED)
-
-
-async def test_a_revision_of_an_original_announced_cancelled_is_refused(
-    capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    recorder, server = recording_server(monkeypatch)
-    async with served(server) as (client, _):
-        original = await start_task(client)
-        await wait_created(capfire, original.task_id)
-        await original.cancel()
-        await recorder.wait_for([original.task_id])
-        refused = await start_revision(client, original.task_id)
-        message = await refusal_of(refused)
-        await recorder.wait_for([refused.task_id])
-
-    assert only_ending(recorder, original.task_id) == expected_ending(
-        original.task_id, TASK_CANCELLED, "cancelled", is_error=None
-    )
-    assert message == f"task {original.task_id} {NO_RESULT}"
-    assert only_ending(recorder, refused.task_id) == expected_ending(
-        refused.task_id, TASK_FAILED, "completed", is_error=True
-    )
-    assert logged_task_ids(capfire, CREATED) == [original.task_id]

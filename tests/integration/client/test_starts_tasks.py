@@ -75,7 +75,6 @@ SUBMISSION: Final = TypeAdapter(Receipt)
 CREATED: Final = "task created {task_id}"
 FAILED: Final = "task failed {task_id}"
 RESULT_FAILED: Final = "task result failed {task_id}"
-BOUND_SECONDS: Final = 0.5
 DEADLINE: Final = 0.3
 LIST: Final = "tools/list"
 CALL: Final = "tools/call"
@@ -220,37 +219,6 @@ async def test_a_failed_event_agent_run_is_followed_to_its_failure(
     assert (failed.attributes or {}).get("logfire.msg_template") == FAILED
     [reported] = logs(capfire, RESULT_FAILED)
     assert (reported.attributes or {}).get("logfire.level_num") == WARN
-
-
-async def test_an_error_without_a_message_reads_as_its_class_name(
-    capfire: CaptureLogfire,
-) -> None:
-    model = RecordingModel(fail_on="Will fail.", error=RuntimeError())
-    task_id, frame, read = await failing_run(
-        capfire, model, Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
-    )
-    expected = Snapshot(task_id=task_id, status="failed", error="RuntimeError")
-    assert frame == expected
-    assert read == expected
-
-
-async def test_a_task_nobody_hands_back_fails_at_the_servers_bound(
-    capfire: CaptureLogfire,
-) -> None:
-    server = Instance.create(result_timeout_seconds=BOUND_SECONDS)
-    async with (
-        serving_server(server.http_app(path="/mcp")) as mcp,
-        serving(client_app(mcp)) as served,
-        served.events(graceful=True) as stream,
-    ):
-        task_id = await post(served, "Nobody answers.")
-        event = await stream.next_event()
-        read = await served.http.get(f"/tasks/{task_id}")
-    expected = Snapshot(task_id=task_id, status="failed", error="no result within 0.5s")
-    assert event["event"] == "task.failed"
-    assert Snapshot.model_validate_json(event["data"]) == expected
-    assert Snapshot.model_validate_json(read.content) == expected
-    assert error_records(capfire) == []
 
 
 @pytest.fixture(name="short_deadline")

@@ -186,10 +186,12 @@ async def test_a_task_submitted_before_the_worker_subscribed_is_never_processed(
             assert (first["event"], first["id"]) == ("task.completed", warm)
             await deadlines.expire_oldest()
             second = await stream.next_event()
+            expired = await served.http.get(f"/tasks/{cold}")
             await wait_for_logs(capfire, EVENT_TASK, 1)
     assert Snapshot.model_validate_json(waiting.content) == Snapshot(
         task_id=cold, status="working"
     )
+    assert Snapshot.model_validate_json(expired.content) == failed(cold)
     assert (second["event"], second["id"]) == ("task.failed", cold)
     assert Snapshot.model_validate_json(second["data"]) == failed(cold)
     assert Snapshot.model_validate_json(first["data"]) == Snapshot(
