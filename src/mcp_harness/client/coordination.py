@@ -71,17 +71,20 @@ class Coordinator:
         return task_id
 
     async def read(self, task_id: str) -> Snapshot:
-        """Read a posted text: its stored outcome, else the Task's status.
+        """Read a posted text: its stored outcome, else working.
+
+        The server only confirms it knows the Task. Until the outcome is stored
+        no ending is reported, since the wait may still settle it otherwise.
 
         Raises:
             NotFoundError: This service never started it, or the server forgot it.
             UnavailableError: The server could not be reached within the bound.
         """
-        snapshot = await self._server.read(task_id)
+        _ = await self._server.read(task_id)
         outcome = self._outcomes.get(task_id)
         if outcome is not None:
             return outcome
-        return snapshot
+        return Snapshot(task_id=task_id, status="working")
 
     async def cancel(self, task_id: str) -> None:
         """Cancel the Task; a Task that already ended keeps its outcome.
