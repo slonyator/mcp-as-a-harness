@@ -25,8 +25,10 @@ from pydantic import BaseModel, JsonValue
 from pydantic_ai.messages import ModelMessage, ModelResponse
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
+from mcp_harness import telemetry
 from mcp_harness.contract import CLAIM_TASK, Session, TaskResult, connection
 from mcp_harness.mcp_server import Instance
+from mcp_harness.server_agent.running import EXPECTED_OUTCOMES
 from mcp_harness.server_agent.tasks import Worker
 from tests.conftest import EVENT_TIMEOUT, tolerate_unclosed_push_stream
 from tests.spans import (
@@ -215,6 +217,7 @@ async def test_a_run_that_fails_with_an_uncaught_type_stays_an_error(
     model = RecordingModel(fail_on="Will fail.", error=UncaughtError("unexpected"))
     with (
         tolerate_unclosed_push_stream(),
+        telemetry.ExpectedOutcomes(EXPECTED_OUTCOMES),
     ):
         mcp = Instance.create()
         async with (
@@ -508,6 +511,7 @@ async def test_a_hand_back_code_with_an_unrelated_exception_stays_an_error(
     capfire: CaptureLogfire, closed: str
 ) -> None:
     with (
+        telemetry.ExpectedOutcomes(EXPECTED_OUTCOMES),
         pytest.raises(ValueError, match="unrelated"),
     ):
         fail_hand_back(closed)
