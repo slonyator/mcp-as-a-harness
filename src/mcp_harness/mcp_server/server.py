@@ -10,7 +10,6 @@ from datetime import timedelta
 from pathlib import Path
 from typing import (
     Annotated,
-    ClassVar,
     Final,
     Literal,
     NamedTuple,
@@ -33,7 +32,7 @@ from fastmcp_tasks.handlers import tasks_get
 from fastmcp_tasks.keys import build_task_key
 from fastmcp_tasks.models import CreateTaskResult
 from mcp.types import INVALID_PARAMS, CallToolRequestParams
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import Field
 
 from mcp_harness.contract import (
     COMPLETE_TASK,
@@ -54,7 +53,9 @@ from mcp_harness.contract import (
     TaskCompleted,
     TaskCreated,
     TaskFailed,
+    TaskOutput,
     TaskResult,
+    TaskStatus,
 )
 
 SKILLS_DIR: Final = Path(__file__).parent / "skills"
@@ -198,22 +199,6 @@ class Waiters:
         return ToolResult(content=refusal.text(task_id), is_error=True)
 
 
-class _Read(BaseModel):
-    status: str
-    result: _ReadResult | None = None
-
-    @property
-    def is_error(self) -> bool:
-        """Whether the Task finished with an error result."""
-        return self.result is not None and self.result.is_error
-
-
-class _ReadResult(BaseModel):
-    model_config: ClassVar[ConfigDict] = ConfigDict(populate_by_name=True)
-
-    is_error: bool = Field(default=False, alias="isError")
-
-
 class Followed(NamedTuple):
     """A created Task to follow to its end, in the context that created it."""
 
@@ -296,11 +281,11 @@ class Endings:
                 raise
             logfire.info("task ended without state {task_id}", task_id=task_id)
             return
-        read = _Read.model_validate_json(got.model_dump_json())
+        status = TaskStatus.model_validate_json(got.model_dump_json()).outcome()
         payload: TaskCompleted | TaskFailed | TaskCancelled
-        if read.status == "cancelled":
+        if status == "cancelled":
             outcome, payload = "cancelled", TaskCancelled(task_id=task_id)
-        elif read.status == "completed" and not read.is_error:
+        elif status == "completed":
             outcome, payload = "completed", TaskCompleted(task_id=task_id)
         else:
             outcome, payload = "failed", TaskFailed(task_id=task_id)
@@ -328,18 +313,6 @@ class FollowTasks(Middleware):
         if isinstance(created, CreateTaskResult):
             await self._endings.follow(created.task_id, context.message.name)
         return result
-
-
-class _Outcome(BaseModel):
-    is_error: bool = Field(default=False, alias="isError")
-    structured_content: TaskResult | None = Field(
-        default=None, alias="structuredContent"
-    )
-
-
-class _Committed(BaseModel):
-    status: str
-    result: _Outcome | None = None
 
 
 @final
@@ -409,11 +382,11 @@ class Ledger:
             read = await tasks_get(self._mcp, task_id)
         except PROTOCOL_ERROR:
             return None
-        committed = _Committed.model_validate_json(
+        committed = TaskStatus[TaskOutput].model_validate_json(
             read.model_dump_json(include={"status", "result"})
         )
         outcome = committed.result
-        if committed.status != "completed" or outcome is None or outcome.is_error:
+        if committed.outcome() != "completed" or outcome is None:
             return None
         return outcome.structured_content
 

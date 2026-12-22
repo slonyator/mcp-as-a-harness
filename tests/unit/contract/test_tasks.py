@@ -33,6 +33,7 @@ from mcp_harness.contract import (
     TaskCreated,
     TaskFailed,
     TaskResult,
+    TaskStatus,
 )
 from mcp_harness.contract.upstream.tasks import ToolCall
 from mcp_harness.mcp_server import Instance
@@ -453,3 +454,34 @@ class TestRead:
 
         with pytest.raises(ValueError, match="'task-processing' has no instructions"):
             _ = Instructions.read(skill)
+
+
+class TestOutcome:
+    def test_a_completed_tool_error_counts_as_failure(self) -> None:
+        answer = TaskStatus.model_validate_json(
+            '{"status":"completed","result":{"isError":true}}'
+        )
+
+        outcome = answer.outcome()
+
+        assert outcome == "failed"
+
+    @pytest.mark.parametrize(
+        ("status", "expected"),
+        [
+            ("input_required", "working"),
+            ("working", "working"),
+            ("failed", "failed"),
+            ("cancelled", "cancelled"),
+            ("completed", "completed"),
+        ],
+    )
+    def test_the_outcome_without_a_tool_result(
+        self, status: str, expected: str
+    ) -> None:
+        payload: dict[str, str] = {"status": status}
+        answer = TaskStatus.model_validate(payload)
+
+        outcome = answer.outcome()
+
+        assert outcome == expected

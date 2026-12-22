@@ -35,7 +35,9 @@ from mcp_harness.contract import (
     TaskCancelled,
     TaskCompleted,
     TaskFailed,
+    TaskOutput,
     TaskResult,
+    TaskStatus,
     UnavailableError,
 )
 from mcp_harness.contract.upstream.tasks import ToolCall
@@ -97,26 +99,20 @@ class _Block(BaseModel):
     text: str = ""
 
 
-class _ToolOutcome(BaseModel):
+class _ToolOutcome(TaskOutput):
     content: list[_Block] = Field(default_factory=list[_Block])
-    is_error: bool = Field(default=False, alias="isError")
-    structured_content: TaskResult | None = Field(
-        default=None, alias="structuredContent"
-    )
 
 
 class _Failure(BaseModel):
     message: str | None = None
 
 
-class _Status(BaseModel):
+class _Status(TaskStatus[_ToolOutcome]):
     """A `tasks/get` answer, read into the client agent's own types."""
 
     task_id: str
-    status: Literal["working", "input_required", "completed", "failed", "cancelled"]
     status_message: str | None = None
     poll_interval_ms: int | None = None
-    result: _ToolOutcome | None = None
     error: _Failure | None = None
 
     @property
@@ -130,29 +126,21 @@ class _Status(BaseModel):
         Docket failure carries its message in `error`, else in the status
         message.
         """
-        if self.status == "completed":
-            return self._completed(self.result or _ToolOutcome())
-        if self.status == "failed":
-            message = (
-                (self.error.message if self.error is not None else None)
-                or self.status_message
-                or f"Task {self.task_id} failed"
-            )
-            return Snapshot(task_id=self.task_id, status="failed", error=message)
-        return Snapshot(
-            task_id=self.task_id,
-            status="cancelled" if self.status == "cancelled" else "working",
-        )
-
-    def _completed(self, outcome: _ToolOutcome) -> Snapshot:
-        if outcome.is_error:
-            error = " ".join(block.text for block in outcome.content)
-            return Snapshot(task_id=self.task_id, status="failed", error=error)
-        return Snapshot(
-            task_id=self.task_id,
-            status="completed",
-            result=outcome.structured_content,
-        )
+        status = self.outcome()
+        if status == "completed":
+            result = self.result.structured_content if self.result is not None else None
+            return Snapshot(task_id=self.task_id, status=status, result=result)
+        if status == "failed":
+            if self.status == "completed" and self.result is not None:
+                message = " ".join(block.text for block in self.result.content)
+            else:
+                message = (
+                    (self.error.message if self.error is not None else None)
+                    or self.status_message
+                    or f"Task {self.task_id} failed"
+                )
+            return Snapshot(task_id=self.task_id, status=status, error=message)
+        return Snapshot(task_id=self.task_id, status=status)
 
 
 class StartRefusedError(Exception):
