@@ -92,7 +92,7 @@ class TestBuild:
             events.append("client connect")
             return connect(source)
 
-        app = App(events_connect, healthy, "test", attempts=1).build()
+        app = App(events_connect, healthy, ScriptedStart().model, attempts=1).build()
         async with serving(app) as served, ending_tasks(source):
             at_startup = events.copy()
             connected_at_startup = attribute_levels(

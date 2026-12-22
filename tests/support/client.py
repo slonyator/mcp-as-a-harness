@@ -194,6 +194,17 @@ def tool_calls(
     return RESPONSE.validate_python(response)
 
 
+def raw_tool_call(tool_name: str, arguments: str) -> ModelResponse:
+    """One response with a call of `tool_name` whose arguments are the JSON text."""
+    part: dict[str, JsonValue] = {
+        "part_kind": "tool-call",
+        "tool_name": tool_name,
+        "args": arguments,
+    }
+    response: dict[str, JsonValue] = {"parts": [part]}
+    return RESPONSE.validate_python(response)
+
+
 def tool_returns(message: ModelMessage) -> list[str]:
     """The text of every tool return a request carries, in order."""
     return [
