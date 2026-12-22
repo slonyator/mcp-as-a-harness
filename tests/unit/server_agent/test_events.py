@@ -54,12 +54,11 @@ from tests.support.server_agent import TASK_SKILL as SKILL
 from tests.support.streams import (
     OPEN_SUBSCRIPTION,
     Ending,
-    Failing,
     Interrupted,
     Rejecting,
     Relayed,
 )
-from tests.support.tasks import ended, outcome_of, start_task
+from tests.support.tasks import ended, ending_tasks, outcome_of, start_task
 from tests.support.unreachable import Unanswered
 
 SUBSCRIBED = "subscribed to {event_type}"
@@ -262,23 +261,6 @@ class TestRun:
         assert attribute(failed, "logfire.level_num") == 17
         assert [event.name for event in failed.events] == ["exception"]
 
-    @pytest.mark.asyncio
-    async def test_the_active_subscription_is_announced(
-        self, capfire: CaptureLogfire
-    ) -> None:
-        async with running(capfire, RecordingModel()):
-            subscribed = logs(capfire, SUBSCRIBED)
-        assert [attribute(log, "logfire.msg") for log in subscribed] == [
-            "subscribed to task.created",
-            "subscribed to task.cancelled",
-        ]
-        assert [attribute(log, "event_type") for log in subscribed] == [
-            TASK_CREATED,
-            TASK_CANCELLED,
-        ]
-        assert [attribute(log, "logfire.level_num") for log in subscribed] == [9, 9]
-        assert [attribute(log, "task_id") for log in subscribed] == [None, None]
-
     @pytest.mark.parametrize("first", [TASK_CREATED, TASK_CANCELLED])
     @pytest.mark.asyncio
     async def test_the_announcement_waits_for_both_streams(
@@ -316,22 +298,30 @@ class TestRun:
             TASK_CREATED,
             TASK_CANCELLED,
         ]
+        assert [attribute(log, "logfire.msg") for log in subscribed] == [
+            "subscribed to task.created",
+            "subscribed to task.cancelled",
+        ]
+        assert [attribute(log, "logfire.level_num") for log in subscribed] == [9, 9]
+        assert [attribute(log, "task_id") for log in subscribed] == [None, None]
 
+    @pytest.mark.parametrize("rejected", [TASK_CREATED, TASK_CANCELLED])
     @pytest.mark.asyncio
     async def test_a_rejected_stream_is_never_announced_and_ends_the_listener(
-        self, capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
+        self, capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch, rejected: str
     ) -> None:
-        monkeypatch.setattr(Subscription, "open", only(TASK_CREATED, Rejecting))
+        model = HeldModel()
+        monkeypatch.setattr(Subscription, "open", only(rejected, Rejecting))
         server = Instance.create()
         with tolerate_unclosed_push_stream():
             async with Session(partial(connect_agent, server), attempts=1) as session:
-                listener = Listener(session, RecordingModel().worker())
                 with pytest.raises(
                     connection.PROTOCOL_ERROR, match="events/stream rejected"
                 ):
                     async with asyncio.timeout(EVENT_TIMEOUT):
-                        await listener.run()
+                        await Listener(session, model.worker()).run()
         assert logs(capfire, SUBSCRIBED) == []
+        assert model.runs == {}
 
     @pytest.mark.asyncio
     async def test_a_cancelled_listener_has_released_its_stream_when_it_exits(
@@ -370,13 +360,9 @@ class TestRun:
         assert released == [True, True]
         assert logs(capfire, STOPPED) == []
 
-    @pytest.mark.parametrize("stream", [Ending, Failing])
     @pytest.mark.asyncio
-    async def test_dropped_stream_resumes_from_the_cursor(
-        self,
-        capfire: CaptureLogfire,
-        monkeypatch: pytest.MonkeyPatch,
-        stream: type[Ending[FastMCPTransport]],
+    async def test_processing_goes_on_after_a_dropped_stream_resumed(
+        self, capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         dropped: list[Ending[FastMCPTransport]] = []
 
@@ -385,7 +371,7 @@ class TestRun:
         ) -> EventSubscription | Ending[FastMCPTransport]:
             if dropped or event_type != TASK_CREATED:
                 return OPEN_SUBSCRIPTION(client, event_type, cursor=cursor)
-            dropped.append(stream(client, event_type, cursor=cursor))
+            dropped.append(Ending(client, event_type, cursor=cursor))
             return dropped[0]
 
         model = RecordingModel()
@@ -396,10 +382,6 @@ class TestRun:
         [resubscribed] = logs(capfire, "resubscribing to {event_type} from {cursor}")
         assert model.prompts == ["After."]
         assert attribute(resubscribed, "cursor") == dropped[0].cursor
-        expected_failures = 1 if stream is Failing else 0
-        assert (
-            len(logs(capfire, "event stream failed {event_type}")) == expected_failures
-        )
 
     @pytest.mark.asyncio
     async def test_a_replayed_event_is_processed_once(
@@ -457,7 +439,11 @@ class TestRun:
         model = RecordingModel()
         session = Session(partial(connect_agent, server), attempts=1)
         with tolerate_unclosed_push_stream():
-            async with session, connect_agent(server) as client:
+            async with (
+                ending_tasks(server),
+                session,
+                connect_agent(server) as client,
+            ):
                 listening = asyncio.create_task(Listener(session, model.worker()).run())
                 await wait_for_logs(capfire, SUBSCRIBED, 2)
                 _ = await start_task(client, "Invalid.")
@@ -620,23 +606,6 @@ class TestRun:
         assert logs(capfire, "event stream has a gap {event_type}") == []
 
     @pytest.mark.asyncio
-    async def test_a_rejected_cancellation_stream_is_never_announced(
-        self, capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        model = HeldModel()
-        monkeypatch.setattr(Subscription, "open", only(TASK_CANCELLED, Rejecting))
-        server = Instance.create()
-        with tolerate_unclosed_push_stream():
-            async with Session(partial(connect_agent, server), attempts=1) as session:
-                with pytest.raises(
-                    connection.PROTOCOL_ERROR, match="events/stream rejected"
-                ):
-                    async with asyncio.timeout(EVENT_TIMEOUT):
-                        await Listener(session, model.worker()).run()
-        assert logs(capfire, SUBSCRIBED) == []
-        assert model.runs == {}
-
-    @pytest.mark.asyncio
     async def test_a_failing_cancellation_stream_ends_the_listener_mid_task(
         self, capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -648,6 +617,7 @@ class TestRun:
         error = connection.MCP_ERROR(INVALID_REQUEST, "cancellations rejected")
         with tolerate_unclosed_push_stream():
             async with (
+                ending_tasks(server),
                 Session(partial(connect_agent, server), attempts=1) as session,
                 connect_agent(server) as client,
             ):

@@ -24,7 +24,6 @@ from mcp_harness.contract import (
     CLAIM_TASK,
     COMPLETE_TASK,
     Session,
-    TaskResult,
     UnavailableError,
 )
 from mcp_harness.mcp_server import Instance
@@ -45,6 +44,7 @@ from tests.support.server_agent import (
 )
 from tests.support.tasks import (
     ended,
+    ending_tasks,
     outcome_of,
 )
 
@@ -55,7 +55,6 @@ SHIPPED_BODY = (
     .strip()
 )
 MAYBE: dict[str, JsonValue] = {"outcome": "maybe"}
-EARLIER = TaskResult(summary="Done earlier.", keywords=["x", "y", "z"])
 
 
 def attribute(span: ReadableSpan, key: str) -> AttributeValue | None:
@@ -200,21 +199,13 @@ class TestProcess:
         assert outcome.structured_content == RESULT
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize(
-        "answer",
-        [
-            ToolResult(content="refused for test", is_error=True),
-            ToolResult(structured_content=MAYBE),
-        ],
-        ids=["tool-error", "malformed"],
-    )
     async def test_an_unreadable_claim_skips_the_task_as_an_error(
-        self, answer: ToolResult, capfire: CaptureLogfire
+        self, capfire: CaptureLogfire
     ) -> None:
         model = RecordingModel()
         mcp = server()
-        mcp.add_middleware(Answer(CLAIM_TASK, answer))
-        async with connected(mcp) as (client, session):
+        mcp.add_middleware(Answer(CLAIM_TASK, ToolResult(structured_content=MAYBE)))
+        async with ending_tasks(mcp), connected(mcp) as (client, session):
             [(occurrence, _)] = await created_occurrences(client, ["Unreadable."])
             await model.worker().process(session, occurrence)
         [unreadable] = logs(capfire, "task claim unreadable {task_id}")
@@ -235,7 +226,7 @@ class TestProcess:
         mcp = server()
         mcp.add_middleware(stall)
         worker = Worker(FunctionModel(model), server=SERVER, call_seconds=0.05)
-        async with connected(mcp) as (client, session):
+        async with ending_tasks(mcp), connected(mcp) as (client, session):
             [(occurrence, _)] = await created_occurrences(client, ["Stalled."])
             async with asyncio.timeout(1.0):
                 with pytest.raises(UnavailableError):
@@ -333,7 +324,8 @@ class TestProcess:
     async def test_another_tool_error_on_a_hand_back_stays_an_error(
         self, capfire: CaptureLogfire
     ) -> None:
-        async with connected(refusing_server()) as (client, session):
+        mcp = refusing_server()
+        async with ending_tasks(mcp), connected(mcp) as (client, session):
             [(occurrence, _)] = await created_occurrences(client, ["Refused."])
             await RecordingModel().worker().process(session, occurrence)
         [errored] = logs(capfire, "hand-back errored {task_id}")

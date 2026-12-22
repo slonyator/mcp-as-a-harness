@@ -727,9 +727,9 @@ class TestCreate:
         self, capfire: CaptureLogfire
     ) -> None:
         async with connect(Instance.create(result_timeout_seconds=0.05)) as client:
-            tasks = [await start_task(client) for _ in range(12)]
+            for _ in range(12):
+                _ = await start_task(client)
 
-        assert len(tasks) == 12
         assert logs(capfire, "task ending unwatched {task_id}") == []
         assert error_records(capfire) == []
 
