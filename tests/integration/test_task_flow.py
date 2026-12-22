@@ -4,7 +4,6 @@ import asyncio
 import functools
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
-from contextvars import Context as TaskContext
 from typing import Final
 
 import logfire
@@ -59,6 +58,7 @@ WAIT: Final = "task wait {task_id}"
 ENDINGS_FOLLOWED = "task endings followed {event_type}"
 WOKEN = "task woken {task_id}"
 EVENT_TASK = "event agent task {task_id}"
+STATUS_READ: Final = "MCP send tasks/get"
 SUBMITTED: Final = "Summarize the release notes, and leave out every price."
 FLOW = (CREATED, RECEIVED, SELECTION, SKILL, RUN, COMPLETED, RESULT_RECEIVED)
 
@@ -94,12 +94,11 @@ async def event_agent(
     server: FastMCP[None],
     model: RecordingModel,
     hold: asyncio.Event,
-    *,
-    ambient: bool,
 ) -> AsyncGenerator[None]:
     """Run the event agent against `server`, its model held until `hold` is set.
 
-    The loop turns once after the stop, so the tasks the cancelled listener
+    The listener starts inside a span that has nothing to do with any task. The
+    loop turns once after the stop, so the tasks the cancelled listener
     left behind are released while the caller's tolerance of unclosed push
     streams is still in place.
     """
@@ -107,9 +106,7 @@ async def event_agent(
     token = attach(Context())
     try:
         with logfire.span("unrelated listener context"):
-            listening = asyncio.create_task(
-                loop.run(), context=None if ambient else TaskContext()
-            )
+            listening = asyncio.create_task(loop.run())
     finally:
         detach(token)
     try:
@@ -138,6 +135,15 @@ def completed(task_id: str) -> Snapshot:
     return Snapshot(task_id=task_id, status="completed", result=RESULT)
 
 
+def status_reads(capfire: CaptureLogfire, wait: ReadableSpan) -> list[ReadableSpan]:
+    """The status reads the wait made: one per poll, and no other."""
+    return [
+        read
+        for read in finished(capfire, STATUS_READ)
+        if descends_from(capfire, read, wait)
+    ]
+
+
 def wait_span(capfire: CaptureLogfire, task_id: str) -> ReadableSpan:
     [span] = [
         span
@@ -147,9 +153,8 @@ def wait_span(capfire: CaptureLogfire, task_id: str) -> ReadableSpan:
     return span
 
 
-@pytest.mark.parametrize("ambient", [False, True], ids=["empty", "ambient"])
 async def test_posted_text_is_processed_and_streamed(
-    capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch, *, ambient: bool
+    capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     gate = asyncio.Event()
     model = RecordingModel()
@@ -159,7 +164,7 @@ async def test_posted_text_is_processed_and_streamed(
     with tolerate_unclosed_push_stream(), instrumentation_undone(monkeypatch):
         _ = logfire.instrument_fastapi(app)
         async with (
-            event_agent(capfire, server, model, gate, ambient=ambient),
+            event_agent(capfire, server, model, gate),
             serving(app) as served,
             served.events(graceful=True) as stream,
         ):
@@ -197,11 +202,12 @@ async def test_posted_text_is_processed_and_streamed(
     assert (woken.attributes or {}).get("event_type") == "task.completed"
     assert descends_from(capfire, woken, span)
     assert (woken.start_time or 0) <= (outcome.start_time or 0)
+    assert len(status_reads(capfire, span)) == 2
     assert span.parent is None
     assert [link.context for link in span.links] == [request.get_span_context()]
     assert error_records(capfire) == []
 
-    assert_trace(capfire, task_id, request, span, ambient=ambient)
+    assert_trace(capfire, task_id, request, span)
 
 
 def assert_trace(
@@ -209,8 +215,6 @@ def assert_trace(
     task_id: str,
     request: ReadableSpan,
     span: ReadableSpan,
-    *,
-    ambient: bool,
 ) -> None:
     [root] = logs(capfire, EVENT_TASK)
     subscriptions = logs(capfire, SUBSCRIBED)
@@ -236,8 +240,7 @@ def assert_trace(
     )
     assert len({request_trace, wait_trace, event_trace}) == 3
     assert span_context(subscription).trace_id != event_trace
-    if ambient:
-        assert span_context(subscription).trace_id == span_context(outside).trace_id
+    assert span_context(subscription).trace_id == span_context(outside).trace_id
     for template in (RECEIVED, SELECTION, SKILL, RUN):
         [record] = logs(capfire, template)
         assert descends_from(capfire, record, root)

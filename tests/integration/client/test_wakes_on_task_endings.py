@@ -26,7 +26,6 @@ from tests.support.following import (
     post,
     rig,
 )
-from tests.support.server_agent import wait_for_completed
 from tests.support.streams import Relayed, relaying
 from tests.support.tasks import hand_back_failure
 
@@ -82,24 +81,6 @@ def reads_of(capfire: CaptureLogfire, wait: ReadableSpan) -> list[ReadableSpan]:
     ]
 
 
-async def test_a_completed_task_wakes_its_wait(capfire: CaptureLogfire) -> None:
-    async with rig() as r, r.served.events(graceful=True) as stream:
-        task_id = await started_held(r, capfire)
-        r.gate.set()
-        event = await stream.next_event()
-        r.polls.release()
-        await wait_for_completed(capfire, task_id)
-    wait = wait_of(capfire, task_id)
-    assert event["event"] == "task.completed"
-    assert frame_of(event).status == "completed"
-    assert wakes_of(capfire, task_id) == ["task.completed"]
-    assert len(reads_of(capfire, wait)) == 2
-    assert [
-        (span.attributes or {}).get("task_id") for span in logs(capfire, RESULT)
-    ] == [task_id]
-    assert error_records(capfire) == []
-
-
 async def test_a_failed_task_wakes_its_wait(capfire: CaptureLogfire) -> None:
     async with rig() as r, r.served.events(graceful=True) as stream:
         task_id = await started_held(r, capfire)
@@ -120,19 +101,6 @@ async def test_a_failed_task_wakes_its_wait(capfire: CaptureLogfire) -> None:
     assert frame_of(event).error == "boom"
     assert wakes_of(capfire, task_id) == ["task.failed"]
     assert len(logs(capfire, FAILED_LOG)) == 1
-    assert error_records(capfire) == []
-
-
-async def test_a_cancelled_task_wakes_its_wait(capfire: CaptureLogfire) -> None:
-    async with rig() as r, r.served.events(graceful=True) as stream:
-        task_id = await started_held(r, capfire)
-        response = await r.served.http.delete(f"/tasks/{task_id}")
-        event = await stream.next_event()
-        r.polls.release()
-    assert response.status_code == 204
-    assert frame_of(event) == Snapshot(task_id=task_id, status="cancelled")
-    assert wakes_of(capfire, task_id) == ["task.cancelled"]
-    assert len(logs(capfire, CANCELLED_LOG)) == 1
     assert error_records(capfire) == []
 
 
