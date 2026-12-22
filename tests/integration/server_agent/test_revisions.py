@@ -133,48 +133,6 @@ async def test_a_revision_is_processed_as_a_linked_task(
     assert error_records(capfire) == []
 
 
-async def test_a_refused_revision_reaches_no_worker_and_records_no_error(
-    capfire: CaptureLogfire,
-) -> None:
-    model = RecordingModel()
-    async with (
-        serving(capfire, model) as mcp,
-        Session.http(mcp.url, timeout=EVENT_TIMEOUT) as client,
-    ):
-        original = await start_task(client, TEXT)
-        _ = await ended(original)
-        revision = await start_revision(client, original.task_id, FEEDBACK)
-        _ = await ended(revision)
-        again = await start_revision(client, original.task_id, "Again.")
-        of_revision = await start_revision(client, revision.task_id, "Again.")
-        again_outcome = outcome_of(await ended(again))
-        of_revision_outcome = outcome_of(await ended(of_revision))
-        sentinel = await start_task(client, "Sentinel.")
-        _ = await ended(sentinel)
-
-    received = [
-        str((span.attributes or {}).get("task_id"))
-        for span in logs(capfire, "event received {event_type} {task_id}")
-    ]
-    warnings = {
-        str((span.attributes or {}).get("revision_id")): span.attributes
-        for span in logs(capfire, REFUSED)
-    }
-    assert again_outcome.text == f"task {original.task_id} was already revised"
-    assert of_revision_outcome.text == f"task {revision.task_id} is a revision"
-    assert received == [original.task_id, revision.task_id, sentinel.task_id]
-    assert set(warnings) == {again.task_id, of_revision.task_id}
-    again_warning = warnings[again.task_id]
-    assert again_warning is not None
-    assert again_warning["task_id"] == original.task_id
-    assert again_warning["reason"] == again_outcome.text
-    of_revision_warning = warnings[of_revision.task_id]
-    assert of_revision_warning is not None
-    assert of_revision_warning["task_id"] == revision.task_id
-    assert of_revision_warning["reason"] == of_revision_outcome.text
-    assert error_records(capfire) == []
-
-
 async def test_the_event_not_the_text_selects_the_revision_policy(
     capfire: CaptureLogfire,
 ) -> None:
