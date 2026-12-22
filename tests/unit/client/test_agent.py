@@ -29,6 +29,9 @@ from tests.conftest import EVENT_TIMEOUT, connect
 from tests.spans import logs
 from tests.support.client import ScriptedStart, text_reply, tool_calls
 from tests.support.tasks import CREATED, TEXT, ending_tasks
+from tests.support.unreachable import Unanswered
+
+MODEL_SECONDS = 0.05
 
 
 @asynccontextmanager
@@ -173,3 +176,21 @@ class TestStart:
                 _ = await Agent(scripted.model, server).start(TEXT)
 
         assert str(raised.value) == START_REFUSED
+
+    @pytest.mark.asyncio
+    async def test_the_models_time_does_not_bound_the_submission(
+        self, capfire: CaptureLogfire
+    ) -> None:
+        unanswered = Unanswered()
+        async with serving() as (mcp, server):
+            mcp.add_middleware(unanswered)
+            unanswered.hold("tools/call")
+            agent = Agent(ScriptedStart().model, server, seconds=MODEL_SECONDS)
+            starting = asyncio.create_task(agent.start(TEXT))
+            _ = await unanswered.held.wait()
+            await asyncio.sleep(MODEL_SECONDS * 4)
+            unanswered.release()
+            task_id = await starting
+
+        [created] = logs(capfire, CREATED)
+        assert (created.attributes or {}).get("task_id") == task_id

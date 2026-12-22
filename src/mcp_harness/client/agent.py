@@ -20,7 +20,7 @@ from mcp_harness.client.gateway import TaskServer
 from mcp_harness.contract import PROCESS_TASK
 
 RUN_TIMEOUT_SECONDS: Final = 30.0
-"""The bound of one run of the model."""
+"""The bound of the model's time for one text."""
 
 _NO_TEXT: Final = "The description must be the whole text."
 
@@ -84,7 +84,7 @@ class Agent:
         *,
         seconds: float = RUN_TIMEOUT_SECONDS,
     ) -> None:
-        """Run `model` with the tools of `server`, each text within `seconds`."""
+        """Run `model` with the tools of `server`; `seconds` bounds its time."""
         self._server = server
         self._seconds = seconds
         self._agent: pydantic_ai.Agent[None, str | DeferredToolRequests] = (
@@ -102,6 +102,8 @@ class Agent:
         The tools are listed for every text. The model's calls are made on the
         server here: the first start of a Task ends the run, and the answer of
         any other call goes back to the model.
+        The bound is the model's alone: a call made on the server has its own
+        and is never cut short by the model's.
 
         Raises:
             NotStartedError: The run ended, failed or ran out of time without a
@@ -119,23 +121,24 @@ class Agent:
                 for listed in await self._server.tools()
             ]
         )
-        try:
-            async with asyncio.timeout(self._seconds):
-                return await self._started(text, tools)
-        except (AgentRunError, TimeoutError) as error:
-            raise NotStartedError(NOT_STARTED) from error
-
-    async def _started(self, text: str, tools: ExternalToolset[None]) -> str:
         prompt: str | None = text
         history: list[ModelMessage] | None = None
         answers: DeferredToolResults | None = None
+        clock = asyncio.get_running_loop().time
+        left = self._seconds
         while True:
-            run = await self._agent.run(
-                prompt,
-                message_history=history,
-                deferred_tool_results=answers,
-                toolsets=[tools],
-            )
+            asked = clock()
+            try:
+                async with asyncio.timeout(left):
+                    run = await self._agent.run(
+                        prompt,
+                        message_history=history,
+                        deferred_tool_results=answers,
+                        toolsets=[tools],
+                    )
+            except (AgentRunError, TimeoutError) as error:
+                raise NotStartedError(NOT_STARTED) from error
+            left -= clock() - asked
             if isinstance(run.output, str):
                 raise NotStartedError(NOT_STARTED)
             made = await self._made(_Calls.read(run.output))
