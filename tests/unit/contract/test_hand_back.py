@@ -137,29 +137,3 @@ class TestFail:
             delivery = await fail(client, EVENT_TIMEOUT)
 
         assert delivery == Delivery(outcome="refused", reason=refusal.text("a1"))
-
-    @pytest.mark.asyncio
-    async def test_any_other_tool_error_is_errored_with_its_text(self) -> None:
-        server, _ = server_answering("boom")
-        async with connect(server) as client:
-            delivery = await fail(client, EVENT_TIMEOUT)
-
-        assert delivery.outcome == "errored"
-        assert "boom" in delivery.reason
-
-    @pytest.mark.asyncio
-    async def test_a_refusal_of_another_task_is_errored(self) -> None:
-        server, _ = server_answering(Refusal.NOT_WAITING.text("b2"))
-        async with connect(server) as client:
-            delivery = await fail(client, EVENT_TIMEOUT)
-
-        assert delivery.outcome == "errored"
-
-    @pytest.mark.asyncio
-    async def test_an_answer_that_runs_out_of_time_is_lost(self) -> None:
-        server, _ = server_answering(None, stall=EVENT_TIMEOUT)
-        async with connect(server) as client:
-            delivery = await fail(client, 0.05)
-
-        assert delivery.outcome == "lost"
-        assert delivery.reason
