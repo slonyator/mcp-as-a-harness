@@ -10,6 +10,7 @@ from fastmcp.skills import Skill
 from fastmcp_events import EventOccurrence, EventSubscription
 from mcp.types import CallToolRequest, CallToolRequestParams
 from pydantic import (
+    AliasChoices,
     BaseModel,
     Field,
     JsonValue,
@@ -37,6 +38,46 @@ class TaskResult(BaseModel):
 
     summary: NonEmptyStr
     keywords: list[NonEmptyStr] = Field(min_length=3, max_length=3)
+
+
+class _ToolOutcome(BaseModel):
+    is_error: bool = Field(
+        default=False, validation_alias=AliasChoices("isError", "is_error")
+    )
+
+
+class TaskOutput(_ToolOutcome):
+    """A tool result read by callers that need the processed output."""
+
+    structured_content: TaskResult | None = Field(
+        default=None, alias="structuredContent"
+    )
+
+
+class TaskStatus[OutputT: _ToolOutcome = _ToolOutcome](BaseModel):
+    """The status and tool error flag reported by tasks/get."""
+
+    status: Literal["working", "input_required", "completed", "failed", "cancelled"]
+    result: OutputT | None = None
+
+    @property
+    def tool_error(self) -> OutputT | None:
+        """The tool result responsible for a task failure, if any."""
+        if (
+            self.status == "completed"
+            and self.result is not None
+            and self.result.is_error
+        ):
+            return self.result
+        return None
+
+    def outcome(self) -> Literal["working", "completed", "failed", "cancelled"]:
+        """Return the effective task status."""
+        if self.tool_error is not None:
+            return "failed"
+        if self.status == "input_required":
+            return "working"
+        return self.status
 
 
 class Revision(BaseModel):

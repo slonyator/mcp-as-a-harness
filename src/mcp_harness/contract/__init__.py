@@ -33,7 +33,9 @@ from mcp_harness.contract.tasks import (
     TaskCompleted,
     TaskCreated,
     TaskFailed,
+    TaskOutput,
     TaskResult,
+    TaskStatus,
     Unconfirmed,
 )
 
@@ -69,7 +71,9 @@ __all__ = [
     "TaskCompleted",
     "TaskCreated",
     "TaskFailed",
+    "TaskOutput",
     "TaskResult",
+    "TaskStatus",
     "UnavailableError",
     "Unconfirmed",
 ]
