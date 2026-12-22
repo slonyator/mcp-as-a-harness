@@ -23,7 +23,7 @@ from tests.spans import error_records
 from tests.support.asgi import BASE_URL, Served, serving
 from tests.support.client import (
     FastPolls,
-    ScriptedReview,
+    ScriptedStart,
     http_health,
     instrumentation_undone,
     waits_connection_logs,
@@ -46,7 +46,7 @@ def client_app(mcp: RestartableMcpServer) -> App[StreamableHttpTransport]:
     return App(
         connect,
         http_health(mcp.url),
-        ScriptedReview().model,
+        ScriptedStart().model,
         attempts=1,
         sleep=FastPolls(),
     )

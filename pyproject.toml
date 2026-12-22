@@ -22,6 +22,7 @@ client-agent = [
     "httpx2==2.18.1",
     "logfire[fastapi]==6.2.0",
     "pydantic-ai-slim[mcp,openai,anthropic]==2.77.0",
+    "typing-extensions==4.16.0",
     "uvicorn==0.57.0",
 ]
 server-agent = ["pydantic-ai-slim[mcp,openai,anthropic]==2.77.0"]

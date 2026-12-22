@@ -48,7 +48,7 @@ from tests.support.asgi import ASGIApp, Served, serving
 from tests.support.client import (
     WARN,
     FastPolls,
-    ScriptedReview,
+    ScriptedStart,
     http_health,
     instrumentation_undone,
     logged_task_ids,
@@ -89,7 +89,7 @@ def app_with(mcp: RestartableMcpServer, model: FunctionModel) -> FastAPI:
 
 
 def client_app(mcp: RestartableMcpServer) -> FastAPI:
-    return app_with(mcp, ScriptedReview().model)
+    return app_with(mcp, ScriptedStart().model)
 
 
 @pytest.fixture(name="pydantic_ai_instrumented")
@@ -276,7 +276,7 @@ async def test_a_refused_start_gets_503_without_error(
     capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     app = Instance.create().http_app(path="/mcp")
-    async with started(app, ScriptedReview().model, monkeypatch) as (mcp, served):
+    async with started(app, ScriptedStart().model, monkeypatch) as (mcp, served):
         await mcp.stop()
         response, _ = await timed_post(served)
     assert_unavailable_without_error(capfire, response)
@@ -287,7 +287,7 @@ async def test_a_server_that_never_answers_gets_503_without_error(
     capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     app = Instance.create().http_app(path="/mcp")
-    async with started(app, ScriptedReview().model, monkeypatch) as (mcp, served):
+    async with started(app, ScriptedStart().model, monkeypatch) as (mcp, served):
         await mcp.stop()
         await mcp.start(silent_app())
         response, elapsed = await timed_post(served)
@@ -300,7 +300,7 @@ async def test_an_unacknowledged_submission_gets_503_without_error(
     capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     held, app = holding_app()
-    async with started(app, ScriptedReview().model, monkeypatch) as (_, served):
+    async with started(app, ScriptedStart().model, monkeypatch) as (_, served):
         held.hold(CALL)
         response, elapsed = await timed_post(served)
     assert_unavailable_without_error(capfire, response)
@@ -320,7 +320,7 @@ async def test_a_dropped_acknowledgement_gets_503_and_the_task_still_completes(
         frozenset({PROCESS_TASK}),
     )
     async with (
-        started(app, ScriptedReview().model, monkeypatch) as (mcp, served),
+        started(app, ScriptedStart().model, monkeypatch) as (mcp, served),
         event_agent(mcp, RecordingModel().worker()),
     ):
         await wait_for_logs(capfire, "subscribed to {event_type}", 1)
@@ -347,7 +347,7 @@ async def test_a_refused_start_gets_502_after_one_call(
     refusing = Refusing()
     server.add_middleware(refusing)
     app = server.http_app(path="/mcp")
-    async with started(app, ScriptedReview().model, monkeypatch) as (_, served):
+    async with started(app, ScriptedStart().model, monkeypatch) as (_, served):
         response, _ = await timed_post(served)
     request = post_request_span(capfire)
     [refused] = logs(capfire, "start refused")
@@ -372,7 +372,7 @@ async def test_another_protocol_error_on_the_start_stays_an_error(
     server = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
     server.add_middleware(Rejecting(CALL))
     app = server.http_app(path="/mcp")
-    async with started(app, ScriptedReview().model, monkeypatch) as (_, served):
+    async with started(app, ScriptedStart().model, monkeypatch) as (_, served):
         response, _ = await timed_post(served)
     request = post_request_span(capfire)
     coded = with_code(capfire, "-32602")

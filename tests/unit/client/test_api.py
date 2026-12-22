@@ -24,7 +24,7 @@ from tests.spans import attribute_levels, logs
 from tests.support.asgi import serving
 from tests.support.client import (
     INFO,
-    ScriptedReview,
+    ScriptedStart,
     healthy,
     instrumentation_undone,
 )
@@ -136,7 +136,7 @@ class TestBuild:
     async def test_openapi_lists_the_task_and_event_operations(self) -> None:
         server = Instance.create()
         app = App(
-            lambda: connect(server), healthy, ScriptedReview().model, attempts=1
+            lambda: connect(server), healthy, ScriptedStart().model, attempts=1
         ).build()
         async with serving(app) as served:
             response = await served.http.get("/openapi.json")

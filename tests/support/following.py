@@ -26,7 +26,7 @@ from tests.spans import error_records
 from tests.support.asgi import ASGIApp, Served, serving
 from tests.support.client import (
     FastPolls,
-    ScriptedReview,
+    ScriptedStart,
     http_health,
     skill_read,
     wait_for_logs,
@@ -83,7 +83,7 @@ async def rig(
     instrument: bool = False,
     worker: Worker | None = None,
     worker_connect: WorkerConnect | None = None,
-    review: ScriptedReview | None = None,
+    review: ScriptedStart | None = None,
 ) -> AsyncGenerator[Rig]:
     """Serve the MCP server, run the event agent held on `gate`, and serve the app.
 
@@ -108,7 +108,7 @@ async def rig(
         client = App(
             connect,
             http_health(mcp.url),
-            (review or ScriptedReview()).model,
+            (review or ScriptedStart()).model,
             attempts=attempts,
             sleep=polls,
         ).build()

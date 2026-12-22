@@ -42,7 +42,6 @@ from tests.support.tasks import (
     hand_back_failure_when_waiting,
     hand_back_when_waiting,
     rejected_task,
-    wait_created,
 )
 from tests.support.unreachable import Rejecting, error_responses
 
@@ -306,47 +305,3 @@ class TestCancel:
                 await server.cancel(task_id)
             assert isinstance(raised.value.__cause__, PROTOCOL_ERROR)
             rejecting.armed = False
-
-
-class TestRevise:
-    @pytest.mark.asyncio
-    async def test_starts_a_revision_linked_to_the_original(
-        self, capfire: CaptureLogfire
-    ) -> None:
-        mcp = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
-        async with (
-            Session(lambda: connect(mcp), attempts=1) as session,
-            connect(mcp) as client,
-            ending_tasks(mcp),
-        ):
-            server = TaskServer(session)
-            original = await server.start(TEXT)
-            await hand_back_when_waiting(client, capfire, original)
-            _ = await settled(server, original)
-            revision = await server.revise(original, "Name both.")
-            await wait_created(capfire, revision)
-            snapshot = await server.read(revision)
-
-        [created] = [
-            log
-            for log in logs(capfire, "task created {task_id}")
-            if (log.attributes or {}).get("task_id") == revision
-        ]
-        assert revision != original
-        assert (created.attributes or {}).get("revision_of") == original
-        assert snapshot == Snapshot(task_id=revision, status="working")
-
-    @pytest.mark.asyncio
-    async def test_a_refused_revision_is_refused_in_the_task_servers_terms(
-        self,
-    ) -> None:
-        mcp = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
-        async with Session(lambda: connect(mcp), attempts=1) as session:
-            mcp.add_middleware(Rejecting(CALL))
-            with pytest.raises(StartRefusedError) as raised:
-                _ = await TaskServer(session).revise("t1", "Name both.")
-
-        cause = raised.value.__cause__
-        assert str(raised.value) == START_REFUSED
-        assert isinstance(cause, MCP_ERROR)
-        assert cause.code == INVALID_PARAMS

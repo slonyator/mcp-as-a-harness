@@ -210,41 +210,40 @@ def user_prompt(request: ModelRequest) -> str | None:
     return None
 
 
-@final
-class ScriptedReview:
-    """Scripted review: accepts, or asks for a revision with `feedback`.
+def text_reply(content: str) -> ModelResponse:
+    """One response that only says `content`."""
+    part: dict[str, JsonValue] = {"part_kind": "text", "content": content}
+    response: dict[str, JsonValue] = {"parts": [part]}
+    return RESPONSE.validate_python(response)
 
-    With `error`, the model raises it. With `held`, each answer waits for
-    `release`; `entered` is set once a review asks. `prompts`, `instructions`
-    and `function_tools` record what each review was given.
+
+@final
+class ScriptedStart:
+    """Scripted client model: starts the Task with the posted text, unchanged.
+
+    With `responses`, the model answers its requests with them in order
+    instead. With `error`, it raises it. `prompts`, `instructions` and
+    `function_tools` record what each request was given, and `returns` the
+    tool returns the model was shown.
     """
 
     def __init__(
         self,
-        feedback: str | None = None,
+        responses: Sequence[ModelResponse] | None = None,
         error: Exception | None = None,
-        *,
-        held: bool = False,
     ) -> None:
-        self.feedback = feedback
+        self.responses = responses
         self.error = error
         self.prompts: list[str] = []
         self.instructions: list[str | None] = []
         self.function_tools: list[list[str]] = []
-        self.entered = asyncio.Event()
-        self.release = asyncio.Event()
-        if not held:
-            self.release.set()
+        self.returns: list[str] = []
         self.model = FunctionModel(self.answer)
-
-    @staticmethod
-    def asked(info: AgentInfo) -> bool:
-        """Whether a request is a review's: it offers the `accept` output tool."""
-        return any(tool.name == "accept" for tool in info.output_tools)
 
     async def answer(
         self, messages: list[ModelMessage], info: AgentInfo
     ) -> ModelResponse:
+        await asyncio.sleep(0)
         opening = messages[0]
         assert opening.kind == "request"
         prompt = user_prompt(opening)
@@ -252,14 +251,12 @@ class ScriptedReview:
         self.prompts.append(prompt)
         self.instructions.append(info.instructions)
         self.function_tools.append([tool.name for tool in info.function_tools])
-        self.entered.set()
-        async with asyncio.timeout(EVENT_TIMEOUT):
-            _ = await self.release.wait()
+        self.returns.extend(tool_returns(messages[-1]))
         if self.error is not None:
             raise self.error
-        if self.feedback is None:
-            return tool_calls("accept", [{}])
-        return tool_calls("request_revision", [{"feedback": self.feedback}])
+        if self.responses is not None:
+            return self.responses[len(self.prompts) - 1]
+        return tool_calls(PROCESS_TASK, [{"description": prompt}])
 
 
 @final

@@ -32,7 +32,7 @@ from tests.spans import descends_from, error_records, finished, logs, span_conte
 from tests.support.asgi import serving
 from tests.support.client import (
     FastPolls,
-    ScriptedReview,
+    ScriptedStart,
     healthy,
     http_health,
     instrumentation_undone,
@@ -160,7 +160,7 @@ async def test_posted_text_is_processed_and_streamed(
     model = RecordingModel()
     server = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
     polls = FastPolls()
-    app = client_app(server, ScriptedReview().model, polls)
+    app = client_app(server, ScriptedStart().model, polls)
     with tolerate_unclosed_push_stream(), instrumentation_undone(monkeypatch):
         _ = logfire.instrument_fastapi(app)
         async with (
@@ -195,8 +195,6 @@ async def test_posted_text_is_processed_and_streamed(
         str((log.attributes or {}).get("event_type"))
         for log in logs(capfire, ENDINGS_FOLLOWED)
     } == {"task.completed", "task.failed", "task.cancelled"}
-    [accepted] = logs(capfire, "review accepted {task_id}")
-    assert descends_from(capfire, accepted, span)
     [woken] = logs(capfire, WOKEN)
     [outcome] = logs(capfire, RESULT_RECEIVED)
     assert (woken.attributes or {}).get("event_type") == "task.completed"
@@ -272,7 +270,7 @@ async def test_the_posted_text_reaches_the_task_unchanged(
                     Session.http, mcp.url, EventsClientExtension()
                 ),
                 health=http_health(mcp.url),
-                model=ScriptedReview().model,
+                model=ScriptedStart().model,
                 attempts=1,
                 sleep=FastPolls(),
             ).build()
@@ -317,12 +315,5 @@ async def test_the_posted_text_reaches_the_task_unchanged(
     assert descends_from(capfire, creation, request)
     assert descends_from(capfire, completion, hand_back)
     assert descends_from(capfire, result, span)
-    [reviewer] = finished(capfire, "invoke_agent reviewer")
-    [review] = logs(capfire, "task review {task_id}")
-    assert [
-        record
-        for record in finished(capfire, "invoke_agent")
-        if descends_from(capfire, record, request)
-    ] == []
-    assert descends_from(capfire, reviewer, review)
-    assert descends_from(capfire, review, span)
+    [agent] = finished(capfire, "invoke_agent client-agent")
+    assert descends_from(capfire, agent, request)

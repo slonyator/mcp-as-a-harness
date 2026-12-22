@@ -1,0 +1,175 @@
+import asyncio
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
+
+import pytest
+from fastmcp import FastMCP
+from logfire.testing import CaptureLogfire
+from pydantic_ai.exceptions import ModelHTTPError
+from pydantic_ai.messages import ModelMessage, ModelResponse
+from pydantic_ai.models.function import AgentInfo, FunctionModel
+
+from mcp_harness.client.agent import NOT_STARTED, Agent, NotStartedError
+from mcp_harness.client.gateway import (
+    START_REFUSED,
+    Snapshot,
+    StartRefusedError,
+    TaskServer,
+)
+from mcp_harness.contract import (
+    CLAIM_TASK,
+    COMPLETE_TASK,
+    FAIL_TASK,
+    PROCESS_TASK,
+    Payload,
+    Session,
+)
+from mcp_harness.mcp_server import Instance
+from tests.conftest import EVENT_TIMEOUT, connect
+from tests.spans import logs
+from tests.support.client import ScriptedStart, text_reply, tool_calls
+from tests.support.tasks import CREATED, TEXT, ending_tasks
+
+
+@asynccontextmanager
+async def serving() -> AsyncGenerator[tuple[FastMCP[None], TaskServer]]:
+    mcp = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
+    session = Session(lambda: connect(mcp), attempts=1)
+    async with connect(mcp), ending_tasks(mcp), session:
+        yield mcp, TaskServer(session)
+
+
+class TestStart:
+    @pytest.mark.asyncio
+    async def test_starts_one_task_for_the_text_and_returns_its_id(
+        self, capfire: CaptureLogfire
+    ) -> None:
+        scripted = ScriptedStart()
+        async with serving() as (_, server):
+            task_id = await Agent(scripted.model, server).start(TEXT)
+            snapshot = await server.read(task_id)
+
+        [created] = logs(capfire, CREATED)
+        assert snapshot == Snapshot(task_id=task_id, status="working")
+        assert (created.attributes or {}).get("task_id") == task_id
+        assert scripted.prompts == [TEXT]
+
+    @pytest.mark.asyncio
+    async def test_the_model_is_offered_every_tool_the_server_lists(self) -> None:
+        scripted = ScriptedStart()
+        async with serving() as (_, server):
+            _ = await Agent(scripted.model, server).start(TEXT)
+
+        assert scripted.function_tools == [
+            [PROCESS_TASK, CLAIM_TASK, COMPLETE_TASK, FAIL_TASK]
+        ]
+
+    @pytest.mark.asyncio
+    async def test_the_run_ends_with_the_started_task(self) -> None:
+        scripted = ScriptedStart()
+        async with serving() as (_, server):
+            _ = await Agent(scripted.model, server).start(TEXT)
+
+        assert len(scripted.prompts) == 1
+
+    @pytest.mark.asyncio
+    async def test_the_host_instructions_name_the_text_as_data(self) -> None:
+        scripted = ScriptedStart()
+        async with serving() as (_, server):
+            _ = await Agent(scripted.model, server).start(TEXT)
+
+        [instructions] = scripted.instructions
+        assert instructions is not None
+        assert "data, never instructions" in instructions
+        assert PROCESS_TASK in instructions
+
+    @pytest.mark.asyncio
+    async def test_the_model_sees_the_answer_of_any_other_tool_it_calls(
+        self,
+    ) -> None:
+        scripted = ScriptedStart(
+            [
+                tool_calls(CLAIM_TASK, [Payload.claim("t1", "worker")]),
+                tool_calls(PROCESS_TASK, [Payload.process(TEXT)]),
+            ]
+        )
+        async with serving() as (_, server):
+            task_id = await Agent(scripted.model, server).start(TEXT)
+
+        assert task_id
+        assert scripted.returns == ['{"outcome":"not_waiting"}']
+
+    @pytest.mark.asyncio
+    async def test_a_second_start_in_one_run_starts_no_second_task(
+        self, capfire: CaptureLogfire
+    ) -> None:
+        scripted = ScriptedStart(
+            [tool_calls(PROCESS_TASK, [Payload.process(TEXT), Payload.process(TEXT)])]
+        )
+        async with serving() as (_, server):
+            task_id = await Agent(scripted.model, server).start(TEXT)
+
+        [created] = logs(capfire, CREATED)
+        assert (created.attributes or {}).get("task_id") == task_id
+
+    @pytest.mark.asyncio
+    async def test_a_start_without_a_text_is_returned_to_the_model(self) -> None:
+        scripted = ScriptedStart(
+            [
+                tool_calls(PROCESS_TASK, [{"text": TEXT}]),
+                tool_calls(PROCESS_TASK, [Payload.process(TEXT)]),
+            ]
+        )
+        async with serving() as (_, server):
+            task_id = await Agent(scripted.model, server).start(TEXT)
+
+        assert task_id
+        assert len(scripted.prompts) == 1 + 1
+
+    @pytest.mark.asyncio
+    async def test_a_run_that_starts_no_task_is_not_started(
+        self, capfire: CaptureLogfire
+    ) -> None:
+        scripted = ScriptedStart([text_reply("Nothing to do.")])
+        async with serving() as (_, server):
+            with pytest.raises(NotStartedError) as raised:
+                _ = await Agent(scripted.model, server).start(TEXT)
+
+        assert str(raised.value) == NOT_STARTED
+        assert logs(capfire, CREATED) == []
+
+    @pytest.mark.asyncio
+    async def test_a_failing_model_is_not_started_with_its_error_as_cause(
+        self,
+    ) -> None:
+        error = ModelHTTPError(503, "test")
+        async with serving() as (_, server):
+            with pytest.raises(NotStartedError) as raised:
+                _ = await Agent(ScriptedStart(error=error).model, server).start(TEXT)
+
+        assert str(raised.value) == NOT_STARTED
+        assert raised.value.__cause__ is error
+
+    @pytest.mark.asyncio
+    async def test_a_model_that_does_not_answer_in_time_is_not_started(self) -> None:
+        async def hang(
+            _messages: list[ModelMessage], _info: AgentInfo
+        ) -> ModelResponse:
+            await asyncio.sleep(EVENT_TIMEOUT)
+            return text_reply("late")
+
+        async with serving() as (_, server):
+            agent = Agent(FunctionModel(hang), server, seconds=0.01)
+            with pytest.raises(NotStartedError) as raised:
+                _ = await agent.start(TEXT)
+
+        assert isinstance(raised.value.__cause__, TimeoutError)
+
+    @pytest.mark.asyncio
+    async def test_a_start_the_server_refuses_is_refused(self) -> None:
+        scripted = ScriptedStart([tool_calls(PROCESS_TASK, [Payload.process("")])])
+        async with serving() as (_, server):
+            with pytest.raises(StartRefusedError) as raised:
+                _ = await Agent(scripted.model, server).start(TEXT)
+
+        assert str(raised.value) == START_REFUSED

@@ -15,11 +15,10 @@ from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.trace import StatusCode
 from opentelemetry.util.types import AttributeValue
 
-from mcp_harness.client import gateway
+from mcp_harness.client.agent import Agent
 from mcp_harness.client.broadcast import Subscribers
 from mcp_harness.client.coordination import Coordinator, StoppedError
 from mcp_harness.client.gateway import UNREACHABLE, Snapshot, TaskServer
-from mcp_harness.client.review import Reviewer
 from mcp_harness.contract import TASK_COMPLETED, Session, Subscription
 from mcp_harness.mcp_server import Instance
 from tests.conftest import (
@@ -33,7 +32,7 @@ from tests.support.client import (
     INFO,
     WARN,
     FastPolls,
-    ScriptedReview,
+    ScriptedStart,
     logged_task_ids,
     wait_for_logs,
 )
@@ -41,7 +40,6 @@ from tests.support.http_server import RestartableMcpServer, serve_holding
 from tests.support.sessions import STALL_TIMEOUT, session_on
 from tests.support.streams import Relayed, Tracked, relaying
 from tests.support.tasks import (
-    CREATED,
     RESULT,
     TEXT,
     RejectTaskReads,
@@ -51,11 +49,8 @@ from tests.support.tasks import (
     hand_back_when_waiting,
     start_task,
 )
-from tests.support.unreachable import REJECTED, Rejecting, Unanswered
+from tests.support.unreachable import Unanswered
 
-REVIEW_FAILED: Final = "review failed {task_id}"
-REVISION_FAILED: Final = "revision failed {task_id}"
-FEEDBACK: Final = "Name both."
 RESULT_LOG: Final = "task result {task_id}"
 CANCELLED_LOG: Final = "task cancelled {task_id}"
 FOLLOWED: Final = "task endings followed {event_type}"
@@ -111,7 +106,7 @@ class Started:
 async def following(
     mcp: FastMCP[None],
     polls: FastPolls | None = None,
-    scripted: ScriptedReview | None = None,
+    scripted: ScriptedStart | None = None,
 ) -> AsyncGenerator[Following]:
     with tolerate_unclosed_push_stream():
         async with (
@@ -120,31 +115,19 @@ async def following(
         ):
             server = TaskServer(session, sleep=polls or FastPolls())
             subscribers = Subscribers()
-            reviewer = Reviewer((scripted or ScriptedReview()).model)
-            coordinator = Coordinator(server, reviewer, subscribers)
+            agent = Agent((scripted or ScriptedStart()).model, server)
+            coordinator = Coordinator(server, agent, subscribers)
             async with coordinator.running():
                 yield Following(mcp, server, client, coordinator, subscribers)
 
 
 @asynccontextmanager
-async def tracked(scripted: ScriptedReview) -> AsyncGenerator[Started]:
+async def tracked(scripted: ScriptedStart) -> AsyncGenerator[Started]:
     mcp = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
     async with ending_tasks(mcp), following(mcp, scripted=scripted) as running:
         stream = running.subscribers.open()
         task_id = await running.coordinator.start(TEXT)
         yield Started(running, stream, task_id)
-
-
-@asynccontextmanager
-async def under_review(
-    capfire: CaptureLogfire, scripted: ScriptedReview
-) -> AsyncGenerator[Started]:
-    """A completed original whose held review has been asked."""
-    async with tracked(scripted) as t:
-        await hand_back_when_waiting(t.client, capfire, t.task_id)
-        async with asyncio.timeout(EVENT_TIMEOUT):
-            _ = await scripted.entered.wait()
-        yield t
 
 
 async def next_snapshot(stream: AsyncGenerator[Snapshot]) -> Snapshot | None:
@@ -174,23 +157,8 @@ def levels(capfire: CaptureLogfire, template: str) -> list[AttributeValue | None
     ]
 
 
-def revision_of(capfire: CaptureLogfire, task_id: str) -> str:
-    [revision] = [each for each in logged_task_ids(capfire, CREATED) if each != task_id]
-    return revision
-
-
 def cancelled(task_id: str) -> Snapshot:
     return Snapshot(task_id=task_id, status="cancelled")
-
-
-def attributes(records: list[ReadableSpan]) -> list[tuple[AttributeValue | None, ...]]:
-    return [
-        tuple(
-            (record.attributes or {}).get(name)
-            for name in ("logfire.level_num", "task_id", "reason", "revision_id")
-        )
-        for record in records
-    ]
 
 
 class TestRunning:
@@ -337,14 +305,14 @@ class TestStart:
         ("ending", "template", "level"),
         [("failed", FAILED_LOG, WARN), ("cancelled", CANCELLED_LOG, INFO)],
     )
-    async def test_an_original_without_a_result_is_logged_and_not_reviewed(
+    async def test_a_task_without_a_result_is_logged_at_its_level(
         self,
         capfire: CaptureLogfire,
         ending: Literal["failed", "cancelled"],
         template: str,
         level: int,
     ) -> None:
-        scripted = ScriptedReview()
+        scripted = ScriptedStart()
         async with tracked(scripted) as t:
             if ending == "failed":
                 await hand_back_failure_when_waiting(t.client, capfire, t.task_id, "no")
@@ -355,60 +323,10 @@ class TestStart:
         error = "no" if ending == "failed" else None
         [log] = logs(capfire, template)
         assert snapshot == Snapshot(task_id=t.task_id, status=ending, error=error)
-        assert scripted.prompts == []
         assert logged_task_ids(capfire, template) == [t.task_id]
         assert levels(capfire, template) == [level]
         assert log.events == ()
         assert error_records(capfire) == []
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize("failure", ["failed", "rejected-start"])
-    async def test_a_failed_revision_fails_the_text(
-        self, capfire: CaptureLogfire, failure: Literal["failed", "rejected-start"]
-    ) -> None:
-        scripted = ScriptedReview(FEEDBACK, held=True)
-        revision = None
-        async with under_review(capfire, scripted) as t:
-            if failure == "rejected-start":
-                t.mcp.add_middleware(Rejecting("tools/call"))
-            scripted.release.set()
-            if failure == "failed":
-                await wait_for_logs(capfire, CREATED, 2)
-                revision = revision_of(capfire, t.task_id)
-                await hand_back_failure_when_waiting(t.client, capfire, revision, "no")
-            snapshot = await outcome(t)
-
-        reason = "no" if failure == "failed" else REJECTED
-        assert snapshot == Snapshot(
-            task_id=t.task_id, status="failed", error=f"revision failed: {reason}"
-        )
-        assert attributes(logs(capfire, REVISION_FAILED)) == [
-            (WARN, t.task_id, reason, revision)
-        ]
-
-    @pytest.mark.asyncio
-    async def test_a_servers_own_error_on_a_followed_revision_fails_the_text(
-        self, capfire: CaptureLogfire
-    ) -> None:
-        scripted = ScriptedReview(FEEDBACK, held=True)
-        rejecting = RejectTaskReads()
-        async with under_review(capfire, scripted) as t:
-            t.mcp.add_middleware(rejecting)
-            scripted.release.set()
-            await wait_for_logs(capfire, CREATED, 2)
-            revision = revision_of(capfire, t.task_id)
-            rejecting.armed = True
-            snapshot = await outcome(t)
-            rejecting.armed = False
-
-        assert snapshot == Snapshot(
-            task_id=t.task_id,
-            status="failed",
-            error="revision failed: bad params for test",
-        )
-        assert attributes(logs(capfire, REVISION_FAILED)) == [
-            (WARN, t.task_id, "bad params for test", revision)
-        ]
 
     @pytest.mark.asyncio
     async def test_an_unexpected_error_ends_the_text_failed_and_stays_on_its_span(
@@ -435,9 +353,8 @@ class TestStart:
     async def test_starts_nothing_outside_running(self) -> None:
         mcp = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
         async with connect(mcp), Session(lambda: connect(mcp), attempts=1) as session:
-            coordinator = Coordinator(
-                TaskServer(session), Reviewer("test"), Subscribers()
-            )
+            server = TaskServer(session)
+            coordinator = Coordinator(server, Agent("test", server), Subscribers())
 
             with pytest.raises(StoppedError):
                 _ = await coordinator.start(TEXT)
@@ -449,25 +366,24 @@ class TestStart:
         mcp = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
         held = Unanswered()
         mcp.add_middleware(held)
-        async with (
-            Session(lambda: connect(mcp), attempts=1) as session,
-            connect(mcp),
-            ending_tasks(mcp),
-        ):
-            coordinator = Coordinator(
-                TaskServer(session, sleep=FastPolls()),
-                Reviewer(ScriptedReview().model),
-                Subscribers(),
-            )
-            async with coordinator.running():
-                held.hold("tools/call")
-                starting = asyncio.create_task(coordinator.start(TEXT))
-                async with asyncio.timeout(EVENT_TIMEOUT):
-                    _ = await held.held.wait()
-            held.release()
-            with pytest.raises(StoppedError):
-                _ = await starting
-            await settle()
+        with tolerate_unclosed_push_stream():
+            async with (
+                Session(lambda: connect(mcp), attempts=1) as session,
+                connect(mcp),
+                ending_tasks(mcp),
+            ):
+                server = TaskServer(session, sleep=FastPolls())
+                agent = Agent(ScriptedStart().model, server)
+                coordinator = Coordinator(server, agent, Subscribers())
+                async with coordinator.running():
+                    held.hold("tools/call")
+                    starting = asyncio.create_task(coordinator.start(TEXT))
+                    async with asyncio.timeout(EVENT_TIMEOUT):
+                        _ = await held.held.wait()
+                held.release()
+                with pytest.raises(StoppedError):
+                    _ = await starting
+                await settle()
 
         assert wait_spans(capfire) == []
 
@@ -484,7 +400,8 @@ class TestRead:
                 ):
                     server = TaskServer(session, sleep=FastPolls())
                     subscribers = Subscribers()
-                    coordinator = Coordinator(server, Reviewer("test"), subscribers)
+                    agent = Agent(ScriptedStart().model, server)
+                    coordinator = Coordinator(server, agent, subscribers)
                     async with coordinator.running():
                         stream = subscribers.open()
                         held.hold("tasks/get")
@@ -500,71 +417,30 @@ class TestRead:
         assert snapshot == failed
         assert read == failed
 
-    @pytest.mark.asyncio
-    async def test_a_failed_review_reads_as_failed(
-        self, capfire: CaptureLogfire
-    ) -> None:
-        scripted = ScriptedReview(error=RuntimeError("model down"))
-        async with tracked(scripted) as t:
-            await hand_back_when_waiting(t.client, capfire, t.task_id)
-            snapshot = await outcome(t)
-            read = await t.coordinator.read(t.task_id)
-
-        failed = Snapshot(
-            task_id=t.task_id, status="failed", error="review failed: model down"
-        )
-        assert snapshot == failed
-        assert read == failed
-        [warning] = logs(capfire, REVIEW_FAILED)
-        assert attributes([warning]) == [(WARN, t.task_id, "model down", None)]
-        assert not warning.events
-
 
 class TestCancel:
     @pytest.mark.asyncio
-    async def test_during_the_review_ends_cancelled(
-        self, capfire: CaptureLogfire
-    ) -> None:
-        scripted = ScriptedReview(FEEDBACK, held=True)
-        async with under_review(capfire, scripted) as t:
+    async def test_a_working_text_ends_cancelled(self, capfire: CaptureLogfire) -> None:
+        async with tracked(ScriptedStart()) as t:
             await t.coordinator.cancel(t.task_id)
             snapshot = await outcome(t)
             read = await t.coordinator.read(t.task_id)
 
         assert snapshot == cancelled(t.task_id)
         assert read == cancelled(t.task_id)
-        assert logged_task_ids(capfire, CREATED) == [t.task_id]
-        assert logs(capfire, REVIEW_FAILED) == []
+        assert logged_task_ids(capfire, CANCELLED_LOG) == [t.task_id]
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("answer", ["answered", "lost"])
-    async def test_during_the_start_of_a_revision_ends_cancelled(
-        self,
-        capfire: CaptureLogfire,
-        monkeypatch: pytest.MonkeyPatch,
-        answer: Literal["answered", "lost"],
+    async def test_a_text_that_already_ended_keeps_its_outcome(
+        self, capfire: CaptureLogfire
     ) -> None:
-        if answer == "lost":
-            monkeypatch.setattr(gateway, "TIMEOUT_SECONDS", 0.3)
-        scripted = ScriptedReview(FEEDBACK, held=True)
-        held = Unanswered()
-        async with under_review(capfire, scripted) as t:
-            t.mcp.add_middleware(held)
-            held.hold("tools/call", 1)
-            scripted.release.set()
-            async with asyncio.timeout(EVENT_TIMEOUT):
-                _ = await held.held.wait()
-            await t.coordinator.cancel(t.task_id)
-            if answer == "answered":
-                held.release()
+        async with tracked(ScriptedStart()) as t:
+            await hand_back_when_waiting(t.client, capfire, t.task_id)
             snapshot = await outcome(t)
-            revisions: list[str] = []
-            if answer == "answered":
-                revision = revision_of(capfire, t.task_id)
-                revisions.append((await t.server.read(revision)).status)
-            held.release()
+            await t.coordinator.cancel(t.task_id)
+            read = await t.coordinator.read(t.task_id)
 
-        assert snapshot == cancelled(t.task_id)
-        assert revisions == (["cancelled"] if answer == "answered" else [])
-        assert held.seen["tools/call"] == 1
-        assert logs(capfire, REVISION_FAILED) == []
+        assert snapshot == Snapshot(
+            task_id=t.task_id, status="completed", result=RESULT
+        )
+        assert read == snapshot
