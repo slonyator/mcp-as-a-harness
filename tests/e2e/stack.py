@@ -33,13 +33,7 @@ class Stack:
     """One isolated Compose project of the harness."""
 
     project: str
-    port: int
     client_port: int
-
-    @property
-    def url(self) -> str:
-        """MCP endpoint published on the host."""
-        return f"http://127.0.0.1:{self.port}/mcp"
 
     @property
     def client_url(self) -> str:
@@ -76,11 +70,7 @@ def _command(stack: Stack, *args: str) -> list[str]:
 
 
 def _environment(stack: Stack) -> dict[str, str]:
-    return {
-        **os.environ,
-        "E2E_PORT": str(stack.port),
-        "E2E_CLIENT_PORT": str(stack.client_port),
-    }
+    return {**os.environ, "E2E_CLIENT_PORT": str(stack.client_port)}
 
 
 async def _exec(argv: list[str], env: dict[str, str], limit: float) -> str:
