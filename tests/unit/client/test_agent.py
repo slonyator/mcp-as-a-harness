@@ -278,7 +278,8 @@ class TestStart:
             unanswered.hold("tools/call")
             agent = Agent(ScriptedStart().model, server, seconds=MODEL_SECONDS)
             starting = asyncio.create_task(agent.start(TEXT))
-            _ = await unanswered.held.wait()
+            async with asyncio.timeout(EVENT_TIMEOUT):
+                _ = await unanswered.held.wait()
             await asyncio.sleep(MODEL_SECONDS * 4)
             unanswered.release()
             task_id = await starting

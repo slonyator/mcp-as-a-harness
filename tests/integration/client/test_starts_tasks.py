@@ -395,7 +395,8 @@ async def test_a_rejected_tool_listing_gets_502_and_starts_no_task(
     server = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
     server.add_middleware(Rejecting("tools/list"))
     app = server.http_app(path="/mcp")
-    async with started(app, ScriptedStart().model, monkeypatch) as (_, served):
+    scripted = ScriptedStart()
+    async with started(app, scripted.model, monkeypatch) as (_, served):
         response, _ = await timed_post(served)
     request = post_request_span(capfire)
     [refused] = logs(capfire, "start refused")
@@ -406,7 +407,7 @@ async def test_a_rejected_tool_listing_gets_502_and_starts_no_task(
     assert (request.attributes or {})["http.status_code"] == 502
     assert (refused.attributes or {}).get("logfire.level_num") == WARN
     assert descends_from(capfire, refused, request)
-    assert logs(capfire, "invoke_agent client-agent") == []
+    assert scripted.prompts == []
     assert logs(capfire, CREATED) == []
 
 
