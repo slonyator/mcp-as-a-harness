@@ -231,13 +231,14 @@ class TestCreate:
                 FAIL_TASK: Payload.fail(task.task_id, "message"),
             }[tool]
             refusal = await client.call_tool(tool, arguments, raise_on_error=False)
-            assert await claim(worker, task.task_id, "worker") == "granted"
+            claimed = await claim(worker, task.task_id, "worker")
             accepted = await hand_back(worker, task.task_id, claimant="worker")
             final = await ended(task)
 
         [refused] = logs(capfire, "worker tool refused {tool}")
         attributes = refused.attributes or {}
         assert announced.event_id == task.task_id
+        assert claimed == "granted"
         assert refusal.is_error is True
         assert text_of(refusal) == f"{tool} is for workers only"
         assert [attributes.get(name) for name in ("tool", "logfire.level_num")] == [
