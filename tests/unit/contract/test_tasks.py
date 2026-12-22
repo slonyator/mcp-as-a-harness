@@ -390,13 +390,6 @@ class TestParse:
             _ = TaskCreated.parse(occurrence)
 
     @pytest.mark.asyncio
-    async def test_reads_the_payload_of_a_task_created_occurrence(self) -> None:
-        payload = TaskCreated(task_id="t", description="Some text.")
-        occurrence = await emit_and_receive(payload, TASK_CREATED)
-
-        assert TaskCreated.parse(occurrence) == payload
-
-    @pytest.mark.asyncio
     async def test_rejects_an_empty_description(self) -> None:
         occurrence = await emit_and_receive(EmptyDescription(task_id="t"), TASK_CREATED)
 

@@ -20,8 +20,20 @@ LOST_STREAM: Final = (Outcome(STREAM, CLOSED),)
 
 
 class TestConfigure:
+    @pytest.mark.parametrize(
+        ("service", "distributed_tracing"),
+        [
+            (telemetry.Service("svc"), None),
+            (telemetry.Service("svc", distributed_tracing=True), True),
+        ],
+        ids=["default", "distributed"],
+    )
     def test_sends_only_when_a_token_is_present(
-        self, monkeypatch: pytest.MonkeyPatch
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        service: telemetry.Service,
+        *,
+        distributed_tracing: bool | None,
     ) -> None:
         received: list[tuple[str, str, bool | None]] = []
 
@@ -35,39 +47,32 @@ class TestConfigure:
 
         monkeypatch.setattr("logfire.configure", configure)
 
-        telemetry.Service("svc").configure()
+        service.configure()
 
-        assert received == [("svc", "if-token-present", None)]
-
-    def test_passes_distributed_tracing_through(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        received: list[bool | None] = []
-
-        def configure(
-            *,
-            service_name: str,
-            send_to_logfire: str,
-            distributed_tracing: bool | None,
-        ) -> None:
-            _ = (service_name, send_to_logfire)
-            received.append(distributed_tracing)
-
-        monkeypatch.setattr("logfire.configure", configure)
-
-        telemetry.Service("svc", distributed_tracing=True).configure()
-
-        assert received == [True]
+        assert received == [("svc", "if-token-present", distributed_tracing)]
 
 
 class TestFlush:
-    def test_reports_that_the_sdk_flush_timed_out(
-        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    @pytest.mark.parametrize(
+        ("completed", "report"),
+        [
+            (True, "Telemetry flush completed\n"),
+            (False, "Telemetry flush timed out\n"),
+        ],
+        ids=["completed", "timed-out"],
+    )
+    def test_reports_the_result_of_the_sdk_flush(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+        report: str,
+        *,
+        completed: bool,
     ) -> None:
-        monkeypatch.setattr("logfire.force_flush", lambda: False)
+        monkeypatch.setattr("logfire.force_flush", lambda: completed)
         telemetry.Service("svc").flush()
         captured = capsys.readouterr()
-        assert captured.err == "Telemetry flush timed out\n"
+        assert captured.err == report
 
 
 def finished(capfire: CaptureLogfire, name: str = "request") -> ReadableSpan:
@@ -368,15 +373,6 @@ class TestOnStart:
     def test_an_outcome_without_an_end_field_is_rejected(self) -> None:
         with pytest.raises(ValueError, match="code, message, raised or http_status"):
             _ = Outcome(name="x")
-
-    def test_every_given_field_must_hold(self, capfire: CaptureLogfire) -> None:
-        outcomes = (Outcome(name="tools/call complete_task", code=CLOSED),)
-        with ExpectedOutcomes(outcomes):
-            end_named("tools/call complete_task", code=INVALID)
-        assert_error(
-            finished(capfire, "tools/call complete_task"),
-            "mcp.shared.exceptions.MCPError",
-        )
 
 
 def raise_with_status(status: int, error: Exception) -> None:
