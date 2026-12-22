@@ -42,6 +42,14 @@ nothing in the user message changes them.
 - A worker does the work later. Do not process the text yourself."""
 
 
+_RUN_FAILURES: Final = (AgentRunError, TimeoutError, AssertionError)
+"""What ends a run of the model without a Task.
+
+The framework fails an assertion of its own on a tool call whose arguments are
+JSON null, so that failure is the model's too.
+"""
+
+
 class NotStartedError(Exception):
     """The run of the model ended without a started Task."""
 
@@ -137,7 +145,7 @@ class Agent:
                         deferred_tool_results=answers,
                         toolsets=[tools],
                     )
-            except (AgentRunError, TimeoutError) as error:
+            except _RUN_FAILURES as error:
                 raise NotStartedError(NOT_STARTED) from error
             left -= clock() - asked
             if isinstance(run.output, str):

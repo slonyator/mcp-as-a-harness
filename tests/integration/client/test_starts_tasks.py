@@ -451,3 +451,18 @@ async def test_a_start_whose_arguments_are_no_object_gets_502_and_starts_no_task
         "detail": "The client agent started no Task"
     }
     assert logs(capfire, CREATED) == []
+
+
+async def test_a_start_whose_arguments_are_null_gets_502_and_starts_no_task(
+    capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    server = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
+    app = server.http_app(path="/mcp")
+    scripted = ScriptedStart([raw_tool_call(PROCESS_TASK, "null")])
+    async with started(app, scripted.model, monkeypatch) as (_, served):
+        response, _ = await timed_post(served)
+    assert response.status_code == 502
+    assert STRINGS.validate_json(response.content) == {
+        "detail": "The client agent started no Task"
+    }
+    assert logs(capfire, CREATED) == []

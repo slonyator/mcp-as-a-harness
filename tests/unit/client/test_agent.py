@@ -205,6 +205,19 @@ class TestStart:
         assert len(scripted.prompts) == 1 + 1
 
     @pytest.mark.asyncio
+    async def test_a_start_whose_arguments_are_null_is_not_started(
+        self, capfire: CaptureLogfire
+    ) -> None:
+        scripted = ScriptedStart([raw_tool_call(PROCESS_TASK, "null")])
+        async with serving() as (_, server):
+            with pytest.raises(NotStartedError) as raised:
+                _ = await Agent(scripted.model, server).start(TEXT)
+
+        assert str(raised.value) == NOT_STARTED
+        assert isinstance(raised.value.__cause__, AssertionError)
+        assert logs(capfire, CREATED) == []
+
+    @pytest.mark.asyncio
     async def test_a_run_that_only_changes_the_text_is_not_started(
         self, capfire: CaptureLogfire
     ) -> None:
