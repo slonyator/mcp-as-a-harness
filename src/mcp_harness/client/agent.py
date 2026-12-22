@@ -55,13 +55,12 @@ class _Call(BaseModel):
 
     tool_name: str
     tool_call_id: str
-    args: Json[dict[str, JsonValue]] | dict[str, JsonValue] | None = None
+    args: Json[JsonValue] | JsonValue = None
 
     @property
     def arguments(self) -> dict[str, JsonValue]:
-        """The arguments as an object; a call without any has none."""
-        none: dict[str, JsonValue] = {}
-        return self.args or none
+        """The arguments as an object; any other shape counts as none."""
+        return self.args if isinstance(self.args, dict) else {}
 
 
 class _Calls(BaseModel):
@@ -70,7 +69,9 @@ class _Calls(BaseModel):
     @staticmethod
     def read(requests: DeferredToolRequests) -> list[_Call]:
         """Read the calls the model left for the host to make."""
-        return _Calls.model_validate_json(_REQUESTS.dump_json(requests)).calls
+        return _Calls.model_validate_json(
+            _REQUESTS.dump_json(requests, warnings=False)
+        ).calls
 
 
 @final

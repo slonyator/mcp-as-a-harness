@@ -27,7 +27,12 @@ from mcp_harness.contract import (
 from mcp_harness.mcp_server import Instance
 from tests.conftest import EVENT_TIMEOUT, connect, requester
 from tests.spans import logs
-from tests.support.client import ScriptedStart, text_reply, tool_calls
+from tests.support.client import (
+    ScriptedStart,
+    raw_tool_call,
+    text_reply,
+    tool_calls,
+)
 from tests.support.tasks import (
     CREATED,
     RESULT,
@@ -180,6 +185,23 @@ class TestStart:
 
         [created] = logs(capfire, CREATED)
         assert (created.attributes or {}).get("task_id") == task_id
+        assert len(scripted.prompts) == 1 + 1
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("args", ["[]", '"text"', "7"], ids=str)
+    async def test_a_start_whose_arguments_are_no_object_is_returned_to_the_model(
+        self, args: str
+    ) -> None:
+        scripted = ScriptedStart(
+            [
+                raw_tool_call(PROCESS_TASK, args),
+                tool_calls(PROCESS_TASK, [Payload.process(TEXT)]),
+            ]
+        )
+        async with serving() as (_, server):
+            task_id = await Agent(scripted.model, server).start(TEXT)
+
+        assert task_id
         assert len(scripted.prompts) == 1 + 1
 
     @pytest.mark.asyncio
