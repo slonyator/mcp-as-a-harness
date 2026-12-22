@@ -21,6 +21,8 @@ from mcp_harness.contract.tasks import (
     TASK_COMPLETED,
     TASK_CREATED,
     TASK_FAILED,
+    WORKER_EXTENSION,
+    WORKER_TOOLS,
     Instructions,
     NonEmptyStr,
     Payload,
@@ -35,6 +37,7 @@ from mcp_harness.contract.tasks import (
     TaskResult,
     TaskStatus,
     Unconfirmed,
+    WorkerRole,
 )
 
 __all__ = [
@@ -52,6 +55,8 @@ __all__ = [
     "TASK_COMPLETED",
     "TASK_CREATED",
     "TASK_FAILED",
+    "WORKER_EXTENSION",
+    "WORKER_TOOLS",
     "Delivery",
     "Feed",
     "Instructions",
@@ -72,4 +77,5 @@ __all__ = [
     "TaskStatus",
     "UnavailableError",
     "Unconfirmed",
+    "WorkerRole",
 ]

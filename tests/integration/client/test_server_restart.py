@@ -26,7 +26,7 @@ from mcp_harness.client import gateway
 from mcp_harness.client.api import App
 from mcp_harness.client.gateway import LOST_TASK, ServerError, Snapshot
 from mcp_harness.client.routes import Receipt
-from mcp_harness.contract import PROCESS_TASK, Session
+from mcp_harness.contract import PROCESS_TASK, Session, WorkerRole
 from mcp_harness.mcp_server import Instance
 from mcp_harness.mcp_server import __main__ as server_entry
 from tests.conftest import EVENT_TIMEOUT, tolerate_unclosed_push_stream
@@ -122,7 +122,7 @@ async def completed_and_followed(
 ) -> str:
     """Start a Task, hand its result back and wait until the wait logged it."""
     task_id = await post(served, text)
-    async with Session.http(mcp.url) as worker:
+    async with Session.http(mcp.url, WorkerRole()) as worker:
         await hand_back_when_waiting(worker, capfire, task_id)
     await wait_for_logs(capfire, RESULT_LOG, 1)
     return task_id
@@ -199,7 +199,7 @@ async def test_an_idle_restart_keeps_waking_tasks(capfire: CaptureLogfire) -> No
         polls.arm()
         task_id = await post(served)
         await polls.entered()
-        async with Session.http(mcp.url) as worker:
+        async with Session.http(mcp.url, WorkerRole()) as worker:
             await hand_back_when_waiting(worker, capfire, task_id)
         event = await stream.next_event()
         polls.release()
@@ -268,7 +268,7 @@ async def test_an_exhausted_session_follows_again_and_wakes_a_new_task(
         polls.arm()
         task_id = await post(served)
         await polls.entered()
-        async with Session.http(mcp.url) as worker:
+        async with Session.http(mcp.url, WorkerRole()) as worker:
             await hand_back_when_waiting(worker, capfire, task_id)
         event = await stream.next_event()
         polls.release()

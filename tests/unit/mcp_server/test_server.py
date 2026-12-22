@@ -23,6 +23,7 @@ from opentelemetry.sdk.trace import ReadableSpan
 from pydantic import BaseModel, JsonValue, TypeAdapter
 
 from mcp_harness.contract import (
+    CLAIM_TASK,
     COMPLETE_TASK,
     FAIL_TASK,
     PROCESS_TASK,
@@ -38,7 +39,7 @@ from mcp_harness.contract import (
 )
 from mcp_harness.mcp_server import Instance
 from mcp_harness.mcp_server.server import SKILLS_DIR, Waiters
-from tests.conftest import EVENT_TIMEOUT, connect, listen
+from tests.conftest import EVENT_TIMEOUT, connect, listen, requester
 from tests.spans import (
     attribute_levels,
     descends_from,
@@ -66,6 +67,7 @@ from tests.support.tasks import (
     recording_server,
     settled,
     start_task,
+    text_of,
 )
 
 CREATED_DATA = TypeAdapter(dict[str, JsonValue])
@@ -203,6 +205,49 @@ class TestCreate:
             tools = await client.list_tools()
 
         assert {tool.name for tool in tools} == TOOL_NAMES
+
+    @pytest.mark.asyncio
+    async def test_lists_only_the_processing_tool_to_a_client_that_is_no_worker(
+        self,
+    ) -> None:
+        async with requester(Instance.create()) as client:
+            tools = await client.list_tools()
+
+        assert [tool.name for tool in tools] == [PROCESS_TASK]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("tool", [CLAIM_TASK, COMPLETE_TASK, FAIL_TASK], ids=str)
+    async def test_a_worker_tool_leaves_the_task_of_a_client_that_is_no_worker_alone(
+        self, tool: str, capfire: CaptureLogfire, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        server = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
+        async with requester(server) as client, connect(server) as worker:
+            created = await listen(worker, TASK_CREATED)
+            task = await start_task(client)
+            [announced] = await asyncio.wait_for(created, EVENT_TIMEOUT)
+            arguments = {
+                CLAIM_TASK: Payload.claim(task.task_id, "intruder"),
+                COMPLETE_TASK: Payload.complete(task.task_id, RESULT_ONE),
+                FAIL_TASK: Payload.fail(task.task_id, "message"),
+            }[tool]
+            refusal = await client.call_tool(tool, arguments, raise_on_error=False)
+            assert await claim(worker, task.task_id, "worker") == "granted"
+            accepted = await hand_back(worker, task.task_id, claimant="worker")
+            final = await ended(task)
+
+        [refused] = logs(capfire, "worker tool refused {tool}")
+        attributes = refused.attributes or {}
+        assert announced.event_id == task.task_id
+        assert refusal.is_error is True
+        assert text_of(refusal) == f"{tool} is for workers only"
+        assert [attributes.get(name) for name in ("tool", "logfire.level_num")] == [
+            tool,
+            INFO,
+        ]
+        assert exception_types(refused) == []
+        assert accepted.is_error is False
+        assert outcome_of(final).structured_content == RESULT
+        assert error_logs(caplog) == []
 
     @pytest.mark.asyncio
     async def test_process_task_listing_says_what_it_takes_and_returns(self) -> None:

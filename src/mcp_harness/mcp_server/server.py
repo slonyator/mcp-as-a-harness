@@ -4,6 +4,7 @@ import asyncio
 import contextvars
 import functools
 import secrets
+from collections.abc import Sequence
 from contextlib import aclosing
 from dataclasses import dataclass
 from datetime import timedelta
@@ -23,7 +24,7 @@ from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
 from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
 from fastmcp.skills.provider import SkillsDirectoryProvider
-from fastmcp.tools import ToolResult
+from fastmcp.tools import Tool, ToolResult
 from fastmcp.utilities.tasks import TaskConfig
 from fastmcp_events import EventFeed, EventsExtension
 from fastmcp_tasks import TasksExtension
@@ -31,7 +32,7 @@ from fastmcp_tasks.context import get_task_context, get_task_scope
 from fastmcp_tasks.handlers import tasks_get
 from fastmcp_tasks.keys import build_task_key
 from fastmcp_tasks.models import CreateTaskResult
-from mcp.types import INVALID_PARAMS, CallToolRequestParams
+from mcp.types import INVALID_PARAMS, CallToolRequestParams, ListToolsRequest
 from pydantic import Field
 
 from mcp_harness.contract import (
@@ -43,6 +44,8 @@ from mcp_harness.contract import (
     TASK_COMPLETED,
     TASK_CREATED,
     TASK_FAILED,
+    WORKER_EXTENSION,
+    WORKER_TOOLS,
     NonEmptyStr,
     Refusal,
     TaskCancelled,
@@ -304,6 +307,47 @@ class FollowTasks(Middleware):
 
 
 @final
+class WorkersOnly(Middleware):
+    """Keeps the worker tools for the sessions that declare a worker.
+
+    Any other session is listed none of them, and its call of one is a tool
+    error result that leaves the task as it was.
+    """
+
+    @override
+    async def on_list_tools(
+        self,
+        context: MiddlewareContext[ListToolsRequest],
+        call_next: CallNext[ListToolsRequest, Sequence[Tool]],
+    ) -> Sequence[Tool]:
+        """List the worker tools to a worker only."""
+        tools = await call_next(context)
+        if self._is_worker(context):
+            return tools
+        return [tool for tool in tools if tool.name not in WORKER_TOOLS]
+
+    @override
+    async def on_call_tool(
+        self,
+        context: MiddlewareContext[CallToolRequestParams],
+        call_next: CallNext[CallToolRequestParams, ToolResult],
+    ) -> ToolResult:
+        """Refuse a worker tool to a session that declares no worker."""
+        tool = context.message.name
+        if tool in WORKER_TOOLS and not self._is_worker(context):
+            logfire.info("worker tool refused {tool}", tool=tool)
+            return ToolResult(content=f"{tool} is for workers only", is_error=True)
+        return await call_next(context)
+
+    @staticmethod
+    def _is_worker[MessageT](context: MiddlewareContext[MessageT]) -> bool:
+        request = context.fastmcp_context
+        return request is not None and request.client_supports_extension(
+            WORKER_EXTENSION
+        )
+
+
+@final
 class Instance:
     """The MCP server of the harness."""
 
@@ -338,6 +382,7 @@ class Instance:
         endings = Endings(mcp, events, suffix)
         _ = events.source(endings.announce_endings)
         mcp.add_middleware(FollowTasks(endings))
+        mcp.add_middleware(WorkersOnly())
         Instance._add_process_task(mcp, waiters)
         Instance._add_claim_tool(mcp, waiters)
         Instance._add_complete_tool(mcp, waiters)

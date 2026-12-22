@@ -21,13 +21,21 @@ from pydantic_ai.models.function import FunctionModel
 from mcp_harness.client.api import App
 from mcp_harness.client.gateway import Snapshot
 from mcp_harness.contract import (
+    FAIL_TASK,
+    PROCESS_TASK,
     TASK_CREATED,
+    Payload,
     Session,
     TaskCreated,
 )
 from mcp_harness.mcp_server import Instance
 from mcp_harness.server_agent.running import Loop
-from tests.conftest import EVENT_TIMEOUT, connect, listen, tolerate_unclosed_push_stream
+from tests.conftest import (
+    EVENT_TIMEOUT,
+    listen,
+    requester,
+    tolerate_unclosed_push_stream,
+)
 from tests.spans import descends_from, error_records, finished, logs, span_context
 from tests.support.asgi import serving
 from tests.support.client import (
@@ -37,6 +45,7 @@ from tests.support.client import (
     http_health,
     instrumentation_undone,
     request_spans,
+    tool_calls,
     wait_for_logs,
 )
 from tests.support.following import post, serving_server
@@ -123,7 +132,7 @@ def client_app(
     server: FastMCP[None], model: FunctionModel, polls: FastPolls
 ) -> FastAPI:
     return App(
-        lambda: connect(server),
+        lambda: requester(server),
         healthy,
         model,
         attempts=1,
@@ -250,6 +259,43 @@ def assert_trace(
     assert descends_from(capfire, result, span)
     [run] = logs(capfire, RUN)
     assert (run.end_time or 0) <= (hand_back.start_time or 0)
+
+
+async def test_a_post_whose_model_calls_a_worker_tool_leaves_another_task_alone(
+    capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gate = asyncio.Event()
+    server = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
+    scripted = ScriptedStart()
+    app = client_app(server, scripted.model, FastPolls())
+    with tolerate_unclosed_push_stream(), instrumentation_undone(monkeypatch):
+        async with (
+            event_agent(capfire, server, RecordingModel(), gate),
+            serving(app) as served,
+            served.events(graceful=True) as stream,
+        ):
+            await wait_for_logs(capfire, ENDINGS_FOLLOWED, 3)
+            first = STRINGS.validate_json(
+                (await served.post_task({"text": TEXT})).content
+            )["task_id"]
+            scripted.responses = [
+                tool_calls(PROCESS_TASK, [Payload.process(TEXT)]),
+                tool_calls(FAIL_TASK, [Payload.fail(first, "intruded")]),
+                tool_calls(PROCESS_TASK, [Payload.process(SUBMITTED)]),
+            ]
+            posted = await served.post_task({"text": SUBMITTED})
+            second = STRINGS.validate_json(posted.content)["task_id"]
+            gate.set()
+            events = [await stream.next_event(), await stream.next_event()]
+    assert posted.status_code == 201
+    assert scripted.function_tools == [[PROCESS_TASK]] * 3
+    assert [event["event"] for event in events] == ["task.completed"] * 2
+    assert [Snapshot.model_validate_json(event["data"]) for event in events] == [
+        completed(first),
+        completed(second),
+    ]
+    assert logs(capfire, "task errored {task_id}") == []
+    assert error_records(capfire) == []
 
 
 async def test_the_posted_text_reaches_the_task_unchanged(

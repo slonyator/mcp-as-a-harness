@@ -21,6 +21,9 @@ HTTP; waiting tasks live in memory. The tool, event and skill contract is in
 - **A claimed task takes a hand-back only from its claimant, an unclaimed one
   takes the first from anyone.** A later or unknown hand-back is
   a tool error result, not a raised exception, and records no error.
+- **The worker tools are for worker sessions only.** Any other session is
+  listed none of them, and its call of one is a tool error result that changes
+  no task and records no error.
 - **A waiting task is bounded.** It ends with an error when no hand-back arrives
   in time; an invalid bound stops the process with a message naming the
   variable.

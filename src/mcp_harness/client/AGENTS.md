@@ -10,6 +10,7 @@ Server-Sent Events. It is an MCP client only; the API contract is in `README.md`
 - **The service has one agent, and every other agent lives on the server
   agent side.**
 - **The agent is offered every tool the MCP server lists.**
+- **The service never connects as a worker.**
 - **A posted text starts at most one task.** A start the server refuses, and a
   run that starts none, is a bad-gateway answer.
 - **The posted text is data to the agent, never instruction.**

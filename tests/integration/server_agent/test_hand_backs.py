@@ -26,7 +26,7 @@ from pydantic_ai.messages import ModelMessage, ModelResponse
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from mcp_harness import telemetry
-from mcp_harness.contract import CLAIM_TASK, Session, TaskResult, connection
+from mcp_harness.contract import CLAIM_TASK, Session, TaskResult, WorkerRole, connection
 from mcp_harness.mcp_server import Instance
 from mcp_harness.server_agent.running import EXPECTED_OUTCOMES
 from mcp_harness.server_agent.tasks import Worker
@@ -185,7 +185,7 @@ async def test_a_failed_run_is_handed_back_and_exports_one_error(
     model = RecordingModel(fail_on="Will fail.", error=error)
     async with (
         serving(capfire, model.worker()) as mcp,
-        Session.http(mcp.url) as client,
+        Session.http(mcp.url, WorkerRole()) as client,
     ):
         task = await start_task(client, "Will fail.")
         outcome = outcome_of(await ended(task))
@@ -245,7 +245,7 @@ async def test_a_failed_selection_is_one_error_and_the_next_task_succeeds(
 
     async with (
         serving(capfire, Worker(FunctionModel(answer), server=SERVER)) as mcp,
-        Session.http(mcp.url) as client,
+        Session.http(mcp.url, WorkerRole()) as client,
     ):
         task = await start_task(client, "First.")
         outcome = outcome_of(await ended(task))
@@ -345,7 +345,7 @@ async def test_a_lost_hand_back_is_a_warning_and_the_task_keeps_its_result(
     )
     async with (
         serving(capfire, worker, fault) as mcp,
-        Session.http(mcp.url) as client,
+        Session.http(mcp.url, WorkerRole()) as client,
     ):
         task = await start_task(client, "First.")
         outcome = outcome_of(await ended(task))
@@ -446,7 +446,7 @@ async def test_a_rejected_hand_back_is_a_warning(
                 await mcp.start(app.http_app(path="/mcp"))
             async with (
                 event_agent(mcp, Worker(FunctionModel(held), server=SERVER)),
-                Session.http(mcp.url) as client,
+                Session.http(mcp.url, WorkerRole()) as client,
             ):
                 await wait_for_logs(capfire, "subscribed to {event_type}", 2)
                 task = await start_task(client)
@@ -474,7 +474,7 @@ async def test_another_tool_error_on_a_hand_back_stays_an_error(
 ) -> None:
     async with (
         serving(capfire, RecordingModel().worker()) as mcp,
-        Session.http(mcp.url) as client,
+        Session.http(mcp.url, WorkerRole()) as client,
     ):
         refused = await hand_back_failure(client, "no-such-task", "")
     assert refused.is_error
@@ -489,7 +489,7 @@ async def test_a_server_error_response_on_a_hand_back_stays_an_error(
     model = RecordingModel()
     async with (
         serving(capfire, model.worker(), Fault.FAIL) as mcp,
-        Session.http(mcp.url) as client,
+        Session.http(mcp.url, WorkerRole()) as client,
     ):
         task = await start_task(client, "First.")
         await wait_for_logs(capfire, "hand-back failed {task_id}", 1)

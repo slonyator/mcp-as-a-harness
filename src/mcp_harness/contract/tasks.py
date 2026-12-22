@@ -8,6 +8,7 @@ from fastmcp import Client
 from fastmcp.client.transports import ClientTransport
 from fastmcp.skills import Skill
 from fastmcp_events import EventOccurrence, EventSubscription
+from mcp.client.extension import ClientExtension
 from mcp.types import CallToolRequest, CallToolRequestParams
 from pydantic import (
     AliasChoices,
@@ -27,9 +28,21 @@ COMPLETE_TASK: Final = "complete_task"
 PROCESS_TASK: Final = "process_task"
 FAIL_TASK: Final = "fail_task"
 
+WORKER_TOOLS: Final = frozenset({CLAIM_TASK, COMPLETE_TASK, FAIL_TASK})
+"""The tools the server keeps for the sessions of workers."""
+
+WORKER_EXTENSION: Final = "io.github.mcp-harness/worker"
+"""The MCP extension a session declares to be a worker's."""
+
 SKILL_FILE: Final = "SKILL.md"
 
 NonEmptyStr = Annotated[str, StringConstraints(min_length=1)]
+
+
+class WorkerRole(ClientExtension):
+    """Declares a session as a worker's, so that it has the worker tools."""
+
+    identifier: str = WORKER_EXTENSION
 
 
 class TaskResult(BaseModel):

@@ -14,7 +14,7 @@ from mcp_harness.contract import (
 )
 from mcp_harness.contract.connection import MCP_ERROR
 from mcp_harness.mcp_server import Instance
-from tests.conftest import EVENT_TIMEOUT, connect
+from tests.conftest import EVENT_TIMEOUT, connect, requester
 from tests.spans import exception_types, logs
 from tests.support.client import WARN
 from tests.support.http_server import RestartableMcpServer
@@ -33,12 +33,12 @@ class TestTools:
             tools = await TaskServer(session).tools()
 
         [process, *_] = tools
-        assert [tool.name for tool in tools] == [
+        assert {tool.name for tool in tools} == {
             PROCESS_TASK,
             CLAIM_TASK,
             COMPLETE_TASK,
             FAIL_TASK,
-        ]
+        }
         assert (process.description or "").startswith("Summarize a text")
         assert process.input_schema["required"] == ["description"]
 
@@ -79,6 +79,14 @@ class TestCall:
             )
 
         assert answer == '{"outcome":"not_waiting"}'
+
+    @pytest.mark.asyncio
+    async def test_returns_the_refusal_of_a_worker_tool(self) -> None:
+        mcp = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
+        async with Session(lambda: requester(mcp), attempts=1) as session:
+            answer = await TaskServer(session).call(FAIL_TASK, Payload.fail("t1", "no"))
+
+        assert answer == "fail_task is for workers only"
 
     @pytest.mark.asyncio
     async def test_returns_the_text_of_a_tool_error(self) -> None:

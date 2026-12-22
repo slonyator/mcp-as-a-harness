@@ -23,7 +23,7 @@ from pydantic_ai.messages import (
 )
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
-from mcp_harness.contract import TASK_CREATED, Session, TaskResult
+from mcp_harness.contract import TASK_CREATED, Session, TaskResult, WorkerRole
 from mcp_harness.server_agent.running import Connect, Loop
 from mcp_harness.server_agent.tasks import Worker
 from tests.conftest import EVENT_TIMEOUT, InMemoryClient, listen
@@ -35,8 +35,8 @@ from tests.support.tasks import start_task
 
 @asynccontextmanager
 async def connect_agent(server: FastMCP[None]) -> AsyncGenerator[InMemoryClient]:
-    """Connect like the event agent does: with the Events and Skills extensions."""
-    extensions = [EventsClientExtension(), SkillsClientExtension()]
+    """Connect like the event agent does: Events, Skills and the worker role."""
+    extensions = [EventsClientExtension(), SkillsClientExtension(), WorkerRole()]
     session = Client(FastMCPTransport(server), extensions=extensions)
     async with session:
         yield session

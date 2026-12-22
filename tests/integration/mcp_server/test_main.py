@@ -10,7 +10,7 @@ from fastmcp import FastMCP
 from logfire.testing import CaptureLogfire
 from starlette.middleware import Middleware
 
-from mcp_harness.contract import Session
+from mcp_harness.contract import Session, WorkerRole
 from mcp_harness.mcp_server import Instance
 from mcp_harness.mcp_server import __main__ as entry
 from mcp_harness.mcp_server.deployment import Deployment
@@ -254,7 +254,7 @@ async def test_a_health_probe_is_answered_while_a_task_waits(
     await mcp.start(app)
     try:
         async with (
-            Session.http(mcp.url) as client,
+            Session.http(mcp.url, WorkerRole()) as client,
             httpx2.AsyncClient(timeout=EVENT_TIMEOUT) as http,
         ):
             task = await start_task(client)

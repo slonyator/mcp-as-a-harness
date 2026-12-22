@@ -20,6 +20,7 @@ from mcp_harness.contract import (
     PROTOCOL_ERROR,
     Refusal,
     Session,
+    WorkerRole,
 )
 from mcp_harness.server_agent.events import Listener
 from mcp_harness.server_agent.tasks import TASK_ERRORS, Worker
@@ -77,9 +78,10 @@ class Connect[TransportT: ClientTransport](Protocol):
 class Loop[TransportT: ClientTransport]:
     """Listen until the process is told to stop with SIGTERM.
 
-    The session connects with the Events and Skills extensions through
-    `connect`. The signal cancels the listener once. A cancel that was not a
-    stop still propagates, and the signal handler is removed on the way out.
+    The session connects with the Events and Skills extensions, and as a
+    worker's, through `connect`. The signal cancels the listener once. A
+    cancel that was not a stop still propagates, and the signal handler is
+    removed on the way out.
     """
 
     def __init__(
@@ -87,7 +89,9 @@ class Loop[TransportT: ClientTransport]:
     ) -> None:
         """Connect with `connect`, trying up to `attempts` times each round."""
         self._session = Session(
-            lambda: connect(EventsClientExtension(), SkillsClientExtension()),
+            lambda: connect(
+                EventsClientExtension(), SkillsClientExtension(), WorkerRole()
+            ),
             attempts=attempts,
         )
         self._worker = worker

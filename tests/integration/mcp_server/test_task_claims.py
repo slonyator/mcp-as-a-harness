@@ -12,7 +12,13 @@ from mcp.types import CallToolRequestParams
 from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.trace import SpanKind
 
-from mcp_harness.contract import CLAIM_TASK, COMPLETE_TASK, FAIL_TASK, Session
+from mcp_harness.contract import (
+    CLAIM_TASK,
+    COMPLETE_TASK,
+    FAIL_TASK,
+    Session,
+    WorkerRole,
+)
 from mcp_harness.mcp_server import Instance
 from tests.conftest import EVENT_TIMEOUT
 from tests.spans import descends_from, error_records, exception_types, logs
@@ -72,7 +78,9 @@ async def test_two_racing_claimants_get_one_grant(capfire: CaptureLogfire) -> No
     server.add_middleware(Paired())
     async with (
         served(server) as (client, _),
-        Session.http(client.transport.url, timeout=EVENT_TIMEOUT) as second,
+        Session.http(
+            client.transport.url, WorkerRole(), timeout=EVENT_TIMEOUT
+        ) as second,
     ):
         task = await start_task(client)
         await wait_created(capfire, task.task_id)
@@ -118,7 +126,9 @@ async def test_a_claimant_keeps_its_claim_on_a_new_session(
     server = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
     async with (
         served(server) as (client, _),
-        Session.http(client.transport.url, timeout=EVENT_TIMEOUT) as second,
+        Session.http(
+            client.transport.url, WorkerRole(), timeout=EVENT_TIMEOUT
+        ) as second,
     ):
         one = await start_task(client)
         other = await start_task(client)

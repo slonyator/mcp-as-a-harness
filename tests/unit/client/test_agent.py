@@ -25,19 +25,28 @@ from mcp_harness.contract import (
     Session,
 )
 from mcp_harness.mcp_server import Instance
-from tests.conftest import EVENT_TIMEOUT, connect
+from tests.conftest import EVENT_TIMEOUT, connect, requester
 from tests.spans import logs
 from tests.support.client import ScriptedStart, text_reply, tool_calls
-from tests.support.tasks import CREATED, TEXT, ending_tasks
+from tests.support.tasks import (
+    CREATED,
+    RESULT,
+    TEXT,
+    ending_tasks,
+    hand_back_when_waiting,
+)
 from tests.support.unreachable import Unanswered
 
 MODEL_SECONDS = 0.05
 
 
 @asynccontextmanager
-async def serving() -> AsyncGenerator[tuple[FastMCP[None], TaskServer]]:
+async def serving(
+    *, worker: bool = False
+) -> AsyncGenerator[tuple[FastMCP[None], TaskServer]]:
     mcp = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
-    session = Session(lambda: connect(mcp), attempts=1)
+    connecting = connect if worker else requester
+    session = Session(lambda: connecting(mcp), attempts=1)
     async with connect(mcp), ending_tasks(mcp), session:
         yield mcp, TaskServer(session)
 
@@ -63,9 +72,7 @@ class TestStart:
         async with serving() as (_, server):
             _ = await Agent(scripted.model, server).start(TEXT)
 
-        assert scripted.function_tools == [
-            [PROCESS_TASK, CLAIM_TASK, COMPLETE_TASK, FAIL_TASK]
-        ]
+        assert scripted.function_tools == [[PROCESS_TASK]]
 
     @pytest.mark.asyncio
     async def test_the_run_ends_with_the_started_task(self) -> None:
@@ -87,7 +94,7 @@ class TestStart:
         assert PROCESS_TASK in instructions
 
     @pytest.mark.asyncio
-    async def test_the_model_sees_the_answer_of_any_other_tool_it_calls(
+    async def test_the_model_sees_the_answer_of_any_other_tool_it_is_listed(
         self,
     ) -> None:
         scripted = ScriptedStart(
@@ -96,11 +103,39 @@ class TestStart:
                 tool_calls(PROCESS_TASK, [Payload.process(TEXT)]),
             ]
         )
-        async with serving() as (_, server):
+        async with serving(worker=True) as (_, server):
             task_id = await Agent(scripted.model, server).start(TEXT)
 
         assert task_id
         assert scripted.returns == ['{"outcome":"not_waiting"}']
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("tool", [CLAIM_TASK, COMPLETE_TASK, FAIL_TASK], ids=str)
+    async def test_a_worker_tool_the_model_calls_changes_no_task(
+        self, tool: str, capfire: CaptureLogfire
+    ) -> None:
+        async with serving() as (mcp, server):
+            first = await Agent(ScriptedStart().model, server).start(TEXT)
+            arguments = {
+                CLAIM_TASK: Payload.claim(first, "intruder"),
+                COMPLETE_TASK: Payload.complete(first, RESULT),
+                FAIL_TASK: Payload.fail(first, "message"),
+            }[tool]
+            scripted = ScriptedStart(
+                [
+                    tool_calls(tool, [arguments]),
+                    tool_calls(PROCESS_TASK, [Payload.process(TEXT)]),
+                ]
+            )
+            second = await Agent(scripted.model, server).start(TEXT)
+            async with connect(mcp) as worker:
+                await hand_back_when_waiting(worker, capfire, first)
+            ended = await server.follow(first)
+
+        assert second != first
+        [answer] = scripted.returns
+        assert f"Unknown tool name: '{tool}'" in answer
+        assert ended == Snapshot(task_id=first, status="completed", result=RESULT)
 
     @pytest.mark.asyncio
     async def test_a_second_start_in_one_run_starts_no_second_task(

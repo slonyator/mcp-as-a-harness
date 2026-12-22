@@ -47,6 +47,7 @@ from mcp_harness.contract import (
     TaskFailed,
     TaskResult,
     UnavailableError,
+    WorkerRole,
 )
 from mcp_harness.contract.upstream.tasks import ToolCall
 from mcp_harness.mcp_server import Instance
@@ -145,7 +146,7 @@ class Heard:
 async def served(server: FastMCP[None]) -> AsyncGenerator[tuple[HttpClient, Heard]]:
     """Serve `server` over HTTP with a listener on task.created kept open.
 
-    The test body runs against a client of the server. On exit the server stops,
+    The test body runs against a worker client of the server. On exit the server stops,
     which ends the listener's stream the way a shutdown does, and the reader of
     that stream is awaited within the event timeout.
     """
@@ -181,7 +182,9 @@ async def served(server: FastMCP[None]) -> AsyncGenerator[tuple[HttpClient, Hear
                         msg = "the listener ended before it was active"
                         raise AssertionError(msg)
                     await activation
-                    async with Session.http(mcp.url, timeout=EVENT_TIMEOUT) as client:
+                    async with Session.http(
+                        mcp.url, WorkerRole(), timeout=EVENT_TIMEOUT
+                    ) as client:
                         yield client, heard
                     if reader.done():
                         await reader

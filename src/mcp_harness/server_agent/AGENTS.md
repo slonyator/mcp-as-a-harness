@@ -13,6 +13,7 @@ through the server's tools. It is an MCP client only.
   claim skips the task without a model call or hand-back; an unreadable answer
   is an error and skips it too. The worker keeps one claimant for its life and
   names it in every hand-back.
+- **The session connects as a worker's.**
 - **One failed task never stops the consumer.** Its failure is logged with its
   id and handed back to the server as a failure; the next event is processed.
 - **A hand-back the server rejects is a warning, not a failure.**

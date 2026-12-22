@@ -43,6 +43,9 @@ integration tier proves the race between two.
 | `complete_task` | `task_id`, `result`, optional `claimant` | A claimed Task takes a hand-back only from its `claimant`; anyone else gets the tool error `task {task_id} is claimed by another worker`. An unclaimed Task takes the first hand-back from anyone. Any hand-back without a waiter returns the tool error `task {task_id} is not waiting`. |
 | `fail_task` | `task_id`, `message`, optional `claimant` | Acknowledges the hand-back and ends the waiting MCP Task as `completed` with an error result. The client reports `failed` with the message as `error`. The same hand-back rules apply. |
 
+- `claim_task`, `complete_task` and `fail_task` are listed to, and run for, only
+  a session that declares the `io.github.mcp-harness/worker` extension. Any
+  other session gets the tool error `{tool} is for workers only`.
 - The MCP event `task.created` carries `{task_id, description}`. Its `event_id`
   equals `task_id`, and the MCP Task ID is the only work ID.
 - A Task gets at most one ending event, once its final state is saved:
