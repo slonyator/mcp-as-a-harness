@@ -51,6 +51,7 @@ from tests.support.tasks import (
     hand_back_failure_when_waiting,
     hand_back_when_waiting,
     start_task,
+    wait_created,
 )
 from tests.support.unreachable import Unanswered
 
@@ -426,6 +427,55 @@ class TestRead:
             async with asyncio.timeout(EVENT_TIMEOUT):
                 _ = await holding.held.wait()
             await hand_back_when_waiting(running.client, capfire, task_id)
+            unsettled = await running.coordinator.read(task_id)
+            holding.release.set()
+            snapshot = await next_snapshot(stream)
+            settled_read = await running.coordinator.read(task_id)
+
+        failed = Snapshot(task_id=task_id, status="failed", error="bad params for test")
+        assert unsettled == Snapshot(task_id=task_id, status="working")
+        assert snapshot == failed
+        assert settled_read == failed
+
+    @pytest.mark.asyncio
+    async def test_a_failed_task_not_yet_settled_never_reads_as_ended(
+        self, capfire: CaptureLogfire
+    ) -> None:
+        holding = HoldFirstTaskRead()
+        mcp = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
+        mcp.add_middleware(holding)
+        async with ending_tasks(mcp), following(mcp) as running:
+            stream = running.subscribers.open()
+            task_id = await running.coordinator.start(TEXT)
+            async with asyncio.timeout(EVENT_TIMEOUT):
+                _ = await holding.held.wait()
+            await hand_back_failure_when_waiting(
+                running.client, capfire, task_id, "worker gave up"
+            )
+            unsettled = await running.coordinator.read(task_id)
+            holding.release.set()
+            snapshot = await next_snapshot(stream)
+            settled_read = await running.coordinator.read(task_id)
+
+        failed = Snapshot(task_id=task_id, status="failed", error="bad params for test")
+        assert unsettled == Snapshot(task_id=task_id, status="working")
+        assert snapshot == failed
+        assert settled_read == failed
+
+    @pytest.mark.asyncio
+    async def test_a_cancelled_task_not_yet_settled_never_reads_as_ended(
+        self, capfire: CaptureLogfire
+    ) -> None:
+        holding = HoldFirstTaskRead()
+        mcp = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
+        mcp.add_middleware(holding)
+        async with ending_tasks(mcp), following(mcp) as running:
+            stream = running.subscribers.open()
+            task_id = await running.coordinator.start(TEXT)
+            async with asyncio.timeout(EVENT_TIMEOUT):
+                _ = await holding.held.wait()
+            await wait_created(capfire, task_id)
+            await cancel_task(running.client, task_id)
             unsettled = await running.coordinator.read(task_id)
             holding.release.set()
             snapshot = await next_snapshot(stream)
