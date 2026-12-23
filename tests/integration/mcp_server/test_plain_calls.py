@@ -1,24 +1,39 @@
 """A client without the Tasks extension gets the result a Task client gets."""
 
 import asyncio
-from collections.abc import Awaitable, Callable
-from contextlib import suppress
+import signal
+import time
+from collections.abc import AsyncGenerator, Awaitable, Callable
+from contextlib import ExitStack, asynccontextmanager, suppress
 from typing import Final
 
 import httpx2
 import pytest
-from fastmcp import Client
+from fastmcp import Client, FastMCP
 from fastmcp.client.transports import StreamableHttpTransport
+from fastmcp_events import EventsClientExtension
 from logfire.testing import CaptureLogfire
 from opentelemetry.trace import SpanKind
 from pydantic import JsonValue
 
-from mcp_harness.contract import PROCESS_TASK, Payload, Refusal, TaskCreated
+from mcp_harness import telemetry
+from mcp_harness.contract import (
+    PROCESS_TASK,
+    TASK_CREATED,
+    Payload,
+    Refusal,
+    Session,
+    TaskCreated,
+    UnavailableError,
+)
 from mcp_harness.mcp_server import Instance
-from tests.conftest import EVENT_TIMEOUT
+from tests.conftest import EVENT_TIMEOUT, tolerate_unclosed_push_stream
 from tests.spans import error_records, exception_types, logs
+from tests.support.http_server import GRACE_SECONDS, RestartableMcpServer, deployed_app
+from tests.support.sessions import drain
 from tests.support.tasks import (
     RESULT,
+    STREAM_ENDED,
     TEXT,
     claim,
     ended,
@@ -190,3 +205,56 @@ async def test_a_plain_call_whose_caller_disconnected_is_not_waiting(
         span for span in error_records(capfire) if span.kind is not SpanKind.CLIENT
     ] == []
     assert all(exception_types(span) == [] for span in error_records(capfire))
+
+
+@asynccontextmanager
+async def deployed(server: FastMCP[None]) -> AsyncGenerator[RestartableMcpServer]:
+    """Serve `server` as deployed, with the stream a stop ends tolerated."""
+    mcp = RestartableMcpServer()
+    await mcp.start(deployed_app(server))
+    try:
+        with ExitStack() as tolerated:
+            _ = tolerated.enter_context(tolerate_unclosed_push_stream())
+            _ = tolerated.enter_context(telemetry.ExpectedOutcomes((STREAM_ENDED,)))
+            yield mcp
+    finally:
+        await mcp.stop()
+
+
+@pytest.mark.parametrize("opening", [legacy, modern])
+async def test_a_stop_ends_a_pending_plain_call_with_an_orderly_answer(
+    opening: Callable[[httpx2.AsyncClient, str], Awaitable[Request]],
+    capfire: CaptureLogfire,
+) -> None:
+    previous = signal.signal(signal.SIGTERM, lambda _signum, _frame: None)
+    server = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
+    try:
+        async with (
+            deployed(server) as mcp,
+            asyncio.timeout(EVENT_TIMEOUT * 2),
+            Session(
+                lambda: Session.http(mcp.url, EventsClientExtension()), attempts=1
+            ) as session,
+            httpx2.AsyncClient(headers=ACCEPT) as http,
+        ):
+            feed = await session.follow(TASK_CREATED)
+            following = asyncio.create_task(drain(aiter(feed)))
+            await feed.wait_active()
+            headers, body = await opening(http, mcp.url)
+            calling = asyncio.create_task(
+                http.post(mcp.url, json=body, headers=headers)
+            )
+            _ = await anext(aiter(feed))
+            began = time.monotonic()
+            signal.raise_signal(signal.SIGTERM)
+            await mcp.drain()
+            answer = await calling
+            elapsed = time.monotonic() - began
+            [loss] = await asyncio.gather(following, return_exceptions=True)
+    finally:
+        _ = signal.signal(signal.SIGTERM, previous)
+
+    assert isinstance(loss, UnavailableError)
+    assert answer.status_code == 200
+    assert elapsed < GRACE_SECONDS
+    assert error_records(capfire) == []

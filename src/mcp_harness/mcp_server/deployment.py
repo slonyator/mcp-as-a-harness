@@ -20,6 +20,8 @@ from mcp_harness.contract import HEALTH_BODY, HEALTH_PATH
 
 STREAM_METHOD: Final = "events/stream"
 STOP_SIGNALS: Final = (signal.SIGTERM, signal.SIGINT)
+STOPPING_KEY: Final = "mcp_harness.stopping"
+CALL_METHOD: Final = "tools/call"
 
 
 @final
@@ -127,6 +129,9 @@ class _Stream:
 class _EndStreamsOnStop:
     """End the open event streams as soon as a signal stops the server.
 
+    A tool call also learns of the stop, through its request scope, so that a
+    plain call can answer instead of waiting out the graceful timeout.
+
     Uvicorn waits for open requests before it tells the app to shut down, and an
     event stream never finishes on its own. Left open, it would be cancelled
     when the graceful timeout expires. Every other request keeps that time.
@@ -151,6 +156,11 @@ class _EndStreamsOnStop:
             await self._app(scope, stream.receive, stream.send)
             await stream.finish()
         else:
+            if (
+                kind == "http"
+                and Headers(scope=scope).get(MCP_METHOD_HEADER) == CALL_METHOD
+            ):
+                scope[STOPPING_KEY] = self._stopping
             await self._app(scope, receive, send)
 
     @contextlib.contextmanager
