@@ -255,7 +255,7 @@ class TestStart:
         assert logs(capfire, CREATED) == []
 
     @pytest.mark.asyncio
-    async def test_calls_that_share_an_id_are_not_started(
+    async def test_a_refused_start_that_shares_its_id_with_another_call_is_not_started(
         self, capfire: CaptureLogfire
     ) -> None:
         shared = calls_sharing_an_id(
@@ -268,6 +268,19 @@ class TestStart:
 
         assert str(raised.value) == NOT_STARTED
         assert isinstance(raised.value.__cause__, UserError)
+        assert logs(capfire, CREATED) == []
+
+    @pytest.mark.asyncio
+    async def test_a_start_whose_arguments_cannot_be_read_is_not_started(
+        self, capfire: CaptureLogfire
+    ) -> None:
+        nested = raw_tool_call(PROCESS_TASK, "[" * 200 + "]" * 200)
+        scripted = ScriptedStart([nested, text_reply("Done.")])
+        async with serving() as (_, server):
+            with pytest.raises(NotStartedError) as raised:
+                _ = await Agent(scripted.model, server).start(TEXT)
+
+        assert str(raised.value) == NOT_STARTED
         assert logs(capfire, CREATED) == []
 
     @pytest.mark.asyncio

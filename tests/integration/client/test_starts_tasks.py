@@ -452,7 +452,7 @@ async def test_a_model_that_keeps_changing_the_text_gets_502_within_the_request_
     assert logs(capfire, CREATED) == []
 
 
-async def test_calls_that_share_an_id_get_502_and_start_no_task(
+async def test_a_refused_start_that_shares_its_id_with_another_call_gets_502(
     capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     server = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
@@ -462,6 +462,22 @@ async def test_calls_that_share_an_id_get_502_and_start_no_task(
         ("unlisted_tool", {}),
     )
     async with started(app, ScriptedStart([shared]).model, monkeypatch) as (_, served):
+        response, _ = await timed_post(served)
+    assert response.status_code == 502
+    assert STRINGS.validate_json(response.content) == {
+        "detail": "The client agent started no Task"
+    }
+    assert logs(capfire, CREATED) == []
+
+
+async def test_a_start_whose_arguments_cannot_be_read_gets_502_and_starts_no_task(
+    capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    server = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
+    app = server.http_app(path="/mcp")
+    nested = raw_tool_call(PROCESS_TASK, "[" * 200 + "]" * 200)
+    scripted = ScriptedStart([nested, text_reply("Done.")])
+    async with started(app, scripted.model, monkeypatch) as (_, served):
         response, _ = await timed_post(served)
     assert response.status_code == 502
     assert STRINGS.validate_json(response.content) == {

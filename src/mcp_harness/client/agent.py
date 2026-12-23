@@ -80,10 +80,17 @@ class _Calls(BaseModel):
 
     @staticmethod
     def read(requests: DeferredToolRequests) -> list[_Call]:
-        """Read the calls the model left for the host to make."""
-        return _Calls.model_validate_json(
-            _REQUESTS.dump_json(requests, warnings=False)
-        ).calls
+        """Read the calls the model left for the host to make.
+
+        Raises:
+            NotStartedError: The calls cannot be read.
+        """
+        try:
+            return _Calls.model_validate_json(
+                _REQUESTS.dump_json(requests, warnings=False)
+            ).calls
+        except ValidationError as error:
+            raise NotStartedError(NOT_STARTED) from error
 
 
 @final
@@ -120,8 +127,9 @@ class Agent:
         whole text, however often an answer goes back to the model.
 
         Raises:
-            NotStartedError: The run ended, failed, ran out of time or reached
-                the request limit without a started Task.
+            NotStartedError: The run ended, failed, ran out of time, reached the
+                request limit or left calls that cannot be read, without a
+                started Task.
             StartRefusedError: The server refused the listing or the start.
             UnavailableError: The server could not be reached within the bound.
         """
