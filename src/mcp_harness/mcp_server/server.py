@@ -60,7 +60,7 @@ from mcp_harness.contract import (
     TaskResult,
     TaskStatus,
 )
-from mcp_harness.mcp_server.deployment import STOPPING_KEY
+from mcp_harness.mcp_server.deployment import STOPPING_KEY, STOPPING_TEXT
 
 SKILLS_DIR: Final = Path(__file__).parent / "skills"
 DEFAULT_RESULT_TIMEOUT_SECONDS: Final = 300.0
@@ -144,11 +144,7 @@ class Waiters:
         finally:
             for task in watched:
                 _ = task.cancel()
-        reason = (
-            "the caller disconnected"
-            if disconnected in done
-            else "the server is stopping"
-        )
+        reason = "the caller disconnected" if disconnected in done else STOPPING_TEXT
         with suppress(asyncio.InvalidStateError):
             future.set_result(reason)
 

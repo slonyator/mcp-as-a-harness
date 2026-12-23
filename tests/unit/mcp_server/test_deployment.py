@@ -1,20 +1,26 @@
 """The HTTP app the MCP server is deployed as."""
 
 import asyncio
+import json
 import threading
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager, suppress
+from typing import cast, final
 
 import httpx2
 import pytest
 from fastmcp import FastMCP
 from logfire.testing import CaptureLogfire
 from opentelemetry.sdk.trace import ReadableSpan
+from pydantic import JsonValue, TypeAdapter
 from starlette.applications import Starlette
+from starlette.routing import Route
+from starlette.types import Message as StarletteMessage
+from starlette.types import Receive, Scope, Send
 
 from mcp_harness import telemetry
 from mcp_harness.mcp_server import Instance
-from mcp_harness.mcp_server.deployment import Deployment
+from mcp_harness.mcp_server.deployment import STOPPING_KEY, Deployment
 from tests.conftest import EVENT_TIMEOUT
 from tests.spans import finished, logs
 from tests.support.asgi import ASGIApp, Message
@@ -83,7 +89,114 @@ def own_attributes(record: ReadableSpan) -> list[str]:
     ]
 
 
+@final
+class ClosingOnStop:
+    def __init__(self, *, answers: bool) -> None:
+        self.answers = answers
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        _ = await receive()
+        head: Message = {
+            "type": "http.response.start",
+            "status": 200,
+            "headers": [(b"content-type", b"text/event-stream")],
+        }
+        await send(head)
+        stopping = cast("asyncio.Event", scope[STOPPING_KEY])
+        stopping.set()
+        progress: dict[str, JsonValue] = {"jsonrpc": "2.0", "method": "progress"}
+        messages = [progress]
+        if self.answers:
+            messages.append({"jsonrpc": "2.0", "id": 7, "result": {}})
+        for message in messages:
+            data = f"event: message\r\ndata: {json.dumps(message)}\r\n\r\n".encode()
+            chunk: StarletteMessage = {
+                "type": "http.response.body",
+                "body": data,
+                "more_body": True,
+            }
+            await send(chunk)
+        last: StarletteMessage = {
+            "type": "http.response.body",
+            "body": b"",
+            "more_body": False,
+        }
+        await send(last)
+
+
+async def call_closed_by_a_stop(*, answers: bool, method: str = "tools/call") -> bytes:
+    app = Starlette(
+        routes=[
+            Route(Deployment.PATH, ClosingOnStop(answers=answers), methods=["POST"])
+        ],
+        middleware=Deployment.middleware(service()),
+    )
+    request: dict[str, JsonValue] = {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": method,
+        "params": {},
+    }
+    body = json.dumps(request).encode()
+    headers: list[tuple[bytes, bytes]] = [(b"content-type", b"application/json")]
+    scope: Scope = {
+        "type": "http",
+        "method": "POST",
+        "path": Deployment.PATH,
+        "raw_path": Deployment.PATH.encode(),
+        "query_string": b"",
+        "headers": headers,
+        "http_version": "1.1",
+        "scheme": "http",
+        "server": ("mcp", 80),
+        "client": ("c", 1),
+    }
+    first: StarletteMessage = {"type": "http.request", "body": body}
+    incoming: list[StarletteMessage] = [first]
+    sent: list[bytes] = []
+
+    async def receive() -> StarletteMessage:
+        return incoming.pop(0)
+
+    async def send(message: StarletteMessage) -> None:
+        sent.append(cast("bytes", message.get("body", b"")))
+
+    await app(scope, receive, send)
+    return b"".join(sent)
+
+
 class TestMiddleware:
+    @pytest.mark.asyncio
+    async def test_answers_a_call_whose_event_response_a_stop_closed_first(
+        self,
+    ) -> None:
+        body = await call_closed_by_a_stop(answers=False)
+        [_, event] = [
+            line.removeprefix("data:").strip()
+            for line in body.decode().splitlines()
+            if line.startswith("data:")
+        ]
+        message = TypeAdapter(dict[str, JsonValue]).validate_json(event)
+        assert message == {
+            "jsonrpc": "2.0",
+            "id": 7,
+            "result": {
+                "content": [{"type": "text", "text": "the server is stopping"}],
+                "isError": True,
+            },
+        }
+
+    @pytest.mark.asyncio
+    async def test_adds_nothing_to_a_call_that_the_response_answered(self) -> None:
+        body = await call_closed_by_a_stop(answers=True)
+        assert body.decode().count("data:") == 2
+        assert "isError" not in body.decode()
+
+    @pytest.mark.asyncio
+    async def test_adds_nothing_to_a_request_that_is_no_call(self) -> None:
+        body = await call_closed_by_a_stop(answers=False, method="tools/list")
+        assert body.decode().count("data:") == 1
+
     @pytest.mark.asyncio
     async def test_answers_a_health_probe_itself(self, capfire: CaptureLogfire) -> None:
         answer = await probe(layered(Instance.create()))

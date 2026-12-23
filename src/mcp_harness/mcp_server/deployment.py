@@ -2,6 +2,7 @@
 
 import asyncio
 import contextlib
+import json
 import signal
 import threading
 from collections.abc import Generator
@@ -10,6 +11,7 @@ from typing import Final, cast, final
 
 import logfire
 from mcp.shared.inbound import MCP_METHOD_HEADER
+from pydantic import JsonValue, TypeAdapter, ValidationError
 from starlette.datastructures import Headers
 from starlette.middleware import Middleware
 from starlette.responses import Response
@@ -21,6 +23,8 @@ from mcp_harness.contract import HEALTH_BODY, HEALTH_PATH
 STREAM_METHOD: Final = "events/stream"
 STOP_SIGNALS: Final = (signal.SIGTERM, signal.SIGINT)
 STOPPING_KEY: Final = "mcp_harness.stopping"
+STOPPING_TEXT: Final = "the server is stopping"
+_OBJECT: Final = TypeAdapter(dict[str, JsonValue])
 
 
 @final
@@ -125,6 +129,89 @@ class _Stream:
 
 
 @final
+class _Call:
+    """One tool call's channels, which answer a call that a stop closed first.
+
+    On a session opened by a handshake the response is an event stream that its
+    own shutdown watcher may close before the tool's answer is written. This
+    wrapper owns the end of that response: it never ends before the call has an
+    answer, and a stop answers with the tool error the call itself would give.
+    """
+
+    def __init__(self, receive: Receive, send: Send, stopping: asyncio.Event) -> None:
+        """Wrap the channels of a request; `stopping` is set when the server stops."""
+        self._receive = receive
+        self._send = send
+        self._stopping = stopping
+        self._body = b""
+        self._events = False
+        self._answered = False
+
+    async def receive(self) -> Message:
+        """The client's next message, noting the request body."""
+        message = await self._receive()
+        if cast("str", message["type"]) == "http.request":
+            self._body += cast("bytes", message.get("body", b""))
+        return message
+
+    async def send(self, message: Message) -> None:
+        """Send a message; answer the call first when a stop ends its response."""
+        kind = cast("str", message["type"])
+        if kind == "http.response.start":
+            headers = Headers(raw=cast("list[tuple[bytes, bytes]]", message["headers"]))
+            self._events = headers.get("content-type", "").startswith(
+                "text/event-stream"
+            )
+        else:
+            chunk = cast("bytes", message.get("body", b""))
+            if cast("bool", message.get("more_body", False)):
+                self._answered = self._answered or self._answers(chunk)
+            elif self._events and not self._answered and self._stopping.is_set():
+                await self._answer_the_stop()
+        await self._send(message)
+
+    async def _answer_the_stop(self) -> None:
+        request = self._request()
+        if request is None:
+            return
+        error = {
+            "content": [{"type": "text", "text": STOPPING_TEXT}],
+            "isError": True,
+        }
+        answer = {"jsonrpc": "2.0", "id": request["id"], "result": error}
+        data = f"event: message\r\ndata: {json.dumps(answer)}\r\n\r\n".encode()
+        event: Message = {"type": "http.response.body", "body": data, "more_body": True}
+        await self._send(event)
+        self._answered = True
+
+    def _request(self) -> dict[str, JsonValue] | None:
+        try:
+            request = _OBJECT.validate_json(self._body)
+        except ValidationError:
+            return None
+        if request.get("method") != "tools/call" or request.get("id") is None:
+            return None
+        return request
+
+    def _answers(self, chunk: bytes) -> bool:
+        request = self._request()
+        if request is None:
+            return False
+        return any(
+            message.get("id") == request["id"]
+            and ("result" in message or "error" in message)
+            for message in self._messages(chunk)
+        )
+
+    @staticmethod
+    def _messages(chunk: bytes) -> Generator[dict[str, JsonValue]]:
+        for line in chunk.decode().splitlines():
+            if line.startswith("data:"):
+                with contextlib.suppress(ValidationError):
+                    yield _OBJECT.validate_json(line.removeprefix("data:"))
+
+
+@final
 class _EndStreamsOnStop:
     """End the open event streams as soon as a signal stops the server.
 
@@ -158,7 +245,8 @@ class _EndStreamsOnStop:
             await stream.finish()
         else:
             scope[STOPPING_KEY] = self._stopping
-            await self._app(scope, receive, send)
+            call = _Call(receive, send, self._stopping)
+            await self._app(scope, call.receive, call.send)
 
     @contextlib.contextmanager
     def _noting_signals(self) -> Generator[None]:
