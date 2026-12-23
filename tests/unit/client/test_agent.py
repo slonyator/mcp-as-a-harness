@@ -50,6 +50,7 @@ from tests.support.tasks import (
 from tests.support.unreachable import Unanswered
 
 MODEL_SECONDS = 0.05
+REFUSAL = "The description must be the whole text."
 
 
 @asynccontextmanager
@@ -166,6 +167,7 @@ class TestStart:
             task_id = await Agent(scripted.model, server).start(TEXT)
 
         assert task_id
+        assert scripted.returns == [REFUSAL]
         assert len(scripted.prompts) == 1 + 1
 
     @pytest.mark.asyncio
@@ -184,6 +186,7 @@ class TestStart:
 
         [created] = logs(capfire, CREATED)
         assert (created.attributes or {}).get("task_id") == task_id
+        assert scripted.returns == [REFUSAL]
         assert len(scripted.prompts) == 1 + 1
 
     @pytest.mark.asyncio
@@ -201,6 +204,7 @@ class TestStart:
             task_id = await Agent(scripted.model, server).start(TEXT)
 
         assert task_id
+        assert scripted.returns == [REFUSAL]
         assert len(scripted.prompts) == 1 + 1
 
     @pytest.mark.asyncio
