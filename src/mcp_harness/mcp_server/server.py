@@ -37,6 +37,8 @@ from fastmcp_tasks.keys import build_task_key
 from fastmcp_tasks.models import CreateTaskResult
 from mcp.types import INVALID_PARAMS, CallToolRequestParams, ListToolsRequest
 from pydantic import Field, JsonValue
+from starlette.requests import Request
+from starlette.types import Message
 
 from mcp_harness.contract import (
     COMPLETE_TASK,
@@ -58,6 +60,7 @@ from mcp_harness.contract import (
     TaskResult,
     TaskStatus,
 )
+from mcp_harness.mcp_server.deployment import STOPPING_KEY
 
 SKILLS_DIR: Final = Path(__file__).parent / "skills"
 DEFAULT_RESULT_TIMEOUT_SECONDS: Final = 300.0
@@ -122,7 +125,7 @@ class Waiters:
 
     @staticmethod
     async def _end_with_caller(future: asyncio.Future[TaskResult | str]) -> None:
-        """End the wait when the caller's connection closes.
+        """End the wait when the caller's connection closes or the server stops.
 
         The request body is already read, so the only message the server can
         still receive is the disconnect.
@@ -131,9 +134,32 @@ class Waiters:
             request = get_http_request()
         except RuntimeError:
             return
-        _ = await request.receive()
+        stopping = cast("asyncio.Event | None", request.scope.get(STOPPING_KEY))
+        disconnected = asyncio.create_task(Waiters._received(request))
+        watched = {disconnected}
+        if stopping is not None:
+            watched.add(asyncio.create_task(Waiters._stopped(stopping)))
+        try:
+            done, _ = await asyncio.wait(watched, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for task in watched:
+                _ = task.cancel()
+        reason = (
+            "the caller disconnected"
+            if disconnected in done
+            else "the server is stopping"
+        )
         with suppress(asyncio.InvalidStateError):
-            future.set_result("the caller disconnected")
+            future.set_result(reason)
+
+    @staticmethod
+    async def _received(request: Request) -> Message:
+        return await request.receive()
+
+    @staticmethod
+    async def _stopped(stopping: asyncio.Event) -> Message:
+        _ = await stopping.wait()
+        return {"type": "mcp.stopping"}
 
     def hand_back(
         self,
