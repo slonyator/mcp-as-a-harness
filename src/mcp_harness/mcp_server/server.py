@@ -5,7 +5,7 @@ import contextvars
 import functools
 import secrets
 from collections.abc import Sequence
-from contextlib import aclosing
+from contextlib import aclosing, suppress
 from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path
@@ -23,6 +23,7 @@ import logfire
 from docket import Docket, ExecutionState
 from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
+from fastmcp.server.dependencies import get_http_request
 from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
 from fastmcp.skills.provider import SkillsDirectoryProvider
 from fastmcp.tools import Tool, ToolResult
@@ -97,6 +98,11 @@ class Waiters:
         task_id = created.task_id
         future = asyncio.Future[TaskResult | str]()
         self._waiting[task_id] = Waiter(future)
+        watcher = (
+            None
+            if get_task_context() is not None
+            else asyncio.create_task(self._end_with_caller(future))
+        )
         try:
             logfire.info("task created {task_id}", task_id=task_id)
             await self._events.emit(created, event_id=task_id)
@@ -108,9 +114,26 @@ class Waiters:
             raise ToolError(msg) from None
         finally:
             del self._waiting[task_id]
+            if watcher is not None:
+                _ = watcher.cancel()
         if isinstance(outcome, str):
             raise ToolError(outcome)
         return outcome
+
+    @staticmethod
+    async def _end_with_caller(future: asyncio.Future[TaskResult | str]) -> None:
+        """End the wait when the caller's connection closes.
+
+        The request body is already read, so the only message the server can
+        still receive is the disconnect.
+        """
+        try:
+            request = get_http_request()
+        except RuntimeError:
+            return
+        _ = await request.receive()
+        with suppress(asyncio.InvalidStateError):
+            future.set_result("the caller disconnected")
 
     def hand_back(
         self,

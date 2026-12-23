@@ -1,21 +1,26 @@
 """A client without the Tasks extension gets the result a Task client gets."""
 
 import asyncio
+from typing import Final
 
+import httpx2
 import pytest
 from fastmcp import Client
 from fastmcp.client.transports import StreamableHttpTransport
 from logfire.testing import CaptureLogfire
 from opentelemetry.trace import SpanKind
+from pydantic import JsonValue
 
-from mcp_harness.contract import PROCESS_TASK, Payload, TaskCreated
+from mcp_harness.contract import PROCESS_TASK, Payload, Refusal, TaskCreated
 from mcp_harness.mcp_server import Instance
 from tests.conftest import EVENT_TIMEOUT
 from tests.spans import error_records, exception_types, logs
 from tests.support.tasks import (
     RESULT,
     TEXT,
+    claim,
     ended,
+    hand_back,
     hand_back_failure,
     outcome_of,
     result_of,
@@ -24,6 +29,32 @@ from tests.support.tasks import (
     text_of,
     work_off,
 )
+
+ACCEPT: Final = {"accept": "application/json, text/event-stream"}
+INITIALIZE: Final[dict[str, JsonValue]] = {
+    "jsonrpc": "2.0",
+    "id": 1,
+    "method": "initialize",
+    "params": {
+        "protocolVersion": "2025-06-18",
+        "capabilities": {},
+        "clientInfo": {"name": "plain", "version": "0"},
+    },
+}
+INITIALIZED: Final[dict[str, JsonValue]] = {
+    "jsonrpc": "2.0",
+    "method": "notifications/initialized",
+}
+
+
+def call(text: str) -> dict[str, JsonValue]:
+    return {
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "tools/call",
+        "params": {"name": PROCESS_TASK, "arguments": Payload.process(text)},
+    }
+
 
 pytestmark = [
     pytest.mark.asyncio,
@@ -95,6 +126,34 @@ async def test_a_plain_call_over_http_a_worker_fails_records_no_server_error(
     assert failed.is_error is True
     assert text_of(failed) == "gave up"
     assert len(logs(capfire, "task errored {task_id}")) == 1
+    assert [
+        span for span in error_records(capfire) if span.kind is not SpanKind.CLIENT
+    ] == []
+    assert all(exception_types(span) == [] for span in error_records(capfire))
+
+
+async def test_a_plain_call_whose_caller_disconnected_is_not_waiting(
+    capfire: CaptureLogfire,
+) -> None:
+    server = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
+    async with served(server) as (worker, heard):
+        url = worker.transport.url
+        async with httpx2.AsyncClient(headers=ACCEPT) as http:
+            opened = await http.post(url, json=INITIALIZE)
+            session = {**ACCEPT, "mcp-session-id": opened.headers["mcp-session-id"]}
+            _ = await http.post(url, json=INITIALIZED, headers=session)
+            async with http.stream(
+                "POST", url, json=call(TEXT), headers=session
+            ) as calling:
+                [occurrence] = await heard.wait_for(1)
+                await calling.aclose()
+        await asyncio.sleep(0.5)
+        handed = await hand_back(worker, occurrence.event_id)
+        claimed = await claim(worker, occurrence.event_id, "worker")
+
+    assert handed.is_error is True
+    assert text_of(handed) == Refusal.NOT_WAITING.text(occurrence.event_id)
+    assert claimed == "not_waiting"
     assert [
         span for span in error_records(capfire) if span.kind is not SpanKind.CLIENT
     ] == []
