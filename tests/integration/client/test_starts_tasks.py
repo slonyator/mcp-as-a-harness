@@ -24,7 +24,6 @@ from pydantic_ai.models.function import FunctionModel
 from starlette.applications import Starlette
 
 from mcp_harness.client import gateway
-from mcp_harness.client.agent import REQUEST_LIMIT
 from mcp_harness.client.api import App
 from mcp_harness.client.gateway import Snapshot
 from mcp_harness.client.routes import Receipt
@@ -78,6 +77,7 @@ pytestmark = [
 ]
 
 STRINGS: Final = TypeAdapter(dict[str, str])
+MOST_REQUESTS: Final = 50
 SUBMISSION: Final = TypeAdapter(Receipt)
 CREATED: Final = "task created {task_id}"
 FAILED: Final = "task failed {task_id}"
@@ -442,14 +442,14 @@ async def test_a_model_that_keeps_changing_the_text_gets_502_within_the_request_
     server = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
     app = server.http_app(path="/mcp")
     changed = tool_calls(PROCESS_TASK, [Payload.process("Other text.")])
-    scripted = ScriptedStart([changed] * (REQUEST_LIMIT + 1))
+    scripted = ScriptedStart([changed] * (MOST_REQUESTS + 1))
     async with started(app, scripted.model, monkeypatch) as (_, served):
         response, _ = await timed_post(served)
     assert response.status_code == 502
     assert STRINGS.validate_json(response.content) == {
         "detail": "The client agent started no Task"
     }
-    assert len(scripted.prompts) == REQUEST_LIMIT
+    assert len(scripted.prompts) == MOST_REQUESTS
     assert logs(capfire, CREATED) == []
 
 

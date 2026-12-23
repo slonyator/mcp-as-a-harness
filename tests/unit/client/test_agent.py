@@ -11,7 +11,6 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from mcp_harness.client.agent import (
     NOT_STARTED,
-    REQUEST_LIMIT,
     Agent,
     NotStartedError,
 )
@@ -50,6 +49,7 @@ from tests.support.tasks import (
 from tests.support.unreachable import Unanswered
 
 MODEL_SECONDS = 0.05
+MOST_REQUESTS = 50
 REFUSAL = "The description must be the whole text."
 
 
@@ -81,11 +81,17 @@ class TestStart:
 
     @pytest.mark.asyncio
     async def test_the_model_is_offered_every_tool_the_server_lists(self) -> None:
+        def other_tool(text: str) -> str:
+            return text
+
         scripted = ScriptedStart()
-        async with serving() as (_, server):
+        async with serving() as (mcp, server):
+            _ = mcp.tool(other_tool)
             _ = await Agent(scripted.model, server).start(TEXT)
 
-        assert scripted.function_tools == [[PROCESS_TASK]]
+        assert [set(offered) for offered in scripted.function_tools] == [
+            {PROCESS_TASK, "other_tool"}
+        ]
 
     @pytest.mark.asyncio
     async def test_the_host_instructions_name_the_text_as_data(self) -> None:
@@ -241,14 +247,14 @@ class TestStart:
         self, capfire: CaptureLogfire
     ) -> None:
         changed = tool_calls(PROCESS_TASK, [Payload.process("Other text.")])
-        scripted = ScriptedStart([changed] * (REQUEST_LIMIT + 1))
+        scripted = ScriptedStart([changed] * (MOST_REQUESTS + 1))
         async with serving() as (_, server):
             with pytest.raises(NotStartedError) as raised:
                 _ = await Agent(scripted.model, server).start(TEXT)
 
         assert str(raised.value) == NOT_STARTED
         assert isinstance(raised.value.__cause__, UsageLimitExceeded)
-        assert len(scripted.prompts) == REQUEST_LIMIT
+        assert len(scripted.prompts) == MOST_REQUESTS
         assert logs(capfire, CREATED) == []
 
     @pytest.mark.asyncio
