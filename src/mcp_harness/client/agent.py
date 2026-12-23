@@ -15,6 +15,7 @@ from pydantic_ai.exceptions import AgentRunError
 from pydantic_ai.messages import ModelMessage, ModelResponse
 from pydantic_ai.models import Model
 from pydantic_ai.models.function import AgentInfo, FunctionModel
+from pydantic_ai.usage import RunUsage, UsageLimits
 from typing_extensions import TypeForm
 
 from mcp_harness.client.gateway import TaskServer
@@ -22,6 +23,8 @@ from mcp_harness.contract import PROCESS_TASK
 
 RUN_TIMEOUT_SECONDS: Final = 30.0
 """The bound of the model's time for one text."""
+REQUEST_LIMIT: Final = 50
+"""The most requests the model is sent for one text."""
 OFFLINE: Final = "test"
 """The model name that runs without a provider: it starts the Task with the text."""
 
@@ -141,11 +144,12 @@ class Agent:
         server here: the first start of a Task ends the run, and the answer of
         any other call goes back to the model.
         The bound is the model's alone: a call made on the server has its own
-        and is never cut short by the model's.
+        and is never cut short by the model's. The request limit holds for the
+        whole text, however often an answer goes back to the model.
 
         Raises:
-            NotStartedError: The run ended, failed or ran out of time without a
-                started Task.
+            NotStartedError: The run ended, failed, ran out of time or reached
+                the request limit without a started Task.
             StartRefusedError: The server refused the listing or the start.
             UnavailableError: The server could not be reached within the bound.
         """
@@ -164,6 +168,8 @@ class Agent:
         answers: DeferredToolResults | None = None
         clock = asyncio.get_running_loop().time
         left = self._seconds
+        usage = RunUsage()
+        limits = UsageLimits(request_limit=REQUEST_LIMIT)
         while True:
             asked = clock()
             try:
@@ -173,6 +179,8 @@ class Agent:
                         message_history=history,
                         deferred_tool_results=answers,
                         toolsets=[tools],
+                        usage=usage,
+                        usage_limits=limits,
                     )
             except _RUN_FAILURES as error:
                 raise NotStartedError(NOT_STARTED) from error

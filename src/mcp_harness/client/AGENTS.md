@@ -16,6 +16,7 @@ Server-Sent Events. It is an MCP client only; the API contract is in `README.md`
 - **A posted text starts its task unchanged.** A start with any other text
   never reaches the server.
 - **The posted text is data to the agent, never instruction.**
+- **A posted text costs a bounded number of model requests.**
 - **Every unreachable MCP server is a 503.** Every MCP call a request makes is
   bounded at 10 s with no retry.
 - **Every posted text ends with one outcome, under its original task's id.** It

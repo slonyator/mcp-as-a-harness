@@ -5,11 +5,16 @@ from contextlib import asynccontextmanager
 import pytest
 from fastmcp import FastMCP
 from logfire.testing import CaptureLogfire
-from pydantic_ai.exceptions import ModelHTTPError
+from pydantic_ai.exceptions import ModelHTTPError, UsageLimitExceeded
 from pydantic_ai.messages import ModelMessage, ModelResponse
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
-from mcp_harness.client.agent import NOT_STARTED, Agent, NotStartedError
+from mcp_harness.client.agent import (
+    NOT_STARTED,
+    REQUEST_LIMIT,
+    Agent,
+    NotStartedError,
+)
 from mcp_harness.client.gateway import (
     START_REFUSED,
     Snapshot,
@@ -233,6 +238,21 @@ class TestStart:
             with pytest.raises(NotStartedError):
                 _ = await Agent(scripted.model, server).start(TEXT)
 
+        assert logs(capfire, CREATED) == []
+
+    @pytest.mark.asyncio
+    async def test_the_request_limit_holds_across_refused_starts(
+        self, capfire: CaptureLogfire
+    ) -> None:
+        changed = tool_calls(PROCESS_TASK, [Payload.process("Other text.")])
+        scripted = ScriptedStart([changed] * (REQUEST_LIMIT + 1))
+        async with serving() as (_, server):
+            with pytest.raises(NotStartedError) as raised:
+                _ = await Agent(scripted.model, server).start(TEXT)
+
+        assert str(raised.value) == NOT_STARTED
+        assert isinstance(raised.value.__cause__, UsageLimitExceeded)
+        assert len(scripted.prompts) == REQUEST_LIMIT
         assert logs(capfire, CREATED) == []
 
     @pytest.mark.asyncio
