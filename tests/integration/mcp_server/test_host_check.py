@@ -5,13 +5,14 @@ the server. Only the listening socket is a loopback test port.
 """
 
 from ipaddress import IPv4Address
-from typing import Final
+from typing import Final, cast, final
 
 import httpx2
 import pytest
 from fastmcp import FastMCP
 from starlette.applications import Starlette
 from starlette.middleware import Middleware
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from mcp_harness.mcp_server import __main__ as entry
 from mcp_harness.telemetry import Service
@@ -69,6 +70,41 @@ def compose_app(monkeypatch: pytest.MonkeyPatch) -> Starlette:
     entry.main()
     [app] = apps
     return app
+
+
+CONTAINER_ADDRESS: Final = "172.18.0.2"
+
+
+@final
+class ArrivingAt:
+    """An app whose connections arrive at one address, as in a container."""
+
+    def __init__(self, app: ASGIApp, address: str) -> None:
+        self.app = app
+        self.address = address
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if cast("str", scope["type"]) == "http":
+            scope["server"] = (self.address, 8000)
+        await self.app(scope, receive, send)
+
+
+@pytest.mark.asyncio
+async def test_a_server_answers_the_address_a_connection_arrived_at(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    mcp = RestartableMcpServer()
+    await mcp.start(ArrivingAt(compose_app(monkeypatch), CONTAINER_ADDRESS))
+    url = mcp.url.removesuffix("/mcp") + "/health"
+    try:
+        async with httpx2.AsyncClient(timeout=EVENT_TIMEOUT) as http:
+            own = await http.get(url, headers={"host": f"{CONTAINER_ADDRESS}:8000"})
+            other = await http.get(url, headers={"host": "172.18.0.3:8000"})
+    finally:
+        await mcp.stop()
+
+    assert own.status_code == httpx2.codes.OK
+    assert other.status_code == httpx2.codes.MISDIRECTED_REQUEST
 
 
 @pytest.mark.asyncio

@@ -66,7 +66,8 @@ integration tier proves the race between two.
   `events/stream` request for it with a non-empty `arguments` object is
   rejected with `INVALID_PARAMS` ("task.created takes no arguments").
 - The MCP server answers a request whose `Host` header is neither a loopback
-  name nor one listed in `SERVER_ALLOWED_HOSTS` with `421 Misdirected Request`,
+  name, nor one listed in `SERVER_ALLOWED_HOSTS`, nor the address the
+  connection arrived at with `421 Misdirected Request`,
   on `/mcp` and on `/health`, and a request with a non-allowed `Origin` with
   `403`. Compose lists `mcp-server`, the name the other services use.
 - All state lives in memory.
