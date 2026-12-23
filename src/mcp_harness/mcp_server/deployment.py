@@ -167,11 +167,29 @@ class _Call:
             )
         else:
             chunk = cast("bytes", message.get("body", b""))
-            if cast("bool", message.get("more_body", False)):
-                self._answered = self._answered or self._answers(chunk)
-            elif self._events and not self._answered and self._stopping.is_set():
-                await self._answer_the_stop()
+            more = cast("bool", message.get("more_body", False))
+            self._answered = self._answered or self._answers(chunk, final=not more)
+            if (
+                not more
+                and self._events
+                and not self._answered
+                and self._stopping.is_set()
+            ):
+                await self._end_with_the_stop(chunk)
+                return
         await self._send(message)
+
+    async def _end_with_the_stop(self, chunk: bytes) -> None:
+        if chunk:
+            body: Message = {
+                "type": "http.response.body",
+                "body": chunk,
+                "more_body": True,
+            }
+            await self._send(body)
+        await self._answer_the_stop()
+        last: Message = {"type": "http.response.body", "body": b"", "more_body": False}
+        await self._send(last)
 
     async def _answer_the_stop(self) -> None:
         request = self._request()
@@ -182,7 +200,10 @@ class _Call:
             "isError": True,
         }
         answer = {"jsonrpc": "2.0", "id": request["id"], "result": error}
-        data = f"event: message\r\ndata: {json.dumps(answer)}\r\n\r\n".encode()
+        ends_line = b"\r\n\r\n" if self._pending else b""
+        data = (
+            ends_line + f"event: message\r\ndata: {json.dumps(answer)}\r\n\r\n".encode()
+        )
         event: Message = {"type": "http.response.body", "body": data, "more_body": True}
         await self._send(event)
         self._answered = True
@@ -196,11 +217,13 @@ class _Call:
             return None
         return request
 
-    def _answers(self, chunk: bytes) -> bool:
+    def _answers(self, chunk: bytes, *, final: bool) -> bool:
         request = self._request()
         if request is None:
             return False
         *lines, self._pending = _SSE_LINE_END.split(self._pending + chunk)
+        if final:
+            lines.append(self._pending)
         return any(
             message.get("id") == request["id"]
             and ("result" in message or "error" in message)
