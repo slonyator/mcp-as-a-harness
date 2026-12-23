@@ -14,7 +14,7 @@ from fastmcp.client.transports import StreamableHttpTransport
 from fastmcp_events import EventsClientExtension
 from logfire.testing import CaptureLogfire
 from opentelemetry.trace import SpanKind
-from pydantic import JsonValue
+from pydantic import JsonValue, TypeAdapter
 
 from mcp_harness import telemetry
 from mcp_harness.contract import (
@@ -207,6 +207,18 @@ async def test_a_plain_call_whose_caller_disconnected_is_not_waiting(
     assert all(exception_types(span) == [] for span in error_records(capfire))
 
 
+def message_of(answer: httpx2.Response) -> dict[str, JsonValue]:
+    """The JSON-RPC message of an answer sent as JSON or as a server-sent event."""
+    data = answer.text
+    if answer.headers["content-type"].startswith("text/event-stream"):
+        [data] = [
+            line.removeprefix("data:").strip()
+            for line in answer.text.splitlines()
+            if line.startswith("data:")
+        ]
+    return TypeAdapter(dict[str, JsonValue]).validate_json(data)
+
+
 @asynccontextmanager
 async def deployed(server: FastMCP[None]) -> AsyncGenerator[RestartableMcpServer]:
     """Serve `server` as deployed, with the stream a stop ends tolerated."""
@@ -256,5 +268,10 @@ async def test_a_stop_ends_a_pending_plain_call_with_an_orderly_answer(
 
     assert isinstance(loss, UnavailableError)
     assert answer.status_code == 200
+    message = message_of(answer)
+    assert message["id"] == body["id"]
+    result = TypeAdapter(dict[str, JsonValue]).validate_python(message["result"])
+    assert result["isError"] is True
+    assert result["content"] == [{"type": "text", "text": "the server is stopping"}]
     assert elapsed < GRACE_SECONDS
     assert error_records(capfire) == []
