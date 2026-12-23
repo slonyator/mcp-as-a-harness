@@ -38,3 +38,4 @@ HTTP; waiting tasks live in memory. The tool, event and skill contract is in
   keywords.
 - **Every skill names the tools it sits beside.**
 - **The server listens on loopback unless Compose says otherwise.**
+- **The server has no authentication**, so Compose publishes it on loopback only.

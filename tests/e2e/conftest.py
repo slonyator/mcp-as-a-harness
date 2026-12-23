@@ -29,7 +29,7 @@ def stack() -> Iterator[Stack]:
     if not (ROOT / ".env").is_file():
         pytest.skip("e2e needs a .env with a real provider key")
     project = f"mcp-harness-e2e-{uuid.uuid4().hex[:8]}"
-    running = Stack(project, free_port())
+    running = Stack(project, free_port(), free_port())
     try:
         LOGGER.info("compose project %s starting %s", project, timestamp())
         _ = compose(running, "up", "--build", "-d")

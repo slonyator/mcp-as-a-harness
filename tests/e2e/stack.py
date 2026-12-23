@@ -34,11 +34,17 @@ class Stack:
 
     project: str
     client_port: int
+    mcp_port: int
 
     @property
     def client_url(self) -> str:
         """Client agent API published on the host."""
         return f"http://127.0.0.1:{self.client_port}"
+
+    @property
+    def mcp_url(self) -> str:
+        """MCP server endpoint published on the host."""
+        return f"http://127.0.0.1:{self.mcp_port}/mcp"
 
 
 def docker_path() -> str | None:
@@ -70,7 +76,11 @@ def _command(stack: Stack, *args: str) -> list[str]:
 
 
 def _environment(stack: Stack) -> dict[str, str]:
-    return {**os.environ, "E2E_CLIENT_PORT": str(stack.client_port)}
+    return {
+        **os.environ,
+        "E2E_CLIENT_PORT": str(stack.client_port),
+        "E2E_MCP_PORT": str(stack.mcp_port),
+    }
 
 
 async def _exec(argv: list[str], env: dict[str, str], limit: float) -> str:
