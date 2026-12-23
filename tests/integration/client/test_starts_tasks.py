@@ -86,7 +86,7 @@ CALL: Final = "tools/call"
 COMPLETED: Final = "task completed {task_id}"
 
 
-def app_with(mcp: RestartableMcpServer, model: FunctionModel | str) -> FastAPI:
+def app_with(mcp: RestartableMcpServer, model: FunctionModel) -> FastAPI:
     connect = functools.partial(Session.http, mcp.url, EventsClientExtension())
     return App(
         connect, http_health(mcp.url), model, attempts=1, sleep=FastPolls()
@@ -233,9 +233,7 @@ def shorten_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @asynccontextmanager
 async def started(
-    app: Starlette | ASGIApp,
-    model: FunctionModel | str,
-    monkeypatch: pytest.MonkeyPatch,
+    app: Starlette | ASGIApp, model: FunctionModel, monkeypatch: pytest.MonkeyPatch
 ) -> AsyncGenerator[tuple[RestartableMcpServer, Served]]:
     """Serve `app` over HTTP and the client app on `model`, requests traced."""
     client: FastAPI | None = None
@@ -434,25 +432,6 @@ async def test_a_start_with_another_text_gets_502_and_starts_no_task(
     }
     assert len(scripted.prompts) == 1 + 1
     assert logs(capfire, CREATED) == []
-
-
-async def test_the_offline_model_starts_the_task_with_the_posted_text(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    server = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
-    app = server.http_app(path="/mcp")
-    async with (
-        started(app, "test", monkeypatch) as (mcp, served),
-        Session.http(mcp.url, EventsClientExtension()) as subscriber,
-    ):
-        received = await listen(subscriber, TASK_CREATED)
-        response, _ = await timed_post(served)
-        [occurrence] = await asyncio.wait_for(received, EVENT_TIMEOUT)
-    receipt = SUBMISSION.validate_json(response.content)
-    assert response.status_code == 201
-    assert TaskCreated.parse(occurrence) == TaskCreated(
-        task_id=receipt.task_id, description="Start."
-    )
 
 
 async def test_a_model_that_keeps_changing_the_text_gets_502_within_the_request_limit(

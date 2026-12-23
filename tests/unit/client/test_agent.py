@@ -26,13 +26,11 @@ from mcp_harness.contract import (
     COMPLETE_TASK,
     FAIL_TASK,
     PROCESS_TASK,
-    TASK_CREATED,
     Payload,
     Session,
-    TaskCreated,
 )
 from mcp_harness.mcp_server import Instance
-from tests.conftest import EVENT_TIMEOUT, connect, listen, requester
+from tests.conftest import EVENT_TIMEOUT, connect, requester
 from tests.spans import logs
 from tests.support.client import (
     ScriptedStart,
@@ -254,20 +252,6 @@ class TestStart:
         assert isinstance(raised.value.__cause__, UsageLimitExceeded)
         assert len(scripted.prompts) == REQUEST_LIMIT
         assert logs(capfire, CREATED) == []
-
-    @pytest.mark.asyncio
-    async def test_the_offline_model_starts_the_task_with_the_text(
-        self, capfire: CaptureLogfire
-    ) -> None:
-        async with serving() as (mcp, server), connect(mcp) as subscriber:
-            received = await listen(subscriber, TASK_CREATED)
-            task_id = await Agent("test", server).start(TEXT)
-            [occurrence] = await asyncio.wait_for(received, EVENT_TIMEOUT)
-
-        assert TaskCreated.parse(occurrence) == TaskCreated(
-            task_id=task_id, description=TEXT
-        )
-        assert len(logs(capfire, CREATED)) == 1
 
     @pytest.mark.asyncio
     async def test_a_run_that_starts_no_task_is_not_started(

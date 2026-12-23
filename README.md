@@ -94,7 +94,7 @@ Copy `.env.example` to `.env` (git-ignored). Never commit keys.
 
 | Variable | Meaning |
 |---|---|
-| `MODEL` | PydanticAI model string, such as `openai:<model>` or `anthropic:<model>`. `test` runs offline with placeholder output. |
+| `MODEL` | PydanticAI model string, such as `openai:<model>` or `anthropic:<model>`. |
 | `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` | Key for the chosen provider. |
 | `LOGFIRE_TOKEN` | Optional. Sends traces to Logfire when set. A deployment supplies a project write token through its secret store. |
 | `CONNECT_ATTEMPTS` | Connection attempts, 1 s apart: at startup, and for each reconnect after the MCP server was lost. Also bounds how long the client follows a Task through an unresponsive server. Default 20. Leave unset rather than empty. |
