@@ -65,10 +65,10 @@ integration tier proves the race between two.
 - `task.created` takes no subscription arguments: an `events/poll` or
   `events/stream` request for it with a non-empty `arguments` object is
   rejected with `INVALID_PARAMS` ("task.created takes no arguments").
-- Bound to a loopback address, as by default, the MCP server answers a request
-  whose `Host` header is not a loopback name with `421 Misdirected Request`, on
-  `/mcp` and on `/health`, and a request with a non-loopback `Origin` with
-  `403`. Bound to `0.0.0.0`, as in Compose, it applies no such check.
+- The MCP server answers a request whose `Host` header is neither a loopback
+  name nor one listed in `SERVER_ALLOWED_HOSTS` with `421 Misdirected Request`,
+  on `/mcp` and on `/health`, and a request with a non-allowed `Origin` with
+  `403`. Compose lists `mcp-server`, the name the other services use.
 - All state lives in memory.
 
 ## Client agent API

@@ -4,6 +4,7 @@ import asyncio
 import logging
 import re
 
+import httpx2
 import pytest
 from fastmcp import Client
 from fastmcp.client.transports import StreamableHttpTransport
@@ -97,6 +98,21 @@ async def test_completed_task_has_summary_and_three_keywords(
         if message in line
     ]
     assert observed == list(expected)
+
+
+@pytest.mark.parametrize("path", ["/mcp", "/health"])
+async def test_the_published_server_answers_a_foreign_host_and_origin_with_a_refusal(
+    stack: Stack, path: str
+) -> None:
+    url = stack.mcp_url.removesuffix("/mcp") + path
+    async with httpx2.AsyncClient(timeout=LLM_TIMEOUT) as http:
+        own = await http.get(url)
+        foreign_host = await http.get(url, headers={"host": "evil.example:8000"})
+        foreign_origin = await http.get(url, headers={"origin": "http://evil.example"})
+
+    assert own.status_code != httpx2.codes.MISDIRECTED_REQUEST
+    assert foreign_host.status_code == httpx2.codes.MISDIRECTED_REQUEST
+    assert foreign_origin.status_code == httpx2.codes.FORBIDDEN
 
 
 async def test_a_plain_mcp_call_returns_summary_and_three_keywords(

@@ -39,6 +39,7 @@ def main() -> None:
         port=PORT,
         result_timeout_seconds=settings.result_timeout_seconds,
     )
+    allowed_hosts = [*settings.allowed_hosts]
     previous = signal.signal(signal.SIGINT, signal.SIG_DFL)
     try:
         with telemetry.ExpectedOutcomes(EXPECTED_OUTCOMES):
@@ -47,6 +48,8 @@ def main() -> None:
                 host=settings.host,
                 port=PORT,
                 path=Deployment.PATH,
+                host_origin_protection=True,
+                allowed_hosts=allowed_hosts,
                 middleware=Deployment.middleware(service),
             )
     finally:
