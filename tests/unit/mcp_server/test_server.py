@@ -20,6 +20,7 @@ from logfire.testing import CaptureLogfire
 from mcp import MCPError
 from mcp.types import INTERNAL_ERROR, INVALID_PARAMS
 from opentelemetry.sdk.trace import ReadableSpan
+from opentelemetry.trace import SpanKind
 from pydantic import BaseModel, JsonValue, TypeAdapter
 
 from mcp_harness.contract import (
@@ -834,10 +835,15 @@ class TestCreate:
         assert error_records(capfire) == []
 
     @pytest.mark.asyncio
-    async def test_a_plain_call_a_worker_fails_is_a_tool_error_with_the_message(
-        self,
+    @pytest.mark.parametrize(
+        ("bound", "failure", "message"),
+        [(EVENT_TIMEOUT, "gave up", "gave up"), (0.05, None, "no result within 0.05s")],
+        ids=["worker_fails", "nobody_answers"],
+    )
+    async def test_a_plain_call_without_a_result_is_a_tool_error_and_records_no_error(
+        self, bound: float, failure: str | None, message: str, capfire: CaptureLogfire
     ) -> None:
-        server = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
+        server = Instance.create(result_timeout_seconds=bound)
         plain = Client(FastMCPTransport(server), mode="legacy")
         async with connect(server) as worker, plain:
             created = await listen(worker, TASK_CREATED)
@@ -847,12 +853,12 @@ class TestCreate:
                 )
             )
             [occurrence] = await asyncio.wait_for(created, EVENT_TIMEOUT)
-            accepted = await hand_back_failure(worker, occurrence.event_id, "gave up")
+            if failure is not None:
+                _ = await hand_back_failure(worker, occurrence.event_id, failure)
             called = await asyncio.wait_for(calling, EVENT_TIMEOUT)
 
-        assert accepted.is_error is False
-        assert called.is_error is True
-        assert text_of(called) == "gave up"
+        assert (called.is_error, text_of(called)) == (True, message)
+        assert {span.kind for span in error_records(capfire)} <= {SpanKind.CLIENT}
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
