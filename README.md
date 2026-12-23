@@ -47,7 +47,8 @@ integration tier proves the race between two.
   a session that declares the `io.github.mcp-harness/worker` extension. Any
   other session gets the tool error `{tool} is for workers only`.
 - The MCP event `task.created` carries `{task_id, description}`. Its `event_id`
-  equals `task_id`, which is the MCP Task ID, or for a plain call an id of its own that the Tasks extension cannot read or cancel.
+  equals `task_id`, which is the MCP Task ID, or for a plain call an id of its
+  own that the Tasks extension cannot read or cancel.
 - A Task gets at most one ending event, once its final state is saved:
   `task.completed`, `task.failed` or `task.cancelled`, with payload `{task_id}`
   and `event_id` `{task_id}:ended`. A Task still running when the server stops
