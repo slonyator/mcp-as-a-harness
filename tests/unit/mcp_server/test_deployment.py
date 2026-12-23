@@ -91,8 +91,12 @@ def own_attributes(record: ReadableSpan) -> list[str]:
 
 @final
 class ClosingOnStop:
-    def __init__(self, *, answers: bool) -> None:
+    def __init__(
+        self, *, answers: bool, text: str = "", split_at: int | None = None
+    ) -> None:
         self.answers = answers
+        self.text = text
+        self.split_at = split_at
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         _ = await receive()
@@ -107,15 +111,21 @@ class ClosingOnStop:
         progress: dict[str, JsonValue] = {"jsonrpc": "2.0", "method": "progress"}
         messages = [progress]
         if self.answers:
-            messages.append({"jsonrpc": "2.0", "id": 7, "result": {}})
-        for message in messages:
-            data = f"event: message\r\ndata: {json.dumps(message)}\r\n\r\n".encode()
-            chunk: StarletteMessage = {
-                "type": "http.response.body",
-                "body": data,
-                "more_body": True,
+            result: dict[str, JsonValue] = {
+                "content": [{"type": "text", "text": self.text}]
             }
-            await send(chunk)
+            messages.append({"jsonrpc": "2.0", "id": 7, "result": result})
+        for message in messages:
+            encoded = json.dumps(message, ensure_ascii=False)
+            data = f"event: message\r\ndata: {encoded}\r\n\r\n".encode()
+            cut = len(data) if self.split_at is None else self.split_at
+            for part in (data[:cut], data[cut:]):
+                chunk: StarletteMessage = {
+                    "type": "http.response.body",
+                    "body": part,
+                    "more_body": True,
+                }
+                await send(chunk)
         last: StarletteMessage = {
             "type": "http.response.body",
             "body": b"",
@@ -124,11 +134,16 @@ class ClosingOnStop:
         await send(last)
 
 
-async def call_closed_by_a_stop(*, answers: bool, method: str = "tools/call") -> bytes:
+async def call_closed_by_a_stop(
+    *,
+    answers: bool,
+    method: str = "tools/call",
+    text: str = "",
+    split_at: int | None = None,
+) -> bytes:
+    closing = ClosingOnStop(answers=answers, text=text, split_at=split_at)
     app = Starlette(
-        routes=[
-            Route(Deployment.PATH, ClosingOnStop(answers=answers), methods=["POST"])
-        ],
+        routes=[Route(Deployment.PATH, closing, methods=["POST"])],
         middleware=Deployment.middleware(service()),
     )
     request: dict[str, JsonValue] = {
@@ -189,6 +204,24 @@ class TestMiddleware:
     @pytest.mark.asyncio
     async def test_adds_nothing_to_a_call_that_the_response_answered(self) -> None:
         body = await call_closed_by_a_stop(answers=True)
+        assert body.decode().count("data:") == 2
+        assert "isError" not in body.decode()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("text", ["a\u2028b", "a\u2029b\x85c\x0bd\x0ce\x1cf"])
+    async def test_adds_nothing_to_a_call_answered_with_a_unicode_line_separator(
+        self, text: str
+    ) -> None:
+        body = await call_closed_by_a_stop(answers=True, text=text)
+        assert body.decode().count("data:") == 2
+        assert "isError" not in body.decode()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("split_at", [20, 55, 61, 62])
+    async def test_adds_nothing_to_a_call_whose_answer_arrives_in_two_chunks(
+        self, split_at: int
+    ) -> None:
+        body = await call_closed_by_a_stop(answers=True, text="é€", split_at=split_at)
         assert body.decode().count("data:") == 2
         assert "isError" not in body.decode()
 

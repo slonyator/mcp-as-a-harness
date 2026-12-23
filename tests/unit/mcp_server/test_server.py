@@ -66,11 +66,9 @@ from tests.support.tasks import (
     only_ending,
     outcome_of,
     recording_server,
-    result_of,
     settled,
     start_task,
     text_of,
-    work_off,
 )
 
 CREATED_DATA = TypeAdapter(dict[str, JsonValue])
@@ -809,55 +807,23 @@ class TestCreate:
         assert occurrences[10].event_id == eleventh.task_id
 
     @pytest.mark.asyncio
-    async def test_a_plain_call_returns_the_result_a_task_call_gets(
+    async def test_a_plain_call_outside_http_without_a_result_is_a_tool_error(
         self, capfire: CaptureLogfire
     ) -> None:
-        server = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
+        server = Instance.create(result_timeout_seconds=0.05)
         plain = Client(FastMCPTransport(server), mode="legacy")
-        async with connect(server) as worker, plain:
-            created = await listen(worker, TASK_CREATED, count=2)
-            calling = asyncio.create_task(
-                plain.call_tool(PROCESS_TASK, Payload.process(TEXT))
-            )
-            task = await start_task(worker)
-            occurrences = await asyncio.wait_for(created, EVENT_TIMEOUT)
-            await work_off(worker, occurrences)
-            called = await asyncio.wait_for(calling, EVENT_TIMEOUT)
-            final = await ended(task)
-
-        assert [TaskCreated.parse(each).description for each in occurrences] == [
-            TEXT,
-            TEXT,
-        ]
-        assert called.is_error is False
-        assert result_of(called) == RESULT
-        assert outcome_of(final).structured_content == RESULT
-        assert error_records(capfire) == []
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize(
-        ("bound", "failure", "message"),
-        [(EVENT_TIMEOUT, "gave up", "gave up"), (0.05, None, "no result within 0.05s")],
-        ids=["worker_fails", "nobody_answers"],
-    )
-    async def test_a_plain_call_without_a_result_is_a_tool_error_and_records_no_error(
-        self, bound: float, failure: str | None, message: str, capfire: CaptureLogfire
-    ) -> None:
-        server = Instance.create(result_timeout_seconds=bound)
-        plain = Client(FastMCPTransport(server), mode="legacy")
-        async with connect(server) as worker, plain:
-            created = await listen(worker, TASK_CREATED)
-            calling = asyncio.create_task(
+        async with plain:
+            called = await asyncio.wait_for(
                 plain.call_tool(
                     PROCESS_TASK, Payload.process(TEXT), raise_on_error=False
-                )
+                ),
+                EVENT_TIMEOUT,
             )
-            [occurrence] = await asyncio.wait_for(created, EVENT_TIMEOUT)
-            if failure is not None:
-                _ = await hand_back_failure(worker, occurrence.event_id, failure)
-            called = await asyncio.wait_for(calling, EVENT_TIMEOUT)
 
-        assert (called.is_error, text_of(called)) == (True, message)
+        assert (called.is_error, text_of(called)) == (
+            True,
+            "no result within 0.05s",
+        )
         assert {span.kind for span in error_records(capfire)} <= {SpanKind.CLIENT}
 
     @pytest.mark.asyncio

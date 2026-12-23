@@ -8,8 +8,22 @@ from mcp_harness.mcp_server.settings import Settings
 class TestLoad:
     def test_defaults(self) -> None:
         assert Settings.load({}) == Settings(
-            host="127.0.0.1", result_timeout_seconds=300.0
+            host="127.0.0.1", result_timeout_seconds=300.0, allowed_hosts=()
         )
+
+    @pytest.mark.parametrize(
+        ("raw", "expected"),
+        [
+            ("", ()),
+            (" ", ()),
+            ("mcp-server", ("mcp-server",)),
+            (" mcp-server , other ,", ("mcp-server", "other")),
+        ],
+        ids=["empty", "blank", "one", "several"],
+    )
+    def test_reads_the_allowed_hosts(self, raw: str, expected: tuple[str, ...]) -> None:
+        settings = Settings.load({"SERVER_ALLOWED_HOSTS": raw})
+        assert settings.allowed_hosts == expected
 
     def test_reads_the_host(self) -> None:
         settings = Settings.load({"SERVER_HOST": "10.0.0.5"})
