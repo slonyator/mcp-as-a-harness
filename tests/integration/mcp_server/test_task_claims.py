@@ -16,6 +16,7 @@ from mcp_harness.contract import (
     CLAIM_TASK,
     COMPLETE_TASK,
     FAIL_TASK,
+    Payload,
     Session,
     WorkerRole,
 )
@@ -226,3 +227,39 @@ async def test_a_claim_ends_with_its_task_at_the_bound(
         "worker-b",
         "not_waiting",
     )
+
+
+@pytest.mark.parametrize("tool", [CLAIM_TASK, COMPLETE_TASK, FAIL_TASK], ids=str)
+async def test_a_session_that_is_no_worker_is_refused_a_worker_tool_over_http(
+    tool: str, capfire: CaptureLogfire
+) -> None:
+    server = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
+    async with (
+        served(server) as (worker, _),
+        Session.http(worker.transport.url, timeout=EVENT_TIMEOUT) as requester,
+    ):
+        task = await start_task(requester)
+        await wait_created(capfire, task.task_id)
+        arguments = {
+            CLAIM_TASK: Payload.claim(task.task_id, "intruder"),
+            COMPLETE_TASK: Payload.complete(task.task_id, RESULT),
+            FAIL_TASK: Payload.fail(task.task_id, "intruded"),
+        }[tool]
+        listed = await requester.list_tools()
+        refusal = await requester.call_tool(tool, arguments, raise_on_error=False)
+        claimed = await claim(worker, task.task_id, "worker")
+        accepted = await hand_back(worker, task.task_id, claimant="worker")
+        final_state = await ended(task)
+
+    [refused] = logs(capfire, "worker tool refused {tool}")
+    [rejected] = error_records(capfire)
+    assert tool not in [each.name for each in listed]
+    assert refusal.is_error is True
+    assert text_of(refusal) == f"{tool} is for workers only"
+    assert (refused.attributes or {}).get("tool") == tool
+    assert claimed == "granted"
+    assert accepted.is_error is False
+    assert outcome_of(final_state).structured_content == RESULT
+    assert logs(capfire, "task errored {task_id}") == []
+    assert (rejected.name, rejected.kind) == (f"tools/call {tool}", SpanKind.CLIENT)
+    assert exception_types(rejected) == []
