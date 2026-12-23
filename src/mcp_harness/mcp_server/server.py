@@ -39,7 +39,6 @@ from mcp_harness.contract import (
     COMPLETE_TASK,
     FAIL_TASK,
     MCP_ERROR,
-    PROCESS_TASK,
     TASK_CANCELLED,
     TASK_COMPLETED,
     TASK_CREATED,
@@ -86,13 +85,10 @@ class Waiters:
         self._waiting: dict[str, Waiter] = {}
 
     @staticmethod
-    def task_id(tool: str) -> str:
-        """The id of the running MCP Task, or a tool error outside one."""
+    def task_id() -> str:
+        """The id of the running MCP Task, or a new id for a plain call."""
         context = get_task_context()
-        if context is None:
-            msg = f"{tool} runs only as an MCP Task"
-            raise ToolError(msg)
-        return context.task_id
+        return secrets.token_urlsafe(32) if context is None else context.task_id
 
     async def wait(self, created: TaskCreated) -> TaskResult:
         """Announce the running MCP Task and wait for its hand-back."""
@@ -397,14 +393,14 @@ class Instance:
         ) -> TaskResult:
             """Summarize a text and extract three keywords from it.
 
-            A worker does the work asynchronously as an MCP Task.
+            A worker does the work, and the call returns its result.
             """
-            task_id = waiters.task_id(PROCESS_TASK)
+            task_id = waiters.task_id()
             return await waiters.wait(
                 TaskCreated(task_id=task_id, description=description)
             )
 
-        _ = mcp.tool(process_task, task=TaskConfig(mode="required"))
+        _ = mcp.tool(process_task, task=TaskConfig(mode="optional"))
 
     @staticmethod
     def _add_claim_tool(mcp: FastMCP[None], waiters: Waiters) -> None:

@@ -38,7 +38,7 @@ integration tier proves the race between two.
 
 | Tool | Input | Behavior |
 |---|---|---|
-| `process_task` | `description` | Task mode is `required`. The result is a `TaskResult`. The body waits for a hand-back for at most `RESULT_TIMEOUT_SECONDS`. |
+| `process_task` | `description` | Task mode is `optional`: a client without the Tasks extension makes a plain call that waits for the result, and gets no ending event. The result is a `TaskResult`. The body waits for a hand-back for at most `RESULT_TIMEOUT_SECONDS`. |
 | `claim_task` | `task_id`, `claimant` | Claims a waiting Task for one worker until the Task ends. Answers `granted`, `taken` or `not_waiting`. |
 | `complete_task` | `task_id`, `result`, optional `claimant` | A claimed Task takes a hand-back only from its `claimant`; anyone else gets the tool error `task {task_id} is claimed by another worker`. An unclaimed Task takes the first hand-back from anyone. Any hand-back without a waiter returns the tool error `task {task_id} is not waiting`. |
 | `fail_task` | `task_id`, `message`, optional `claimant` | Acknowledges the hand-back and ends the waiting MCP Task as `completed` with an error result. The client reports `failed` with the message as `error`. The same hand-back rules apply. |

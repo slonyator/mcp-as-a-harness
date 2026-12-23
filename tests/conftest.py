@@ -15,6 +15,7 @@ from fastmcp_events import EventOccurrence, EventsClientExtension, EventSubscrip
 from logfire import Logfire
 from logfire.testing import CaptureLogfire
 from pydantic_ai import models
+from sse_starlette.sse import AppStatus
 
 from mcp_harness.contract import WorkerRole
 from tests.capture import SessionCapture, memory_capture
@@ -120,6 +121,16 @@ def isolate(capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch) -> None:
     """Block real model requests and capture Logfire in memory for every test."""
     monkeypatch.setattr(models, "ALLOW_MODEL_REQUESTS", False)
     _ = capfire
+
+
+@pytest.fixture(autouse=True)
+def forget_server_stops(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Let no test inherit the stop of a server an earlier test ended.
+
+    The event-stream library notes a stopped server for the whole process and
+    then ends every stream it serves at once.
+    """
+    monkeypatch.setattr(AppStatus, "should_exit", False)
 
 
 @pytest.fixture(autouse=True)

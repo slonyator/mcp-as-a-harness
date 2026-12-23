@@ -65,9 +65,11 @@ from tests.support.tasks import (
     only_ending,
     outcome_of,
     recording_server,
+    result_of,
     settled,
     start_task,
     text_of,
+    work_off,
 )
 
 CREATED_DATA = TypeAdapter(dict[str, JsonValue])
@@ -259,7 +261,7 @@ class TestCreate:
         listing = Listing.model_validate(listed, from_attributes=True)
         assert listing.description == (
             "Summarize a text and extract three keywords from it.\n\n"
-            "A worker does the work asynchronously as an MCP Task."
+            "A worker does the work, and the call returns its result."
         )
         assert listing.input_schema["properties"] == {
             "description": {
@@ -806,21 +808,51 @@ class TestCreate:
         assert occurrences[10].event_id == eleventh.task_id
 
     @pytest.mark.asyncio
-    async def test_a_task_tool_runs_only_as_an_mcp_task(self) -> None:
-        name, arguments = PROCESS_TASK, Payload.process("Some text.")
-        server = Instance.create()
-        legacy = Client(FastMCPTransport(server), mode="legacy")
+    async def test_a_plain_call_returns_the_result_a_task_call_gets(
+        self, capfire: CaptureLogfire
+    ) -> None:
+        server = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
+        plain = Client(FastMCPTransport(server), mode="legacy")
+        async with connect(server) as worker, plain:
+            created = await listen(worker, TASK_CREATED, count=2)
+            calling = asyncio.create_task(
+                plain.call_tool(PROCESS_TASK, Payload.process(TEXT))
+            )
+            task = await start_task(worker)
+            occurrences = await asyncio.wait_for(created, EVENT_TIMEOUT)
+            await work_off(worker, occurrences)
+            called = await asyncio.wait_for(calling, EVENT_TIMEOUT)
+            final = await ended(task)
 
-        async with legacy:
-            with pytest.raises(PROTOCOL_ERROR) as refused:
-                _ = await legacy.call_tool(name, arguments)
-        tool = await server.get_tool(name)
-        assert tool is not None
-        with pytest.raises(ToolError) as direct:
-            _ = await tool.run(arguments)
+        assert [TaskCreated.parse(each).description for each in occurrences] == [
+            TEXT,
+            TEXT,
+        ]
+        assert called.is_error is False
+        assert result_of(called) == RESULT
+        assert outcome_of(final).structured_content == RESULT
+        assert error_records(capfire) == []
 
-        assert "-32021" in repr(refused.value)
-        assert str(direct.value) == f"{name} runs only as an MCP Task"
+    @pytest.mark.asyncio
+    async def test_a_plain_call_a_worker_fails_is_a_tool_error_with_the_message(
+        self,
+    ) -> None:
+        server = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
+        plain = Client(FastMCPTransport(server), mode="legacy")
+        async with connect(server) as worker, plain:
+            created = await listen(worker, TASK_CREATED)
+            calling = asyncio.create_task(
+                plain.call_tool(
+                    PROCESS_TASK, Payload.process(TEXT), raise_on_error=False
+                )
+            )
+            [occurrence] = await asyncio.wait_for(created, EVENT_TIMEOUT)
+            accepted = await hand_back_failure(worker, occurrence.event_id, "gave up")
+            called = await asyncio.wait_for(calling, EVENT_TIMEOUT)
+
+        assert accepted.is_error is False
+        assert called.is_error is True
+        assert text_of(called) == "gave up"
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
