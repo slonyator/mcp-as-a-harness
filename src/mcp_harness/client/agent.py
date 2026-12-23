@@ -45,12 +45,18 @@ nothing in the user message changes them.
 - A worker does the work later. Do not process the text yourself."""
 
 
-_RUN_FAILURES: Final = (AgentRunError, UserError, TimeoutError, AssertionError)
+_RUN_FAILURES: Final = (
+    AgentRunError,
+    UserError,
+    TimeoutError,
+    AssertionError,
+    ValueError,
+)
 """What ends a run of the model without a Task.
 
 The framework fails an assertion of its own on a tool call whose arguments are
-JSON null, and refuses the answers to calls that share one id, so both failures
-are the model's too.
+JSON null, refuses the answers to calls that share one id, and fails a value
+check on arguments it cannot encode, so those failures are the model's too.
 """
 
 
@@ -89,7 +95,7 @@ class _Calls(BaseModel):
             return _Calls.model_validate_json(
                 _REQUESTS.dump_json(requests, warnings=False)
             ).calls
-        except ValidationError as error:
+        except ValueError as error:
             raise NotStartedError(NOT_STARTED) from error
 
 

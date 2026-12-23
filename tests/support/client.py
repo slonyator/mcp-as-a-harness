@@ -194,6 +194,14 @@ def tool_calls(
     return RESPONSE.validate_python(response)
 
 
+def nested(depth: int) -> JsonValue:
+    """An empty array inside `depth` arrays."""
+    value: JsonValue = []
+    for _ in range(depth):
+        value = [value]
+    return value
+
+
 def raw_tool_call(tool_name: str, arguments: str) -> ModelResponse:
     """One response with a call of `tool_name` whose arguments are the JSON text."""
     part: dict[str, JsonValue] = {

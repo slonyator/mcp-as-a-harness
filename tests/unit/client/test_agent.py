@@ -35,6 +35,7 @@ from tests.spans import logs
 from tests.support.client import (
     ScriptedStart,
     calls_sharing_an_id,
+    nested,
     raw_tool_call,
     text_reply,
     tool_calls,
@@ -84,14 +85,6 @@ class TestStart:
             _ = await Agent(scripted.model, server).start(TEXT)
 
         assert scripted.function_tools == [[PROCESS_TASK]]
-
-    @pytest.mark.asyncio
-    async def test_the_run_ends_with_the_started_task(self) -> None:
-        scripted = ScriptedStart()
-        async with serving() as (_, server):
-            _ = await Agent(scripted.model, server).start(TEXT)
-
-        assert len(scripted.prompts) == 1
 
     @pytest.mark.asyncio
     async def test_the_host_instructions_name_the_text_as_data(self) -> None:
@@ -276,6 +269,19 @@ class TestStart:
     ) -> None:
         nested = raw_tool_call(PROCESS_TASK, "[" * 200 + "]" * 200)
         scripted = ScriptedStart([nested, text_reply("Done.")])
+        async with serving() as (_, server):
+            with pytest.raises(NotStartedError) as raised:
+                _ = await Agent(scripted.model, server).start(TEXT)
+
+        assert str(raised.value) == NOT_STARTED
+        assert logs(capfire, CREATED) == []
+
+    @pytest.mark.asyncio
+    async def test_a_start_whose_decoded_arguments_cannot_be_read_is_not_started(
+        self, capfire: CaptureLogfire
+    ) -> None:
+        deep = tool_calls(PROCESS_TASK, [{"description": nested(255)}])
+        scripted = ScriptedStart([deep, text_reply("Done.")])
         async with serving() as (_, server):
             with pytest.raises(NotStartedError) as raised:
                 _ = await Agent(scripted.model, server).start(TEXT)

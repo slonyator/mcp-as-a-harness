@@ -55,6 +55,7 @@ from tests.support.client import (
     http_health,
     instrumentation_undone,
     logged_task_ids,
+    nested,
     raw_tool_call,
     request_spans,
     text_reply,
@@ -477,6 +478,22 @@ async def test_a_start_whose_arguments_cannot_be_read_gets_502_and_starts_no_tas
     app = server.http_app(path="/mcp")
     nested = raw_tool_call(PROCESS_TASK, "[" * 200 + "]" * 200)
     scripted = ScriptedStart([nested, text_reply("Done.")])
+    async with started(app, scripted.model, monkeypatch) as (_, served):
+        response, _ = await timed_post(served)
+    assert response.status_code == 502
+    assert STRINGS.validate_json(response.content) == {
+        "detail": "The client agent started no Task"
+    }
+    assert logs(capfire, CREATED) == []
+
+
+async def test_a_start_whose_decoded_arguments_cannot_be_read_gets_502(
+    capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    server = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
+    app = server.http_app(path="/mcp")
+    deep = tool_calls(PROCESS_TASK, [{"description": nested(255)}])
+    scripted = ScriptedStart([deep, text_reply("Done.")])
     async with started(app, scripted.model, monkeypatch) as (_, served):
         response, _ = await timed_post(served)
     assert response.status_code == 502
