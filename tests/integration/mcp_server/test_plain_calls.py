@@ -1,6 +1,8 @@
 """A client without the Tasks extension gets the result a Task client gets."""
 
 import asyncio
+from collections.abc import Awaitable, Callable
+from contextlib import suppress
 from typing import Final
 
 import httpx2
@@ -47,13 +49,43 @@ INITIALIZED: Final[dict[str, JsonValue]] = {
 }
 
 
-def call(text: str) -> dict[str, JsonValue]:
-    return {
-        "jsonrpc": "2.0",
-        "id": 2,
-        "method": "tools/call",
-        "params": {"name": PROCESS_TASK, "arguments": Payload.process(text)},
+MODERN: Final = "2026-07-28"
+MODERN_META: Final[dict[str, JsonValue]] = {
+    "io.modelcontextprotocol/protocolVersion": MODERN,
+    "io.modelcontextprotocol/clientInfo": {"name": "plain", "version": "0"},
+    "io.modelcontextprotocol/clientCapabilities": {},
+}
+type Request = tuple[dict[str, str], dict[str, JsonValue]]
+
+
+def call(text: str, meta: dict[str, JsonValue] | None = None) -> dict[str, JsonValue]:
+    params: dict[str, JsonValue] = {
+        "name": PROCESS_TASK,
+        "arguments": Payload.process(text),
     }
+    if meta is not None:
+        params["_meta"] = meta
+    return {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": params}
+
+
+async def legacy(http: httpx2.AsyncClient, url: str) -> Request:
+    """The headers and body of a plain call on a session opened by a handshake."""
+    opened = await http.post(url, json=INITIALIZE)
+    session = {**ACCEPT, "mcp-session-id": opened.headers["mcp-session-id"]}
+    _ = await http.post(url, json=INITIALIZED, headers=session)
+    return session, call(TEXT)
+
+
+async def modern(http: httpx2.AsyncClient, url: str) -> Request:
+    """The headers and body of a plain call that needs no handshake."""
+    del http, url
+    headers = {
+        **ACCEPT,
+        "mcp-protocol-version": MODERN,
+        "mcp-method": "tools/call",
+        "mcp-name": PROCESS_TASK,
+    }
+    return headers, call(TEXT, MODERN_META)
 
 
 pytestmark = [
@@ -132,21 +164,21 @@ async def test_a_plain_call_over_http_a_worker_fails_records_no_server_error(
     assert all(exception_types(span) == [] for span in error_records(capfire))
 
 
+@pytest.mark.parametrize("opening", [legacy, modern])
 async def test_a_plain_call_whose_caller_disconnected_is_not_waiting(
+    opening: Callable[[httpx2.AsyncClient, str], Awaitable[Request]],
     capfire: CaptureLogfire,
 ) -> None:
     server = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
     async with served(server) as (worker, heard):
         url = worker.transport.url
         async with httpx2.AsyncClient(headers=ACCEPT) as http:
-            opened = await http.post(url, json=INITIALIZE)
-            session = {**ACCEPT, "mcp-session-id": opened.headers["mcp-session-id"]}
-            _ = await http.post(url, json=INITIALIZED, headers=session)
-            async with http.stream(
-                "POST", url, json=call(TEXT), headers=session
-            ) as calling:
-                [occurrence] = await heard.wait_for(1)
-                await calling.aclose()
+            headers, body = await opening(http, url)
+            calling = asyncio.create_task(http.post(url, json=body, headers=headers))
+            [occurrence] = await heard.wait_for(1)
+            _ = calling.cancel()
+            with suppress(asyncio.CancelledError):
+                _ = await calling
         await asyncio.sleep(0.5)
         handed = await hand_back(worker, occurrence.event_id)
         claimed = await claim(worker, occurrence.event_id, "worker")
