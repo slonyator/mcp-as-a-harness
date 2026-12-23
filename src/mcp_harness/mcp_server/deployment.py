@@ -3,6 +3,7 @@
 import asyncio
 import contextlib
 import json
+import re
 import signal
 import threading
 from collections.abc import Generator
@@ -25,6 +26,7 @@ STOP_SIGNALS: Final = (signal.SIGTERM, signal.SIGINT)
 STOPPING_KEY: Final = "mcp_harness.stopping"
 STOPPING_TEXT: Final = "the server is stopping"
 _OBJECT: Final = TypeAdapter(dict[str, JsonValue])
+_SSE_LINE_END: Final = re.compile(rb"\r\n|\r|\n")
 
 
 @final
@@ -146,6 +148,7 @@ class _Call:
         self._body = b""
         self._events = False
         self._answered = False
+        self._pending = b""
 
     async def receive(self) -> Message:
         """The client's next message, noting the request body."""
@@ -197,15 +200,17 @@ class _Call:
         request = self._request()
         if request is None:
             return False
+        *lines, self._pending = _SSE_LINE_END.split(self._pending + chunk)
         return any(
             message.get("id") == request["id"]
             and ("result" in message or "error" in message)
-            for message in self._messages(chunk)
+            for message in self._messages(lines)
         )
 
     @staticmethod
-    def _messages(chunk: bytes) -> Generator[dict[str, JsonValue]]:
-        for line in chunk.decode().splitlines():
+    def _messages(lines: list[bytes]) -> Generator[dict[str, JsonValue]]:
+        for raw in lines:
+            line = raw.decode(errors="replace")
             if line.startswith("data:"):
                 with contextlib.suppress(ValidationError):
                     yield _OBJECT.validate_json(line.removeprefix("data:"))
