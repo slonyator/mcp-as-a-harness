@@ -14,6 +14,7 @@ from typing import (
     Final,
     Literal,
     NamedTuple,
+    cast,
     final,
     override,
 )
@@ -25,6 +26,7 @@ from fastmcp.exceptions import ToolError
 from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
 from fastmcp.skills.provider import SkillsDirectoryProvider
 from fastmcp.tools import Tool, ToolResult
+from fastmcp.utilities.json_schema import compress_schema
 from fastmcp.utilities.tasks import TaskConfig
 from fastmcp_events import EventFeed, EventsExtension
 from fastmcp_tasks import TasksExtension
@@ -33,7 +35,7 @@ from fastmcp_tasks.handlers import tasks_get
 from fastmcp_tasks.keys import build_task_key
 from fastmcp_tasks.models import CreateTaskResult
 from mcp.types import INVALID_PARAMS, CallToolRequestParams, ListToolsRequest
-from pydantic import Field
+from pydantic import Field, JsonValue
 
 from mcp_harness.contract import (
     COMPLETE_TASK,
@@ -387,20 +389,36 @@ class Instance:
         return mcp
 
     @staticmethod
+    def _result_schema() -> dict[str, JsonValue]:
+        schema = cast(
+            "dict[str, JsonValue]",
+            TaskResult.model_json_schema(mode="serialization"),
+        )
+        return cast("dict[str, JsonValue]", compress_schema(schema, prune_titles=True))
+
+    @staticmethod
     def _add_process_task(mcp: FastMCP[None], waiters: Waiters) -> None:
         async def process_task(
             description: Annotated[NonEmptyStr, Field(description=SOURCE_TEXT)],
-        ) -> TaskResult:
+        ) -> TaskResult | ToolResult:
             """Summarize a text and extract three keywords from it.
 
             A worker does the work, and the call returns its result.
             """
             task_id = waiters.task_id()
-            return await waiters.wait(
-                TaskCreated(task_id=task_id, description=description)
-            )
+            created = TaskCreated(task_id=task_id, description=description)
+            if get_task_context() is not None:
+                return await waiters.wait(created)
+            try:
+                return await waiters.wait(created)
+            except ToolError as error:
+                return ToolResult(content=str(error), is_error=True)
 
-        _ = mcp.tool(process_task, task=TaskConfig(mode="optional"))
+        _ = mcp.tool(
+            process_task,
+            task=TaskConfig(mode="optional"),
+            output_schema=Instance._result_schema(),
+        )
 
     @staticmethod
     def _add_claim_tool(mcp: FastMCP[None], waiters: Waiters) -> None:
