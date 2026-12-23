@@ -30,6 +30,7 @@ from mcp_harness.client.routes import Receipt
 from mcp_harness.contract import (
     PROCESS_TASK,
     TASK_CREATED,
+    Payload,
     Session,
     TaskCreated,
 )
@@ -48,11 +49,16 @@ from tests.support.asgi import ASGIApp, Served, serving
 from tests.support.client import (
     WARN,
     FastPolls,
-    ScriptedReview,
+    ScriptedStart,
+    calls_sharing_an_id,
     http_health,
     instrumentation_undone,
     logged_task_ids,
+    nested,
+    raw_tool_call,
     request_spans,
+    text_reply,
+    tool_calls,
     wait_for_logs,
 )
 from tests.support.following import post, serving_server
@@ -71,6 +77,7 @@ pytestmark = [
 ]
 
 STRINGS: Final = TypeAdapter(dict[str, str])
+MOST_REQUESTS: Final = 50
 SUBMISSION: Final = TypeAdapter(Receipt)
 CREATED: Final = "task created {task_id}"
 FAILED: Final = "task failed {task_id}"
@@ -89,7 +96,7 @@ def app_with(mcp: RestartableMcpServer, model: FunctionModel) -> FastAPI:
 
 
 def client_app(mcp: RestartableMcpServer) -> FastAPI:
-    return app_with(mcp, ScriptedReview().model)
+    return app_with(mcp, ScriptedStart().model)
 
 
 @pytest.fixture(name="pydantic_ai_instrumented")
@@ -276,7 +283,7 @@ async def test_a_refused_start_gets_503_without_error(
     capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     app = Instance.create().http_app(path="/mcp")
-    async with started(app, ScriptedReview().model, monkeypatch) as (mcp, served):
+    async with started(app, ScriptedStart().model, monkeypatch) as (mcp, served):
         await mcp.stop()
         response, _ = await timed_post(served)
     assert_unavailable_without_error(capfire, response)
@@ -287,7 +294,7 @@ async def test_a_server_that_never_answers_gets_503_without_error(
     capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     app = Instance.create().http_app(path="/mcp")
-    async with started(app, ScriptedReview().model, monkeypatch) as (mcp, served):
+    async with started(app, ScriptedStart().model, monkeypatch) as (mcp, served):
         await mcp.stop()
         await mcp.start(silent_app())
         response, elapsed = await timed_post(served)
@@ -300,7 +307,7 @@ async def test_an_unacknowledged_submission_gets_503_without_error(
     capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     held, app = holding_app()
-    async with started(app, ScriptedReview().model, monkeypatch) as (_, served):
+    async with started(app, ScriptedStart().model, monkeypatch) as (_, served):
         held.hold(CALL)
         response, elapsed = await timed_post(served)
     assert_unavailable_without_error(capfire, response)
@@ -320,7 +327,7 @@ async def test_a_dropped_acknowledgement_gets_503_and_the_task_still_completes(
         frozenset({PROCESS_TASK}),
     )
     async with (
-        started(app, ScriptedReview().model, monkeypatch) as (mcp, served),
+        started(app, ScriptedStart().model, monkeypatch) as (mcp, served),
         event_agent(mcp, RecordingModel().worker()),
     ):
         await wait_for_logs(capfire, "subscribed to {event_type}", 1)
@@ -347,7 +354,7 @@ async def test_a_refused_start_gets_502_after_one_call(
     refusing = Refusing()
     server.add_middleware(refusing)
     app = server.http_app(path="/mcp")
-    async with started(app, ScriptedReview().model, monkeypatch) as (_, served):
+    async with started(app, ScriptedStart().model, monkeypatch) as (_, served):
         response, _ = await timed_post(served)
     request = post_request_span(capfire)
     [refused] = logs(capfire, "start refused")
@@ -372,7 +379,7 @@ async def test_another_protocol_error_on_the_start_stays_an_error(
     server = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
     server.add_middleware(Rejecting(CALL))
     app = server.http_app(path="/mcp")
-    async with started(app, ScriptedReview().model, monkeypatch) as (_, served):
+    async with started(app, ScriptedStart().model, monkeypatch) as (_, served):
         response, _ = await timed_post(served)
     request = post_request_span(capfire)
     coded = with_code(capfire, "-32602")
@@ -381,4 +388,151 @@ async def test_another_protocol_error_on_the_start_stays_an_error(
     assert is_error(request)
     assert coded
     assert all(is_error(span) for span in coded)
+    assert logs(capfire, CREATED) == []
+
+
+@pytest.mark.usefixtures("short_deadline")
+async def test_a_rejected_tool_listing_gets_502_and_starts_no_task(
+    capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    server = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
+    server.add_middleware(Rejecting("tools/list"))
+    app = server.http_app(path="/mcp")
+    scripted = ScriptedStart()
+    async with started(app, scripted.model, monkeypatch) as (_, served):
+        response, _ = await timed_post(served)
+    request = post_request_span(capfire)
+    [refused] = logs(capfire, "start refused")
+    assert response.status_code == 502
+    assert STRINGS.validate_json(response.content) == {
+        "detail": "The server answered the start with an error"
+    }
+    assert (request.attributes or {})["http.status_code"] == 502
+    assert (refused.attributes or {}).get("logfire.level_num") == WARN
+    assert descends_from(capfire, refused, request)
+    assert scripted.prompts == []
+    assert logs(capfire, CREATED) == []
+
+
+@pytest.mark.parametrize("changed", ["Other text.", " "], ids=repr)
+async def test_a_start_with_another_text_gets_502_and_starts_no_task(
+    changed: str, capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    server = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
+    app = server.http_app(path="/mcp")
+    scripted = ScriptedStart(
+        [
+            tool_calls(PROCESS_TASK, [Payload.process(changed)]),
+            text_reply("Done."),
+        ]
+    )
+    async with started(app, scripted.model, monkeypatch) as (_, served):
+        response, _ = await timed_post(served)
+    assert response.status_code == 502
+    assert STRINGS.validate_json(response.content) == {
+        "detail": "The client agent started no Task"
+    }
+    assert len(scripted.prompts) == 1 + 1
+    assert logs(capfire, CREATED) == []
+
+
+async def test_a_model_that_keeps_changing_the_text_gets_502_within_the_request_limit(
+    capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    server = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
+    app = server.http_app(path="/mcp")
+    changed = tool_calls(PROCESS_TASK, [Payload.process("Other text.")])
+    scripted = ScriptedStart([changed] * (MOST_REQUESTS + 1))
+    async with started(app, scripted.model, monkeypatch) as (_, served):
+        response, _ = await timed_post(served)
+    assert response.status_code == 502
+    assert STRINGS.validate_json(response.content) == {
+        "detail": "The client agent started no Task"
+    }
+    assert len(scripted.prompts) == MOST_REQUESTS
+    assert logs(capfire, CREATED) == []
+
+
+async def test_a_refused_start_that_shares_its_id_with_another_call_gets_502(
+    capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    server = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
+    app = server.http_app(path="/mcp")
+    shared = calls_sharing_an_id(
+        (PROCESS_TASK, Payload.process("Other text.")),
+        ("unlisted_tool", {}),
+    )
+    async with started(app, ScriptedStart([shared]).model, monkeypatch) as (_, served):
+        response, _ = await timed_post(served)
+    assert response.status_code == 502
+    assert STRINGS.validate_json(response.content) == {
+        "detail": "The client agent started no Task"
+    }
+    assert logs(capfire, CREATED) == []
+
+
+async def test_a_start_whose_arguments_cannot_be_read_gets_502_and_starts_no_task(
+    capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    server = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
+    app = server.http_app(path="/mcp")
+    nested = raw_tool_call(PROCESS_TASK, "[" * 200 + "]" * 200)
+    scripted = ScriptedStart([nested, text_reply("Done.")])
+    async with started(app, scripted.model, monkeypatch) as (_, served):
+        response, _ = await timed_post(served)
+    assert response.status_code == 502
+    assert STRINGS.validate_json(response.content) == {
+        "detail": "The client agent started no Task"
+    }
+    assert logs(capfire, CREATED) == []
+
+
+async def test_a_start_whose_decoded_arguments_cannot_be_read_gets_502(
+    capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    server = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
+    app = server.http_app(path="/mcp")
+    deep = tool_calls(PROCESS_TASK, [{"description": nested(255)}])
+    scripted = ScriptedStart([deep, text_reply("Done.")])
+    async with started(app, scripted.model, monkeypatch) as (_, served):
+        response, _ = await timed_post(served)
+    assert response.status_code == 502
+    assert STRINGS.validate_json(response.content) == {
+        "detail": "The client agent started no Task"
+    }
+    assert logs(capfire, CREATED) == []
+
+
+async def test_a_start_whose_arguments_are_no_object_gets_502_and_starts_no_task(
+    capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    server = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
+    app = server.http_app(path="/mcp")
+    scripted = ScriptedStart(
+        [
+            raw_tool_call(PROCESS_TASK, "[]"),
+            text_reply("Done."),
+        ]
+    )
+    async with started(app, scripted.model, monkeypatch) as (_, served):
+        response, _ = await timed_post(served)
+    assert response.status_code == 502
+    assert STRINGS.validate_json(response.content) == {
+        "detail": "The client agent started no Task"
+    }
+    assert logs(capfire, CREATED) == []
+
+
+async def test_a_start_whose_arguments_are_null_gets_502_and_starts_no_task(
+    capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    server = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
+    app = server.http_app(path="/mcp")
+    scripted = ScriptedStart([raw_tool_call(PROCESS_TASK, "null")])
+    async with started(app, scripted.model, monkeypatch) as (_, served):
+        response, _ = await timed_post(served)
+    assert response.status_code == 502
+    assert STRINGS.validate_json(response.content) == {
+        "detail": "The client agent started no Task"
+    }
     assert logs(capfire, CREATED) == []

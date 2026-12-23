@@ -2,6 +2,7 @@ import asyncio
 
 import pytest
 
+from mcp_harness.client.agent import Agent
 from mcp_harness.client.broadcast import Subscribers
 from mcp_harness.client.coordination import Coordinator
 from mcp_harness.client.dependencies import (
@@ -11,7 +12,6 @@ from mcp_harness.client.dependencies import (
     StateRequest,
 )
 from mcp_harness.client.gateway import Snapshot, TaskServer
-from mcp_harness.client.review import Reviewer
 from mcp_harness.contract import Session
 from mcp_harness.mcp_server import Instance
 from tests.conftest import EVENT_TIMEOUT, connect
@@ -22,7 +22,7 @@ def app_state(health: HealthCheck = healthy) -> State:
     server = TaskServer(Session(lambda: connect(Instance.create()), attempts=1))
     return {
         "health": health,
-        "coordinator": Coordinator(server, Reviewer("test"), Subscribers()),
+        "coordinator": Coordinator(server, Agent("test", server), Subscribers()),
         "subscribers": Subscribers(),
     }
 

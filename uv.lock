@@ -1364,6 +1364,7 @@ client-agent = [
     { name = "httpx2" },
     { name = "logfire", extra = ["fastapi"] },
     { name = "pydantic-ai-slim", extra = ["anthropic", "mcp", "openai"] },
+    { name = "typing-extensions" },
     { name = "uvicorn" },
 ]
 mcp-server = [
@@ -1412,6 +1413,7 @@ requires-dist = [
     { name = "pydantic-ai-slim", extras = ["mcp", "openai", "anthropic"], marker = "extra == 'server-agent'", specifier = "==2.77.0" },
     { name = "pydocket", marker = "extra == 'mcp-server'", specifier = "==0.33.2" },
     { name = "starlette", marker = "extra == 'mcp-server'", specifier = "==1.10.0" },
+    { name = "typing-extensions", marker = "extra == 'client-agent'", specifier = "==4.16.0" },
     { name = "uvicorn", marker = "extra == 'client-agent'", specifier = "==0.57.0" },
 ]
 provides-extras = ["mcp-server", "client-agent", "server-agent"]

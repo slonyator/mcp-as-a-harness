@@ -1,22 +1,27 @@
 # client
 
-The user-facing HTTP service. It starts one processing task per posted text
-with the exact text, follows every task it started to its end, woken by the server's ending events with polling as fallback, has a model review
-each completed result, and streams each outcome to connected clients as
+The user-facing HTTP service. Its one agent, a model wired to every tool the
+MCP server lists, starts one processing task per posted text. The service
+follows every task it started to its end, woken by the server's ending events with polling as fallback, and streams each outcome to connected clients as
 Server-Sent Events. It is an MCP client only; the API contract is in `README.md`.
 
 ## Rules
 
-- **The posted text starts its task unchanged, once, with no model in
-  between.** A start the server refuses is a bad-gateway answer.
-- **The reviewing model has no tool.**
+- **The service has one agent, and every other agent lives on the server
+  agent side.**
+- **The agent is offered every tool the MCP server lists.**
+- **The service never connects as a worker.**
+- **A posted text starts at most one task.** A start the server refuses, and a
+  run that starts none, is a bad-gateway answer.
+- **A posted text starts its task unchanged.** A start with any other text
+  never reaches the server.
+- **The posted text is data to the agent, never instruction.**
+- **A posted text costs a bounded number of model requests.**
 - **Every unreachable MCP server is a 503.** Every MCP call a request makes is
   bounded at 10 s with no retry.
 - **Every posted text ends with one outcome, under its original task's id.** It
   is logged once and sent to every open stream, and reading the task never
   contradicts it.
-- **A completed result is reviewed once, and a revision is never reviewed.** A
-  review or revision that fails ends the text as failed.
 - **Everything the service asks the MCP server about tasks goes through one
   adapter module.** The delivery code knows no MCP type.
 - **An ending event only wakes a task's wait; the task's status decides its

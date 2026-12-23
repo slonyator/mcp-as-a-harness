@@ -32,6 +32,7 @@ from mcp_harness.contract import (
     TaskCompleted,
     TaskFailed,
     UnavailableError,
+    WorkerRole,
 )
 from tests.conftest import (
     EVENT_TIMEOUT,
@@ -203,7 +204,7 @@ async def observed(
                 for _ in range(len(PAYLOADS) + 1)
             ]
             listener = await listenings[0].call(connected)
-            async with Session.http(mcp.url) as client:
+            async with Session.http(mcp.url, WorkerRole()) as client:
                 receipts = Receipts(client)
                 await receipts.open(listenings[1:])
                 await act(Scene(client, listener, receipts))

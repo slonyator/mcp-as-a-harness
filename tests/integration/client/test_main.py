@@ -14,6 +14,7 @@ from pydantic import BaseModel, InstanceOf, TypeAdapter
 
 from mcp_harness.client import __main__ as entry
 from mcp_harness.client.api import App
+from mcp_harness.client.gateway import TaskServer
 from mcp_harness.contract import Probe, Session
 from mcp_harness.mcp_server import Instance
 from mcp_harness.telemetry import Service
@@ -50,13 +51,13 @@ class ServerConfig(BaseModel):
 SERVER_CONFIG: Final = TypeAdapter(ServerConfig)
 
 
-class ReviewerRecorder:
-    """Stands in for the reviewer and records the model it gets."""
+class AgentRecorder:
+    """Stands in for the agent and records the model it gets."""
 
     def __init__(self) -> None:
         self.created: list[str] = []
 
-    def __call__(self, model: str) -> None:
+    def __call__(self, model: str, _server: TaskServer) -> None:
         self.created.append(model)
 
 
@@ -73,18 +74,18 @@ class ProbeRecorder:
 def record_app(monkeypatch: pytest.MonkeyPatch, calls: list[Call]) -> None:
     """Record how the app is built, instrumented and run."""
     built: list[FastAPI] = []
-    reviewers = ReviewerRecorder()
+    agents = AgentRecorder()
     build = App[ClientTransport].build
     probes = ProbeRecorder()
 
     def recording_build(self: App[ClientTransport]) -> FastAPI:
-        _ = self.reviewer()
+        _ = self.agent(TaskServer(Session(self.connect, attempts=1)))
         asyncio.run(self.health())
         created = (
             str(self.connect()),
             probes.urls[0],
             probes.deadlines[0],
-            reviewers.created[0],
+            agents.created[0],
             self.attempts,
         )
         calls.append(("create", *created))
@@ -107,7 +108,7 @@ def record_app(monkeypatch: pytest.MonkeyPatch, calls: list[Call]) -> None:
         calls.append(("flush",))
         return True
 
-    monkeypatch.setattr("mcp_harness.client.api.Reviewer", reviewers)
+    monkeypatch.setattr("mcp_harness.client.api.Agent", agents)
     monkeypatch.setattr(Probe, "check", probes)
     monkeypatch.setattr(App, "build", recording_build)
     monkeypatch.setattr("logfire.instrument_fastapi", instrument_fastapi)

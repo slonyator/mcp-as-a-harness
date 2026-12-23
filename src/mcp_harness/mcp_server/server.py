@@ -4,6 +4,7 @@ import asyncio
 import contextvars
 import functools
 import secrets
+from collections.abc import Sequence
 from contextlib import aclosing
 from dataclasses import dataclass
 from datetime import timedelta
@@ -23,7 +24,7 @@ from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
 from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
 from fastmcp.skills.provider import SkillsDirectoryProvider
-from fastmcp.tools import ToolResult
+from fastmcp.tools import Tool, ToolResult
 from fastmcp.utilities.tasks import TaskConfig
 from fastmcp_events import EventFeed, EventsExtension
 from fastmcp_tasks import TasksExtension
@@ -31,7 +32,7 @@ from fastmcp_tasks.context import get_task_context, get_task_scope
 from fastmcp_tasks.handlers import tasks_get
 from fastmcp_tasks.keys import build_task_key
 from fastmcp_tasks.models import CreateTaskResult
-from mcp.types import INVALID_PARAMS, CallToolRequestParams
+from mcp.types import INVALID_PARAMS, CallToolRequestParams, ListToolsRequest
 from pydantic import Field
 
 from mcp_harness.contract import (
@@ -39,21 +40,19 @@ from mcp_harness.contract import (
     FAIL_TASK,
     MCP_ERROR,
     PROCESS_TASK,
-    PROTOCOL_ERROR,
-    REVISE_TASK,
     TASK_CANCELLED,
     TASK_COMPLETED,
     TASK_CREATED,
     TASK_FAILED,
+    WORKER_EXTENSION,
+    WORKER_TOOLS,
     NonEmptyStr,
     Refusal,
-    Revision,
     TaskCancelled,
     TaskClaim,
     TaskCompleted,
     TaskCreated,
     TaskFailed,
-    TaskOutput,
     TaskResult,
     TaskStatus,
 )
@@ -63,7 +62,6 @@ DEFAULT_RESULT_TIMEOUT_SECONDS: Final = 300.0
 EXECUTION_TTL: Final = timedelta(minutes=15)
 REDELIVERY_TIMEOUT: Final = timedelta(minutes=20)
 TASK_SLOTS: Final = 10
-FEEDBACK_TEXT: Final = "What the revision must fix in the earlier result."
 SOURCE_TEXT: Final = (
     "The full source text to process, not a shortened version or a reference to it."
 )
@@ -102,14 +100,7 @@ class Waiters:
         future = asyncio.Future[TaskResult | str]()
         self._waiting[task_id] = Waiter(future)
         try:
-            if created.revision is None:
-                logfire.info("task created {task_id}", task_id=task_id)
-            else:
-                logfire.info(
-                    "task created {task_id}",
-                    task_id=task_id,
-                    revision_of=created.revision.original_task_id,
-                )
+            logfire.info("task created {task_id}", task_id=task_id)
             await self._events.emit(created, event_id=task_id)
             async with asyncio.timeout(self._timeout_seconds):
                 outcome = await future
@@ -316,79 +307,44 @@ class FollowTasks(Middleware):
 
 
 @final
-class Ledger:
-    """The originals the server can revise and the revisions it has seen."""
+class WorkersOnly(Middleware):
+    """Keeps the worker tools for the sessions that declare a worker.
 
-    def __init__(self, mcp: FastMCP[None]) -> None:
-        """Bind the ledger to the server whose Task state it reads."""
-        self._mcp = mcp
-        self._descriptions: dict[str, str] = {}
-        self._revisions: set[str] = set()
-        self._claimed: set[str] = set()
+    Any other session is listed none of them, and its call of one is a tool
+    error result that leaves the task as it was.
+    """
 
-    def start_process(self, task_id: str, description: str) -> TaskCreated:
-        """Remember a process_task Task and build its created event."""
-        self._descriptions[task_id] = description
-        return TaskCreated(task_id=task_id, description=description)
+    @override
+    async def on_list_tools(
+        self,
+        context: MiddlewareContext[ListToolsRequest],
+        call_next: CallNext[ListToolsRequest, Sequence[Tool]],
+    ) -> Sequence[Tool]:
+        """List the worker tools to a worker only."""
+        tools = await call_next(context)
+        if self._is_worker(context):
+            return tools
+        return [tool for tool in tools if tool.name not in WORKER_TOOLS]
 
-    async def start_revision(
-        self, revision_id: str, target: str, feedback: str
-    ) -> TaskCreated:
-        """Remember a revise_task Task, which can never be revised, and admit it.
+    @override
+    async def on_call_tool(
+        self,
+        context: MiddlewareContext[CallToolRequestParams],
+        call_next: CallNext[CallToolRequestParams, ToolResult],
+    ) -> ToolResult:
+        """Refuse a worker tool to a session that declares no worker."""
+        tool = context.message.name
+        if tool in WORKER_TOOLS and not self._is_worker(context):
+            logfire.info("worker tool refused {tool}", tool=tool)
+            return ToolResult(content=f"{tool} is for workers only", is_error=True)
+        return await call_next(context)
 
-        The committed result of `target` is claimed for this one revision.
-        Nothing is awaited between the check of the claims and the claim, so of
-        two racing revisions exactly one is admitted.
-
-        Raises:
-            ToolError: The target is a revision, has no committed result or was
-                already revised.
-        """
-        self._revisions.add(revision_id)
-        found = await self._find(target)
-        if isinstance(found, str):
-            logfire.warning(
-                "revision refused {task_id}",
-                task_id=target,
-                revision_id=revision_id,
-                reason=found,
-            )
-            raise ToolError(found)
-        description, original_result = found
-        self._claimed.add(target)
-        return TaskCreated(
-            task_id=revision_id,
-            description=description,
-            revision=Revision(
-                original_task_id=target,
-                original_result=original_result,
-                feedback=feedback,
-            ),
+    @staticmethod
+    def _is_worker[MessageT](context: MiddlewareContext[MessageT]) -> bool:
+        request = context.fastmcp_context
+        return request is not None and request.client_supports_extension(
+            WORKER_EXTENSION
         )
-
-    async def _find(self, target: str) -> tuple[str, TaskResult] | str:
-        if target in self._revisions:
-            return f"task {target} is a revision"
-        description = self._descriptions.get(target)
-        original_result = None if description is None else await self._committed(target)
-        if description is None or original_result is None:
-            return f"task {target} has no result to revise"
-        if target in self._claimed:
-            return f"task {target} was already revised"
-        return description, original_result
-
-    async def _committed(self, task_id: str) -> TaskResult | None:
-        try:
-            read = await tasks_get(self._mcp, task_id)
-        except PROTOCOL_ERROR:
-            return None
-        committed = TaskStatus[TaskOutput].model_validate_json(
-            read.model_dump_json(include={"status", "result"})
-        )
-        outcome = committed.result
-        if committed.outcome() != "completed" or outcome is None:
-            return None
-        return outcome.structured_content
 
 
 @final
@@ -407,7 +363,6 @@ class Instance:
             "mcp-harness",
             providers=[SkillsDirectoryProvider(SKILLS_DIR)],
         )
-        ledger = Ledger(mcp)
         mcp.add_extension(events)
         suffix = secrets.token_hex(16)
         mcp.add_extension(
@@ -427,8 +382,8 @@ class Instance:
         endings = Endings(mcp, events, suffix)
         _ = events.source(endings.announce_endings)
         mcp.add_middleware(FollowTasks(endings))
-        Instance._add_process_task(mcp, waiters, ledger)
-        Instance._add_revise_task(mcp, waiters, ledger)
+        mcp.add_middleware(WorkersOnly())
+        Instance._add_process_task(mcp, waiters)
         Instance._add_claim_tool(mcp, waiters)
         Instance._add_complete_tool(mcp, waiters)
         Instance._add_fail_tool(mcp, waiters)
@@ -436,7 +391,7 @@ class Instance:
         return mcp
 
     @staticmethod
-    def _add_process_task(mcp: FastMCP[None], waiters: Waiters, ledger: Ledger) -> None:
+    def _add_process_task(mcp: FastMCP[None], waiters: Waiters) -> None:
         async def process_task(
             description: Annotated[NonEmptyStr, Field(description=SOURCE_TEXT)],
         ) -> TaskResult:
@@ -445,26 +400,11 @@ class Instance:
             A worker does the work asynchronously as an MCP Task.
             """
             task_id = waiters.task_id(PROCESS_TASK)
-            return await waiters.wait(ledger.start_process(task_id, description))
-
-        _ = mcp.tool(process_task, task=TaskConfig(mode="required"))
-
-    @staticmethod
-    def _add_revise_task(mcp: FastMCP[None], waiters: Waiters, ledger: Ledger) -> None:
-        async def revise_task(
-            task_id: Annotated[str, Field(description="The original Task's id.")],
-            feedback: Annotated[NonEmptyStr, Field(description=FEEDBACK_TEXT)],
-        ) -> TaskResult:
-            """Revise the result of one completed process_task Task once, with feedback.
-
-            A worker does the work asynchronously as an MCP Task.
-            """
-            revision_id = waiters.task_id(REVISE_TASK)
             return await waiters.wait(
-                await ledger.start_revision(revision_id, task_id, feedback)
+                TaskCreated(task_id=task_id, description=description)
             )
 
-        _ = mcp.tool(revise_task, task=TaskConfig(mode="required"))
+        _ = mcp.tool(process_task, task=TaskConfig(mode="required"))
 
     @staticmethod
     def _add_claim_tool(mcp: FastMCP[None], waiters: Waiters) -> None:

@@ -3,6 +3,7 @@ from typing import Final
 
 import pytest
 
+from mcp_harness.contract import WorkerRole
 from mcp_harness.contract.connection import (
     PROTOCOL_ERROR,
     Session,
@@ -24,7 +25,10 @@ class TestHttp:
     async def test_connects_to_the_server_at_the_url_and_disconnects_on_exit(
         self,
     ) -> None:
-        async with RestartableMcpServer() as mcp, Session.http(mcp.url) as client:
+        async with (
+            RestartableMcpServer() as mcp,
+            Session.http(mcp.url, WorkerRole()) as client,
+        ):
             connected = client.is_connected()
             names = await tool_names(client)
         assert connected
@@ -36,7 +40,7 @@ class TestHttp:
         async with RestartableMcpServer() as mcp:
             held = await serve_holding(mcp)
             held.hold(LIST_TOOLS)
-            async with Session.http(mcp.url) as client:
+            async with Session.http(mcp.url, WorkerRole()) as client:
                 listing = asyncio.create_task(tool_names(client))
                 async with asyncio.timeout(EVENT_TIMEOUT):
                     _ = await held.held.wait()
@@ -51,7 +55,9 @@ class TestHttp:
         async with RestartableMcpServer() as mcp:
             await mcp.stop()
             await mcp.start(stalling_app())
-            async with Session.http(mcp.url, timeout=STALL_TIMEOUT) as client:
+            async with Session.http(
+                mcp.url, WorkerRole(), timeout=STALL_TIMEOUT
+            ) as client:
                 async with asyncio.timeout(EVENT_TIMEOUT):
                     with pytest.raises(PROTOCOL_ERROR) as raised:
                         _ = await client.call_tool(STALL)

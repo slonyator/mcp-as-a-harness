@@ -33,7 +33,6 @@ from mcp_harness.contract import (
     COMPLETE_TASK,
     FAIL_TASK,
     PROCESS_TASK,
-    REVISE_TASK,
     TASK_CANCELLED,
     TASK_COMPLETED,
     TASK_CREATED,
@@ -48,6 +47,7 @@ from mcp_harness.contract import (
     TaskFailed,
     TaskResult,
     UnavailableError,
+    WorkerRole,
 )
 from mcp_harness.contract.upstream.tasks import ToolCall
 from mcp_harness.mcp_server import Instance
@@ -61,9 +61,7 @@ from tests.support.http_server import RestartableMcpServer
 
 RESULT = TaskResult(summary="One sentence.", keywords=["a", "b", "c"])
 TEXT = "Some text."
-TOOL_NAMES: Final = frozenset(
-    {CLAIM_TASK, COMPLETE_TASK, FAIL_TASK, PROCESS_TASK, REVISE_TASK}
-)
+TOOL_NAMES: Final = frozenset({CLAIM_TASK, COMPLETE_TASK, FAIL_TASK, PROCESS_TASK})
 
 
 class Block(BaseModel):
@@ -110,13 +108,6 @@ async def start_task[TransportT: ClientTransport](
     return await ToolCall.start(client, PROCESS_TASK, Payload.process(description))
 
 
-async def start_revision[TransportT: ClientTransport](
-    client: Client[TransportT], task_id: str, feedback: str = "Make it shorter."
-) -> ToolTask:
-    """Start revise_task as an MCP Task and return its handle."""
-    return await ToolCall.start(client, REVISE_TASK, Payload.revise(task_id, feedback))
-
-
 SENTINEL: Final = "Sentinel."
 STREAM_ENDED: Final = telemetry.Outcome(
     method="events/stream", message="SSE stream ended without a response"
@@ -155,7 +146,7 @@ class Heard:
 async def served(server: FastMCP[None]) -> AsyncGenerator[tuple[HttpClient, Heard]]:
     """Serve `server` over HTTP with a listener on task.created kept open.
 
-    The test body runs against a client of the server. On exit the server stops,
+    The test body runs against a worker client of the server. On exit the server stops,
     which ends the listener's stream the way a shutdown does, and the reader of
     that stream is awaited within the event timeout.
     """
@@ -191,7 +182,9 @@ async def served(server: FastMCP[None]) -> AsyncGenerator[tuple[HttpClient, Hear
                         msg = "the listener ended before it was active"
                         raise AssertionError(msg)
                     await activation
-                    async with Session.http(mcp.url, timeout=EVENT_TIMEOUT) as client:
+                    async with Session.http(
+                        mcp.url, WorkerRole(), timeout=EVENT_TIMEOUT
+                    ) as client:
                         yield client, heard
                     if reader.done():
                         await reader

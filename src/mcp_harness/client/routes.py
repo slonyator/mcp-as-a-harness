@@ -8,6 +8,7 @@ from fastapi.responses import JSONResponse, Response
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 from pydantic import BaseModel, StringConstraints
 
+from mcp_harness.client.agent import NotStartedError
 from mcp_harness.client.dependencies import (
     CoordinatorDep,
     HealthDep,
@@ -38,10 +39,10 @@ class Tasks:
     @staticmethod
     @router.post("", status_code=status.HTTP_201_CREATED)
     async def create(new_task: NewTask, texts: CoordinatorDep) -> Receipt:
-        """Start the processing Task with the posted text and report its id."""
+        """Have the agent start the Task for the posted text and report its id."""
         try:
             return Receipt(task_id=await texts.start(new_task.text))
-        except StartRefusedError as error:
+        except (StartRefusedError, NotStartedError) as error:
             raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(error)) from error
 
     @staticmethod

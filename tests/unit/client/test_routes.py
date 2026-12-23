@@ -18,7 +18,7 @@ from tests.spans import exception_types, server_span
 from tests.support.asgi import Served, serving
 from tests.support.client import (
     FastPolls,
-    ScriptedReview,
+    ScriptedStart,
     healthy,
     instrumentation_undone,
     logged_task_ids,
@@ -47,7 +47,7 @@ def app_on(
     return App(
         lambda: connect(server),
         health,
-        ScriptedReview().model,
+        ScriptedStart().model,
         attempts=1,
         sleep=FastPolls(),
     ).build()

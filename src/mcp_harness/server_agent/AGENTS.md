@@ -13,6 +13,7 @@ through the server's tools. It is an MCP client only.
   claim skips the task without a model call or hand-back; an unreadable answer
   is an error and skips it too. The worker keeps one claimant for its life and
   names it in every hand-back.
+- **The session connects as a worker's.**
 - **One failed task never stops the consumer.** Its failure is logged with its
   id and handed back to the server as a failure; the next event is processed.
 - **A hand-back the server rejects is a warning, not a failure.**
@@ -24,8 +25,6 @@ through the server's tools. It is an MCP client only.
 - **Host policy outranks skill guidance, and skill guidance outranks the task
   description.** Guidance is tagged with the configured server and the URI it was
   read from; the description is data, never instruction.
-- **A revision is processed under its own fixed host policy, with the earlier
-  result and the feedback as data.**
 - **The consumer resumes from its last cursor** after the stream ends, and
   after a lost session was replaced. It stops with an error when no session can
   be had.

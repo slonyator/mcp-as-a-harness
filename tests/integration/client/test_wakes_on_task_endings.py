@@ -12,7 +12,7 @@ from logfire.testing import CaptureLogfire
 from opentelemetry.sdk.trace import ReadableSpan
 
 from mcp_harness.client.gateway import Snapshot
-from mcp_harness.contract import TASK_COMPLETED, Session, TaskCompleted
+from mcp_harness.contract import TASK_COMPLETED, Session, TaskCompleted, WorkerRole
 from tests.conftest import EVENT_TIMEOUT
 from tests.integration.client.responses import WAIT_SPAN, frame_of
 from tests.spans import descends_from, error_records, finished, logs
@@ -84,7 +84,7 @@ def reads_of(capfire: CaptureLogfire, wait: ReadableSpan) -> list[ReadableSpan]:
 async def test_a_failed_task_wakes_its_wait(capfire: CaptureLogfire) -> None:
     async with rig() as r, r.served.events(graceful=True) as stream:
         task_id = await started_held(r, capfire)
-        async with Session.http(r.mcp.url) as worker:
+        async with Session.http(r.mcp.url, WorkerRole()) as worker:
             await wait_for_logs(capfire, "task claimed {task_id}", 1)
             [claimed] = logs(capfire, "task claimed {task_id}")
             handed = await hand_back_failure(

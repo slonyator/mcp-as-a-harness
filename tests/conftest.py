@@ -16,6 +16,7 @@ from logfire import Logfire
 from logfire.testing import CaptureLogfire
 from pydantic_ai import models
 
+from mcp_harness.contract import WorkerRole
 from tests.capture import SessionCapture, memory_capture
 from tests.support.streams import OPEN_SUBSCRIPTION
 from tests.trace_roots import TraceRoots
@@ -138,7 +139,16 @@ def collect_held_streams() -> Generator[None]:
 
 @asynccontextmanager
 async def connect(server: FastMCP[None]) -> AsyncGenerator[InMemoryClient]:
-    """Connect an in-memory client with the Events extension to `server`."""
+    """Connect an in-memory worker client with the Events extension to `server`."""
+    extensions = [EventsClientExtension(), WorkerRole()]
+    client = Client(FastMCPTransport(server), extensions=extensions)
+    async with client:
+        yield client
+
+
+@asynccontextmanager
+async def requester(server: FastMCP[None]) -> AsyncGenerator[InMemoryClient]:
+    """Connect as `connect` does, but as a client that is no worker."""
     extensions = [EventsClientExtension()]
     client = Client(FastMCPTransport(server), extensions=extensions)
     async with client:

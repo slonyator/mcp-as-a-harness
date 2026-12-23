@@ -20,7 +20,7 @@ from fastmcp_events import (
 from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.util.types import AttributeValue
 
-from mcp_harness.contract import TASK_CREATED, TaskCreated
+from mcp_harness.contract import TASK_CREATED, TaskCreated, WorkerRole
 from mcp_harness.contract.connection import LOST_ERRORS, Session
 from mcp_harness.mcp_server import Instance
 from tests.conftest import EVENT_TIMEOUT, tolerate_unclosed_push_stream
@@ -47,7 +47,7 @@ RECONNECTED_TWICE: Final = [
 
 
 def worker(mcp: RestartableMcpServer) -> AbstractAsyncContextManager[HttpClient]:
-    return Session.http(mcp.url, EventsClientExtension())
+    return Session.http(mcp.url, EventsClientExtension(), WorkerRole())
 
 
 def session_on(
@@ -58,9 +58,15 @@ def session_on(
     timeout: float | None = None,
 ) -> Session[StreamableHttpTransport]:
     connect = (
-        partial(Session.http, mcp.url, EventsClientExtension())
+        partial(Session.http, mcp.url, EventsClientExtension(), WorkerRole())
         if timeout is None
-        else partial(Session.http, mcp.url, EventsClientExtension(), timeout=timeout)
+        else partial(
+            Session.http,
+            mcp.url,
+            EventsClientExtension(),
+            WorkerRole(),
+            timeout=timeout,
+        )
     )
     return Session(connect, attempts=attempts, sleep=sleep)
 

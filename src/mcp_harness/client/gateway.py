@@ -18,14 +18,13 @@ from mcp import MCPError
 from mcp.types import INVALID_PARAMS
 from opentelemetry import context, trace
 from opentelemetry.trace import SpanContext
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, JsonValue, ValidationError
 
 from mcp_harness.client.following import Registry, Running
 from mcp_harness.contract import (
     PROCESS_TASK,
     PROTOCOL_ERROR,
     RETRY_INTERVAL_SECONDS,
-    REVISE_TASK,
     TASK_CANCELLED,
     TASK_COMPLETED,
     TASK_FAILED,
@@ -62,6 +61,14 @@ class Snapshot(BaseModel):
     status: Literal["working", "completed", "failed", "cancelled"]
     result: TaskResult | None = None
     error: str | None = None
+
+
+class Tool(BaseModel):
+    """One tool the server lists: its name, what it does and what it takes."""
+
+    name: str
+    description: str | None = None
+    input_schema: dict[str, JsonValue]
 
 
 DEFAULT_POLL_MS: Final = 1000
@@ -101,6 +108,10 @@ class _Block(BaseModel):
 
 class _ToolOutcome(TaskOutput):
     content: list[_Block] = Field(default_factory=list[_Block])
+
+
+class _Called(BaseModel):
+    content: list[_Block]
 
 
 class _Failure(BaseModel):
@@ -177,8 +188,11 @@ class TaskServer:
         self._cancel: Callable[[ClientCreateTaskResult], Awaitable[None]] = partial(
             self._cancel_on, session
         )
-        self._revise: Callable[[str, str], Awaitable[ClientCreateTaskResult]] = partial(
-            self._revise_on, session
+        self._listed: Callable[[], Awaitable[list[Tool]]] = partial(
+            self._listed_on, session
+        )
+        self._call: Callable[[str, dict[str, JsonValue]], Awaitable[str]] = partial(
+            self._call_on, session
         )
         self._start: Callable[[str], Awaitable[ClientCreateTaskResult]] = partial(
             self._start_on, session
@@ -203,28 +217,41 @@ class TaskServer:
         try:
             created = await self._start(description)
         except (ToolError, PROTOCOL_ERROR) as error:
-            logfire.warning("start refused", reason=str(error) or type(error).__name__)
-            raise StartRefusedError(START_REFUSED) from error
+            raise self._refused(error) from error
         self._started[created.task_id] = created
         return created.task_id
 
-    async def revise(self, original_id: str, feedback: str) -> str:
-        """Start revise_task for `original_id` once, within `TIMEOUT_SECONDS`.
-
-        Returns the revision's id. The start is never retried: after a lost
-        answer the revision may exist and runs to its end unseen.
+    async def tools(self) -> list[Tool]:
+        """List every tool the server offers, once, within `TIMEOUT_SECONDS`.
 
         Raises:
-            StartRefusedError: The server refused the revision or answered it
-                with a protocol error, so no revision exists.
+            StartRefusedError: The server answered the listing with a protocol
+                error, so no Task can be started.
             UnavailableError: The server could not be reached within the bound.
         """
         try:
-            created = await self._revise(original_id, feedback)
-        except (ToolError, PROTOCOL_ERROR) as error:
-            raise StartRefusedError(START_REFUSED) from error
-        self._started[created.task_id] = created
-        return created.task_id
+            return await self._listed()
+        except PROTOCOL_ERROR as error:
+            raise self._refused(error) from error
+
+    @staticmethod
+    def _refused(error: Exception) -> StartRefusedError:
+        logfire.warning("start refused", reason=str(error) or type(error).__name__)
+        return StartRefusedError(START_REFUSED)
+
+    async def call(self, name: str, arguments: dict[str, JsonValue]) -> str:
+        """Call the tool `name` once, within `TIMEOUT_SECONDS`; return its text.
+
+        The text of a tool error, and the message of a protocol error, are
+        answers too.
+
+        Raises:
+            UnavailableError: The server could not be reached within the bound.
+        """
+        try:
+            return await self._call(name, arguments)
+        except PROTOCOL_ERROR as error:
+            return str(error)
 
     async def read(self, task_id: str) -> Snapshot:
         """Read a Task this service started, once, within `TIMEOUT_SECONDS`.
@@ -458,11 +485,17 @@ class TaskServer:
         await session.once(partial(cls._cancelled, created), deadline=TIMEOUT_SECONDS)
 
     @classmethod
-    async def _revise_on[TransportT: ClientTransport](
-        cls, session: Session[TransportT], original_id: str, feedback: str
-    ) -> ClientCreateTaskResult:
+    async def _listed_on[TransportT: ClientTransport](
+        cls, session: Session[TransportT]
+    ) -> list[Tool]:
+        return await session.once(cls._tools, deadline=TIMEOUT_SECONDS)
+
+    @classmethod
+    async def _call_on[TransportT: ClientTransport](
+        cls, session: Session[TransportT], name: str, arguments: dict[str, JsonValue]
+    ) -> str:
         return await session.once(
-            partial(cls._revised, original_id, feedback), deadline=TIMEOUT_SECONDS
+            partial(cls._called, name, arguments), deadline=TIMEOUT_SECONDS
         )
 
     @classmethod
@@ -496,12 +529,21 @@ class TaskServer:
         return task.create_result
 
     @staticmethod
-    async def _revised[TransportT: ClientTransport](
-        original_id: str, feedback: str, client: Client[TransportT]
-    ) -> ClientCreateTaskResult:
-        arguments = Payload.revise(original_id, feedback)
-        task = await ToolCall.start(client, REVISE_TASK, arguments)
-        return task.create_result
+    async def _tools[TransportT: ClientTransport](
+        client: Client[TransportT],
+    ) -> list[Tool]:
+        return [
+            Tool.model_validate_json(listed.model_dump_json(by_alias=False))
+            for listed in await client.list_tools()
+        ]
+
+    @staticmethod
+    async def _called[TransportT: ClientTransport](
+        name: str, arguments: dict[str, JsonValue], client: Client[TransportT]
+    ) -> str:
+        answer = await client.call_tool(name, arguments, raise_on_error=False)
+        called = _Called.model_validate(answer, from_attributes=True)
+        return " ".join(block.text for block in called.content)
 
     @staticmethod
     async def _cancelled[TransportT: ClientTransport](

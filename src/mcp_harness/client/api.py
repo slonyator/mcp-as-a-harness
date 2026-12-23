@@ -18,16 +18,15 @@ from fastmcp.client.transports import ClientTransport
 from pydantic_ai.models import Model
 
 from mcp_harness import telemetry
+from mcp_harness.client.agent import Agent
 from mcp_harness.client.broadcast import Subscribers
 from mcp_harness.client.coordination import Coordinator
 from mcp_harness.client.dependencies import HealthCheck, State
 from mcp_harness.client.gateway import TaskServer
-from mcp_harness.client.review import Reviewer
 from mcp_harness.client.routes import Events, Health, Tasks
 from mcp_harness.contract import (
     HEALTH_PATH,
     PROCESS_TASK,
-    REVISE_TASK,
     Session,
     Sleep,
     UnavailableError,
@@ -49,13 +48,13 @@ EXPECTED_OUTCOMES: Final = (
             telemetry.Outcome(name=f"MCP send {method}", raised=(TimeoutError,)),
         )
     ),
+    telemetry.Outcome(name="tools/list", code="-32001"),
+    telemetry.Outcome(name="tools/list", code="-32000"),
+    telemetry.Outcome(name="MCP send tools/list", raised=(TimeoutError,)),
     telemetry.Outcome(name="tools/call", code="-32001"),
     telemetry.Outcome(name="tools/call", code="-32000"),
     telemetry.Outcome(
         name=f"MCP send tools/call {PROCESS_TASK}", raised=(TimeoutError,)
-    ),
-    telemetry.Outcome(
-        name=f"MCP send tools/call {REVISE_TASK}", raised=(TimeoutError,)
     ),
     telemetry.Outcome(http_status=503),
 )
@@ -137,7 +136,7 @@ class App[TransportT: ClientTransport]:
         """
         self.connect = connect
         self.health = health
-        self.reviewer: Callable[[], Reviewer] = lambda: Reviewer(model)
+        self.agent: Callable[[TaskServer], Agent] = lambda server: Agent(model, server)
         self.attempts = attempts
         self.sleep = sleep
         self.subscribers = Subscribers()
@@ -174,7 +173,7 @@ class App[TransportT: ClientTransport]:
             async with Session(self.connect, attempts=self.attempts) as session:
                 task_server = TaskServer(session, sleep=self.sleep)
                 coordinator = Coordinator(
-                    task_server, self.reviewer(), self.subscribers
+                    task_server, self.agent(task_server), self.subscribers
                 )
                 async with coordinator.running():
                     logfire.info("client agent connected")
