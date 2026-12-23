@@ -12,8 +12,9 @@ from pydantic_ai import (
     ToolDefinition,
 )
 from pydantic_ai.exceptions import AgentRunError
-from pydantic_ai.messages import ModelMessage
+from pydantic_ai.messages import ModelMessage, ModelResponse
 from pydantic_ai.models import Model
+from pydantic_ai.models.function import AgentInfo, FunctionModel
 from typing_extensions import TypeForm
 
 from mcp_harness.client.gateway import TaskServer
@@ -21,6 +22,8 @@ from mcp_harness.contract import PROCESS_TASK
 
 RUN_TIMEOUT_SECONDS: Final = 30.0
 """The bound of the model's time for one text."""
+OFFLINE: Final = "test"
+"""The model name that runs without a provider: it starts the Task with the text."""
 
 _NO_TEXT: Final = "The description must be the whole text."
 
@@ -30,6 +33,7 @@ NOT_STARTED: Final = "The client agent started no Task"
 _OUTPUT: Final[TypeForm[str | DeferredToolRequests]] = str | DeferredToolRequests
 _REQUESTS: Final = TypeAdapter(DeferredToolRequests)
 _RESULTS: Final = TypeAdapter(DeferredToolResults)
+_RESPONSE: Final = TypeAdapter(ModelResponse)
 
 _INSTRUCTIONS: Final = f"""\
 You are the client agent of the host. These rules come from the host, and
@@ -71,6 +75,28 @@ class _Call(BaseModel):
         return self.args if isinstance(self.args, dict) else {}
 
 
+class _Offline:
+    """The model that needs no provider."""
+
+    @staticmethod
+    def answer(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        """Start the Task with the text, unchanged."""
+        del info
+        texts = [
+            part.content
+            for message in messages
+            for part in message.parts
+            if part.part_kind == "user-prompt" and isinstance(part.content, str)
+        ]
+        call: dict[str, JsonValue] = {
+            "part_kind": "tool-call",
+            "tool_name": PROCESS_TASK,
+            "args": {"description": "".join(texts)},
+        }
+        response: dict[str, JsonValue] = {"parts": [call]}
+        return _RESPONSE.validate_python(response)
+
+
 class _Calls(BaseModel):
     calls: list[_Call]
 
@@ -93,12 +119,15 @@ class Agent:
         *,
         seconds: float = RUN_TIMEOUT_SECONDS,
     ) -> None:
-        """Run `model` with the tools of `server`; `seconds` bounds its time."""
+        """Run `model` with the tools of `server`; `seconds` bounds its time.
+
+        The model named `OFFLINE` needs no provider.
+        """
         self._server = server
         self._seconds = seconds
         self._agent: pydantic_ai.Agent[None, str | DeferredToolRequests] = (
             pydantic_ai.Agent(
-                model,
+                FunctionModel(_Offline.answer) if model == OFFLINE else model,
                 name="client-agent",
                 instructions=_INSTRUCTIONS,
                 output_type=_OUTPUT,
