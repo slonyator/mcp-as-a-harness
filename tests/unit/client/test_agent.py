@@ -5,7 +5,7 @@ from contextlib import asynccontextmanager
 import pytest
 from fastmcp import FastMCP
 from logfire.testing import CaptureLogfire
-from pydantic_ai.exceptions import ModelHTTPError, UsageLimitExceeded
+from pydantic_ai.exceptions import ModelHTTPError, UsageLimitExceeded, UserError
 from pydantic_ai.messages import ModelMessage, ModelResponse
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
@@ -34,6 +34,7 @@ from tests.conftest import EVENT_TIMEOUT, connect, requester
 from tests.spans import logs
 from tests.support.client import (
     ScriptedStart,
+    calls_sharing_an_id,
     raw_tool_call,
     text_reply,
     tool_calls,
@@ -251,6 +252,22 @@ class TestStart:
         assert str(raised.value) == NOT_STARTED
         assert isinstance(raised.value.__cause__, UsageLimitExceeded)
         assert len(scripted.prompts) == REQUEST_LIMIT
+        assert logs(capfire, CREATED) == []
+
+    @pytest.mark.asyncio
+    async def test_calls_that_share_an_id_are_not_started(
+        self, capfire: CaptureLogfire
+    ) -> None:
+        shared = calls_sharing_an_id(
+            (PROCESS_TASK, Payload.process("Other text.")),
+            ("unlisted_tool", {}),
+        )
+        async with serving() as (_, server):
+            with pytest.raises(NotStartedError) as raised:
+                _ = await Agent(ScriptedStart([shared]).model, server).start(TEXT)
+
+        assert str(raised.value) == NOT_STARTED
+        assert isinstance(raised.value.__cause__, UserError)
         assert logs(capfire, CREATED) == []
 
     @pytest.mark.asyncio

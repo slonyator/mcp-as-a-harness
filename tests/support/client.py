@@ -205,6 +205,21 @@ def raw_tool_call(tool_name: str, arguments: str) -> ModelResponse:
     return RESPONSE.validate_python(response)
 
 
+def calls_sharing_an_id(*calls: tuple[str, Mapping[str, JsonValue]]) -> ModelResponse:
+    """One response whose calls, each a tool name and its arguments, share one id."""
+    parts: list[JsonValue] = [
+        {
+            "part_kind": "tool-call",
+            "tool_name": tool_name,
+            "args": dict(arguments),
+            "tool_call_id": "shared",
+        }
+        for tool_name, arguments in calls
+    ]
+    response: dict[str, JsonValue] = {"parts": parts}
+    return RESPONSE.validate_python(response)
+
+
 def tool_returns(message: ModelMessage) -> list[str]:
     """The text of every tool return a request carries, in order."""
     return [

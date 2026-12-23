@@ -51,6 +51,7 @@ from tests.support.client import (
     WARN,
     FastPolls,
     ScriptedStart,
+    calls_sharing_an_id,
     http_health,
     instrumentation_undone,
     logged_task_ids,
@@ -448,6 +449,24 @@ async def test_a_model_that_keeps_changing_the_text_gets_502_within_the_request_
         "detail": "The client agent started no Task"
     }
     assert len(scripted.prompts) == REQUEST_LIMIT
+    assert logs(capfire, CREATED) == []
+
+
+async def test_calls_that_share_an_id_get_502_and_start_no_task(
+    capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    server = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
+    app = server.http_app(path="/mcp")
+    shared = calls_sharing_an_id(
+        (PROCESS_TASK, Payload.process("Other text.")),
+        ("unlisted_tool", {}),
+    )
+    async with started(app, ScriptedStart([shared]).model, monkeypatch) as (_, served):
+        response, _ = await timed_post(served)
+    assert response.status_code == 502
+    assert STRINGS.validate_json(response.content) == {
+        "detail": "The client agent started no Task"
+    }
     assert logs(capfire, CREATED) == []
 
 
