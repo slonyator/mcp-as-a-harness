@@ -48,8 +48,12 @@ class WorkerRole(ClientExtension):
 class TaskResult(BaseModel):
     """The processed output of a task."""
 
-    summary: NonEmptyStr
-    keywords: list[NonEmptyStr] = Field(min_length=3, max_length=3)
+    summary: NonEmptyStr = Field(description="One sentence that summarizes the text.")
+    keywords: list[NonEmptyStr] = Field(
+        min_length=3,
+        max_length=3,
+        description="Exactly three keywords for the text.",
+    )
 
 
 class _ToolOutcome(BaseModel):

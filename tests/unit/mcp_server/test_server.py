@@ -162,6 +162,10 @@ class OutputSchema(BaseModel):
     properties: dict[str, JsonValue]
 
 
+class InputListing(BaseModel):
+    input_schema: dict[str, JsonValue]
+
+
 class Listing(BaseModel):
     description: str
     input_schema: dict[str, JsonValue]
@@ -286,12 +290,17 @@ class TestCreate:
         assert listing.output_schema.type == "object"
         assert listing.output_schema.required == {"summary", "keywords"}
         assert listing.output_schema.properties == {
-            "summary": {"type": "string", "minLength": 1},
+            "summary": {
+                "type": "string",
+                "minLength": 1,
+                "description": "One sentence that summarizes the text.",
+            },
             "keywords": {
                 "type": "array",
                 "items": {"type": "string", "minLength": 1},
                 "minItems": 3,
                 "maxItems": 3,
+                "description": "Exactly three keywords for the text.",
             },
         }
 
@@ -300,13 +309,14 @@ class TestCreate:
         async with connect(Instance.create()) as client:
             tools = await client.list_tools()
 
-        undescribed = {
-            tool.name: undescribed_properties(
-                Listing.model_validate(tool, from_attributes=True).input_schema
-            )
+        listings = {
+            tool.name: InputListing.model_validate(tool, from_attributes=True)
             for tool in tools
         }
-        assert undescribed == {tool.name: [] for tool in tools}
+        assert {
+            name: undescribed_properties(each.input_schema)
+            for name, each in listings.items()
+        } == {name: [] for name in listings}
 
     @pytest.mark.asyncio
     async def test_offers_the_created_and_the_ending_events(self) -> None:
