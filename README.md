@@ -16,7 +16,8 @@ flowchart LR
 
 - **`client-agent`** is a FastAPI app with one PydanticAI agent, wired to every
   tool the MCP server lists. Per `POST /tasks` its model starts one
-  `analyze_text` MCP Task for the posted text. The service follows every Task
+  `analyze_text` MCP Task for the posted text, or one `translate_text` Task
+  when the text asks for a translation. The service follows every Task
   it starts to its end, woken by the ending events and polling `tasks/get` as
   fallback. One outcome per text is streamed to `/events`.
 - **`mcp-server`** runs `analyze_text` as an MCP Task in an in-memory Docket
