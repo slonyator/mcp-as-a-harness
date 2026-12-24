@@ -542,4 +542,13 @@ class Instance:
             """Fail a waiting task with a message."""
             return waiters.hand_back(task_id, FAIL_TASK, message, claimant)
 
-        _ = mcp.tool(fail_task, run_in_thread=False)
+        _ = mcp.tool(
+            fail_task,
+            run_in_thread=False,
+            annotations=ToolAnnotations(
+                read_only_hint=False,
+                destructive_hint=True,
+                idempotent_hint=False,
+                open_world_hint=False,
+            ),
+        )
