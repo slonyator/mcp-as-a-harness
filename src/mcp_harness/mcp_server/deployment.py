@@ -27,6 +27,7 @@ STOPPING_KEY: Final = "mcp_harness.stopping"
 STOPPING_TEXT: Final = "the server is stopping"
 _OBJECT: Final = TypeAdapter(dict[str, JsonValue])
 _SSE_LINE_END: Final = re.compile(rb"\r\n|\r|\n")
+_SSE_BOUNDARY: Final = re.compile(rb"(?>\r\n|\r|\n){2}")
 
 
 @final
@@ -145,10 +146,11 @@ class _Call:
         self._receive = receive
         self._send = send
         self._stopping = stopping
-        self._body = b""
+        self._body = bytearray()
+        self._call_id: JsonValue = None
         self._events = False
         self._answered = False
-        self._pending = b""
+        self._pending = bytearray()
 
     async def receive(self) -> Message:
         """The client's next message, noting the request body."""
@@ -162,72 +164,78 @@ class _Call:
         kind = cast("str", message["type"])
         if kind == "http.response.start":
             headers = Headers(raw=cast("list[tuple[bytes, bytes]]", message["headers"]))
-            self._events = headers.get("content-type", "").startswith(
-                "text/event-stream"
+            self._events = (
+                headers.get("content-type", "").startswith("text/event-stream")
+                and self._noting_the_call()
             )
-        else:
-            chunk = cast("bytes", message.get("body", b""))
-            more = cast("bool", message.get("more_body", False))
-            self._answered = self._answered or self._answers(chunk, final=not more)
-            if (
-                not more
-                and self._events
-                and not self._answered
-                and self._stopping.is_set()
-            ):
-                await self._end_with_the_stop(chunk)
-                return
+        elif self._events:
+            await self._send_events(message)
+            return
         await self._send(message)
 
-    async def _end_with_the_stop(self, chunk: bytes) -> None:
-        if chunk:
-            body: Message = {
+    def _noting_the_call(self) -> bool:
+        try:
+            request = _OBJECT.validate_json(self._body)
+        except ValidationError:
+            return False
+        finally:
+            self._body.clear()
+        if request.get("method") != "tools/call":
+            return False
+        self._call_id = request.get("id")
+        return self._call_id is not None
+
+    async def _send_events(self, message: Message) -> None:
+        more = cast("bool", message.get("more_body", False))
+        before = len(self._pending)
+        self._pending += cast("bytes", message.get("body", b""))
+        cut = self._complete_events(before)
+        complete = bytes(self._pending[:cut])
+        del self._pending[:cut]
+        self._answered = self._answered or self._answers(complete)
+        if more:
+            await self._forward(complete, more_body=True)
+            return
+        tail = bytes(self._pending)
+        self._pending.clear()
+        self._answered = self._answered or self._answers(tail)
+        if not self._answered and self._stopping.is_set():
+            await self._forward(complete, more_body=True)
+            await self._answer_the_stop()
+            await self._forward(b"", more_body=False)
+            return
+        await self._forward(complete + tail, more_body=False)
+
+    async def _forward(self, body: bytes, *, more_body: bool) -> None:
+        if body or not more_body:
+            event: Message = {
                 "type": "http.response.body",
-                "body": chunk,
-                "more_body": True,
+                "body": body,
+                "more_body": more_body,
             }
-            await self._send(body)
-        await self._answer_the_stop()
-        last: Message = {"type": "http.response.body", "body": b"", "more_body": False}
-        await self._send(last)
+            await self._send(event)
+
+    def _complete_events(self, searched: int) -> int:
+        end = 0
+        for boundary in _SSE_BOUNDARY.finditer(self._pending, max(0, searched - 3)):
+            end = boundary.end()
+        return end
 
     async def _answer_the_stop(self) -> None:
-        request = self._request()
-        if request is None:
-            return
         error = {
             "content": [{"type": "text", "text": STOPPING_TEXT}],
             "isError": True,
         }
-        answer = {"jsonrpc": "2.0", "id": request["id"], "result": error}
-        ends_line = b"\r\n\r\n" if self._pending else b""
-        data = (
-            ends_line + f"event: message\r\ndata: {json.dumps(answer)}\r\n\r\n".encode()
-        )
-        event: Message = {"type": "http.response.body", "body": data, "more_body": True}
-        await self._send(event)
+        answer = {"jsonrpc": "2.0", "id": self._call_id, "result": error}
+        data = f"event: message\r\ndata: {json.dumps(answer)}\r\n\r\n".encode()
+        await self._forward(data, more_body=True)
         self._answered = True
 
-    def _request(self) -> dict[str, JsonValue] | None:
-        try:
-            request = _OBJECT.validate_json(self._body)
-        except ValidationError:
-            return None
-        if request.get("method") != "tools/call" or request.get("id") is None:
-            return None
-        return request
-
-    def _answers(self, chunk: bytes, *, final: bool) -> bool:
-        request = self._request()
-        if request is None:
-            return False
-        *lines, self._pending = _SSE_LINE_END.split(self._pending + chunk)
-        if final:
-            lines.append(self._pending)
+    def _answers(self, events: bytes) -> bool:
         return any(
-            message.get("id") == request["id"]
+            message.get("id") == self._call_id
             and ("result" in message or "error" in message)
-            for message in self._messages(lines)
+            for message in self._messages(_SSE_LINE_END.split(events))
         )
 
     @staticmethod
