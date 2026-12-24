@@ -25,7 +25,7 @@ In this project, agents sit on both sides of the workflow. The **requesting agen
 
 Here’s how the requesting agent uses MCP to discover tools and manage tasks.
 
-| What the requesting service does | MCP call |
+| What the requesting agent does | MCP call |
 | --- | --- |
 | Discover the tools available to this session | `tools/list` |
 | Start the analysis as an **MCP Task** | `tools/call` with `analyze_text` |
@@ -36,15 +36,15 @@ What I like about this setup is that the same tool also works without the Tasks 
 
 ### The MCP server
 
-The server coordinates the work. It gives the requesting service a task ID and uses **events** to keep both sides informed.
+The server coordinates the work. It gives the requesting agent a task ID and uses **events** to keep both sides informed.
 
 | Event | Who listens | What happens next |
 | --- | --- | --- |
 | `work.available` | Workers | Each receives the ID and description and can ask to take the job. |
-| `work.completed` or `work.failed` | Requesting service | It fetches the outcome using the task ID. |
-| `work.cancelled` | Requesting service and workers | The service checks the final status. The worker handling the task stops if it can. |
+| `work.completed` or `work.failed` | Requesting agent | It fetches the outcome using the task ID. |
+| `work.cancelled` | Requesting agent and workers | The requesting agent checks the final status. The worker handling the task stops if it can. |
 
-The event tells the requesting service *when to check*. The task holds the result. The service also polls periodically, so it can finish even if it misses an event.
+The requesting agent checks the task’s status with `tasks/get` as soon as it receives an ending event. It also polls periodically in case it misses the event.
 
 ### The worker agents
 
@@ -55,8 +55,8 @@ Each worker asks the server to reserve the job for it. The server grants only on
 | Worker tool | What the worker sends | What the server does |
 | --- | --- | --- |
 | `claim_work` | Task ID and worker ID | Grants one worker the right to process the task. |
-| `submit_result` | Both IDs and the result | Makes the result available to the requesting service. |
-| `report_failure` | Both IDs and an error message | Records the failure so the requesting service can see what went wrong. |
+| `submit_result` | Both IDs and the result | Makes the result available to the requesting agent. |
+| `report_failure` | Both IDs and an error message | Records the failure so the requesting agent can see what went wrong. |
 
 Only the worker with the claim runs a model. It lists the **skills** on the server, selects one, reads its instructions, and does the work. It then calls either `submit_result` or `report_failure`. The other workers stay available for the next job.
 
