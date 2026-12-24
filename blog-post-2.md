@@ -85,17 +85,15 @@ The screenshots below are cut from Logfire’s live view of that run, one per st
 
 ### 1. The requesting agent discovers the tools
 
-The request starts with `tools/list`. The server answers with `analyze_text` only, because this session never declared itself a worker. Then the model decides what to do with the text.
+The request starts with `tools/list`. The server logs what it answered in the `tools listed` row. I selected that row on the left, and its details on the right show the arguments of the log: one tool, `analyze_text`, and nothing else, because this session never declared itself a worker. Then the model decides what to do with the text.
 
-The `tools/list` rows don’t record what the server answered. The model call right below them does. I selected the `chat` row on the left, and its details on the right show the tools the model was offered. There is exactly one. The three worker tools aren’t there.
-
-![Logfire live view. On the left, the requesting agent sends tools/list, the MCP server answers, and the agent’s model runs. On the right, the details of the selected model call show one available tool, analyze_text.](logfire-1-discover.png)
+![Logfire live view. On the left, the requesting agent sends tools/list and the MCP server logs the tools it listed. On the right, the details of that log show a single tool, analyze_text.](logfire-1-discover.png)
 
 ### 2. The tool call becomes a task
 
-The model calls `analyze_text`. The server queues it as a task and logs `task created`. That’s the moment it publishes `work.available`. The call itself returns within milliseconds, while the task keeps running on the server for almost four seconds.
+The model calls `analyze_text`. The server queues it as a task and logs `task created`. That’s the moment it publishes `work.available`. The call itself returns within milliseconds, while the task keeps running on the server for about five seconds.
 
-![The requesting agent calls analyze_text. On the MCP server the call is queued, the task is created, and four seconds later it ends.](logfire-2-start-task.png)
+![The requesting agent calls analyze_text. On the MCP server the call is queued, the task is created, and five seconds later it ends.](logfire-2-start-task.png)
 
 ### 3. The worker claims the task
 
@@ -115,9 +113,13 @@ With the skill loaded, the worker’s model writes the summary and the keywords.
 
 ![The worker’s model runs, then the worker calls submit_result and the MCP server marks the task completed.](logfire-5-submit.png)
 
+Right after submitting, the worker’s MCP client lists the tools again. Compare the details of its `tools listed` row with the ones from step 1. Same server, same request, but this session declared itself a worker, so it gets four tools instead of one.
+
+![Logfire live view. On the left, the worker’s trace with the tools listed row selected. On the right, the details of that log show four tools: analyze_text, claim_work, submit_result and report_failure.](logfire-5-worker-tools.png)
+
 ### 6. The requesting agent fetches the result
 
-The requesting agent has been waiting on the task ID since step 2. It checked once with `tasks/get` right after the start. Four seconds later the ending event wakes it up, it calls `tasks/get` again, and this time the result is there.
+The requesting agent has been waiting on the task ID since step 2. It checked once with `tasks/get` right after the start. Five seconds later the ending event wakes it up, it calls `tasks/get` again and reads the result.
 
 ![The requesting agent waits on the task, checks it once with tasks/get, is woken by the ending event and reads the result with a second tasks/get.](logfire-6-result.png)
 
