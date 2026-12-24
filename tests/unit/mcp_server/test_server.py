@@ -162,10 +162,25 @@ class OutputSchema(BaseModel):
     properties: dict[str, JsonValue]
 
 
+class InputListing(BaseModel):
+    input_schema: dict[str, JsonValue]
+
+
 class Listing(BaseModel):
     description: str
     input_schema: dict[str, JsonValue]
     output_schema: OutputSchema
+
+
+def undescribed_properties(schema: dict[str, JsonValue]) -> list[str]:
+    properties = schema.get("properties")
+    if not isinstance(properties, dict):
+        return []
+    return [
+        name
+        for name, each in properties.items()
+        if not isinstance(each, dict) or each.get("description") in (None, "")
+    ]
 
 
 def skills_client() -> Client[FastMCPTransport]:
@@ -275,14 +290,33 @@ class TestCreate:
         assert listing.output_schema.type == "object"
         assert listing.output_schema.required == {"summary", "keywords"}
         assert listing.output_schema.properties == {
-            "summary": {"type": "string", "minLength": 1},
+            "summary": {
+                "type": "string",
+                "minLength": 1,
+                "description": "One sentence that summarizes the text.",
+            },
             "keywords": {
                 "type": "array",
                 "items": {"type": "string", "minLength": 1},
                 "minItems": 3,
                 "maxItems": 3,
+                "description": "Exactly three keywords for the text.",
             },
         }
+
+    @pytest.mark.asyncio
+    async def test_describes_every_parameter_of_every_tool(self) -> None:
+        async with connect(Instance.create()) as client:
+            tools = await client.list_tools()
+
+        listings = {
+            tool.name: InputListing.model_validate(tool, from_attributes=True)
+            for tool in tools
+        }
+        assert {
+            name: undescribed_properties(each.input_schema)
+            for name, each in listings.items()
+        } == {name: [] for name in listings}
 
     @pytest.mark.asyncio
     async def test_offers_the_created_and_the_ending_events(self) -> None:
