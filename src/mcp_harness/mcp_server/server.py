@@ -70,6 +70,16 @@ TASK_SLOTS: Final = 10
 SOURCE_TEXT: Final = (
     "The full source text to process, not a shortened version or a reference to it."
 )
+TASK_ID: Final = "The id of the task, carried by its task.created event."
+CLAIMANT: Final = (
+    "The worker's own id, the same on every call. On a hand-back it must be the "
+    "id that claimed the task."
+)
+OPTIONAL_CLAIMANT: Final = (
+    f"{CLAIMANT} It may be omitted only for a task nobody has claimed."
+)
+RESULT_OUTPUT: Final = "The processed output: one summary sentence and three keywords."
+FAILURE_MESSAGE: Final = "Why the task failed."
 
 
 @dataclass(slots=True)
@@ -467,7 +477,10 @@ class Instance:
 
     @staticmethod
     def _add_claim_tool(mcp: FastMCP[None], waiters: Waiters) -> None:
-        def claim_task(task_id: str, claimant: NonEmptyStr) -> TaskClaim:
+        def claim_task(
+            task_id: Annotated[str, Field(description=TASK_ID)],
+            claimant: Annotated[NonEmptyStr, Field(description=CLAIMANT)],
+        ) -> TaskClaim:
             """Claim a waiting task for one worker before processing it.
 
             `claimant` is the worker's own id, unique to it and the same on every
@@ -480,7 +493,11 @@ class Instance:
     @staticmethod
     def _add_complete_tool(mcp: FastMCP[None], waiters: Waiters) -> None:
         def complete_task(
-            task_id: str, result: TaskResult, claimant: NonEmptyStr | None = None
+            task_id: Annotated[str, Field(description=TASK_ID)],
+            result: Annotated[TaskResult, Field(description=RESULT_OUTPUT)],
+            claimant: Annotated[
+                NonEmptyStr | None, Field(description=OPTIONAL_CLAIMANT)
+            ] = None,
         ) -> ToolResult:
             """Hand a result to a waiting task."""
             return waiters.hand_back(task_id, COMPLETE_TASK, result, claimant)
@@ -490,7 +507,11 @@ class Instance:
     @staticmethod
     def _add_fail_tool(mcp: FastMCP[None], waiters: Waiters) -> None:
         def fail_task(
-            task_id: str, message: NonEmptyStr, claimant: NonEmptyStr | None = None
+            task_id: Annotated[str, Field(description=TASK_ID)],
+            message: Annotated[NonEmptyStr, Field(description=FAILURE_MESSAGE)],
+            claimant: Annotated[
+                NonEmptyStr | None, Field(description=OPTIONAL_CLAIMANT)
+            ] = None,
         ) -> ToolResult:
             """Fail a waiting task with a message."""
             return waiters.hand_back(task_id, FAIL_TASK, message, claimant)

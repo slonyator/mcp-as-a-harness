@@ -168,6 +168,17 @@ class Listing(BaseModel):
     output_schema: OutputSchema
 
 
+def undescribed_properties(schema: dict[str, JsonValue]) -> list[str]:
+    properties = schema.get("properties")
+    if not isinstance(properties, dict):
+        return []
+    return [
+        name
+        for name, each in properties.items()
+        if not isinstance(each, dict) or each.get("description") in (None, "")
+    ]
+
+
 def skills_client() -> Client[FastMCPTransport]:
     extensions = [EventsClientExtension(), SkillsClientExtension()]
     return Client(FastMCPTransport(Instance.create()), extensions=extensions)
@@ -283,6 +294,19 @@ class TestCreate:
                 "maxItems": 3,
             },
         }
+
+    @pytest.mark.asyncio
+    async def test_describes_every_parameter_of_every_tool(self) -> None:
+        async with connect(Instance.create()) as client:
+            tools = await client.list_tools()
+
+        undescribed = {
+            tool.name: undescribed_properties(
+                Listing.model_validate(tool, from_attributes=True).input_schema
+            )
+            for tool in tools
+        }
+        assert undescribed == {tool.name: [] for tool in tools}
 
     @pytest.mark.asyncio
     async def test_offers_the_created_and_the_ending_events(self) -> None:
