@@ -198,6 +198,29 @@ class TestCreate:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
+        ("worker", "tools"),
+        [
+            (False, [ANALYZE_TEXT]),
+            (True, [ANALYZE_TEXT, CLAIM_WORK, SUBMIT_RESULT, REPORT_FAILURE]),
+        ],
+        ids=["no worker", "worker"],
+    )
+    async def test_logs_the_tools_it_lists_to_a_session(
+        self, capfire: CaptureLogfire, *, worker: bool, tools: list[str]
+    ) -> None:
+        session = connect if worker else requester
+        async with session(Instance.create()) as client:
+            _ = await client.list_tools()
+
+        [listed] = logs(capfire, "tools listed {tools}")
+        attributes = listed.attributes or {}
+        names = TypeAdapter(list[str]).validate_json(str(attributes.get("tools")))
+        assert names == tools
+        assert attributes.get("logfire.level_num") == INFO
+        assert descends_from(capfire, listed, server_span(capfire, "tools/list"))
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
         "tool", [CLAIM_WORK, SUBMIT_RESULT, REPORT_FAILURE], ids=str
     )
     async def test_a_worker_tool_leaves_the_task_of_a_client_that_is_no_worker_alone(
@@ -383,7 +406,9 @@ class TestCreate:
         """A future is resolved only on the thread that runs its loop."""
         resolving_threads: list[int] = []
 
-        def record_thread(text: str, *, task_id: str, **_: str) -> None:
+        def record_thread(
+            text: str, *, task_id: str = "", **_: str | list[str]
+        ) -> None:
             if text in ("task claimed {task_id}", message) and task_id:
                 resolving_threads.append(threading.get_ident())
 

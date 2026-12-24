@@ -13,6 +13,7 @@ from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.trace import SpanKind
 
 from mcp_harness.contract import (
+    ANALYZE_TEXT,
     CLAIM_WORK,
     REPORT_FAILURE,
     SUBMIT_RESULT,
@@ -45,6 +46,7 @@ INFO: Final = "9"
 CLAIMED: Final = "task claimed {task_id}"
 REFUSED: Final = "task claim refused {task_id}"
 _HAND_BACK_REFUSED: Final = "hand-back refused {task_id}"
+_LISTED: Final = "tools listed {tools}"
 
 
 @final
@@ -246,6 +248,7 @@ async def test_a_session_that_is_no_worker_is_refused_a_worker_tool_over_http(
             REPORT_FAILURE: Payload.fail(task.task_id, "intruded"),
         }[tool]
         listed = await requester.list_tools()
+        _ = await worker.list_tools()
         refusal = await requester.call_tool(tool, arguments, raise_on_error=False)
         claimed = await claim(worker, task.task_id, "worker")
         accepted = await hand_back(worker, task.task_id, claimant="worker")
@@ -254,6 +257,12 @@ async def test_a_session_that_is_no_worker_is_refused_a_worker_tool_over_http(
     [refused] = logs(capfire, "worker tool refused {tool}")
     [rejected] = error_records(capfire)
     assert tool not in [each.name for each in listed]
+    assert {
+        str((each.attributes or {}).get("tools")) for each in logs(capfire, _LISTED)
+    } == {
+        f'["{ANALYZE_TEXT}"]',
+        f'["{ANALYZE_TEXT}","{CLAIM_WORK}","{SUBMIT_RESULT}","{REPORT_FAILURE}"]',
+    }
     assert refusal.is_error is True
     assert text_of(refusal) == f"{tool} is for workers only"
     assert (refused.attributes or {}).get("tool") == tool

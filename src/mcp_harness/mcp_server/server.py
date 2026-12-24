@@ -378,11 +378,16 @@ class WorkersOnly(Middleware):
         context: MiddlewareContext[ListToolsRequest],
         call_next: CallNext[ListToolsRequest, Sequence[Tool]],
     ) -> Sequence[Tool]:
-        """List the worker tools to a worker only."""
+        """List the worker tools to a worker only, and log the tools listed."""
         tools = await call_next(context)
-        if self._is_worker(context):
-            return tools
-        return [tool for tool in tools if tool.name not in WORKER_TOOLS]
+        listed = (
+            tools
+            if self._is_worker(context)
+            else [tool for tool in tools if tool.name not in WORKER_TOOLS]
+        )
+        names: list[str] = [tool.name for tool in listed]
+        logfire.info("tools listed {tools}", tools=names)
+        return listed
 
     @override
     async def on_call_tool(
