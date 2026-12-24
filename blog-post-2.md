@@ -19,6 +19,8 @@ We usually think of agents as consumers of MCP tools. But what if other agents d
 
 In this project, agents sit on both sides of the workflow. The **requesting agent** calls a tool. The **worker agents** listen for work and use the same server’s tools to send back results. From the protocol’s perspective, **they’re all MCP clients.**
 
+Being the same kind of client doesn’t mean seeing the same tools. An MCP server can expose a different set of tools to each session. Here, a worker declares its role when it connects, and only then does the server list the tools for handing work back. The requesting agent never sees them.
+
 I built the harness so that skill selection happens in the background. The requesting agent doesn’t even need to know which skills are available. MCP leaves that choice to the application.
 
 ![The requesting agent calls a tool on the MCP server. Worker agents receive an event and return the result through that same server.](mcp-agent-roles.svg)
@@ -56,7 +58,7 @@ Each worker subscribes to `work.available` **event**. The event carries the task
 
 Once a worker claims a task, it asks the MCP server which **skills** are available, picks one based on the task description, and loads it on the fly.
 
-The server exposes three additional tools to workers. They use the same task ID throughout.
+This is where the per-session tool list from the beginning comes in. Because the worker declared its role, the server exposes three additional tools to it, and refuses them to any other session. They use the same task ID throughout.
 
 | Worker tool | What the worker sends | What the server does |
 | --- | --- | --- |
@@ -64,4 +66,59 @@ The server exposes three additional tools to workers. They use the same task ID 
 | `submit_result` | Both IDs and the result | Makes the result available to the requesting agent. |
 | `report_failure` | Both IDs and an error message | Records the failure so the requesting agent can see what went wrong. |
 
-The requesting agent never has to choose a worker, and the server never has to call an agent. Let’s follow a request through Logfire to see how that plays out.
+The requesting agent never has to choose a worker, and the server never has to call an agent.
+
+## Following one request through Logfire
+
+Let’s see how that plays out. I sent one sentence to the requesting agent and asked for a summary: *“MCP lets agents share tools, events and skills.”* To keep the trace short, I ran a single worker.
+
+Here’s what should happen, in order:
+
+1. The requesting agent asks the server which tools it has.
+2. It calls `analyze_text` as an **MCP Task**, and the server announces the work.
+3. The worker claims the task.
+4. The worker picks a **skill** and loads it.
+5. The worker does the work and submits the result.
+6. The server announces the end, and the requesting agent fetches the result.
+
+The screenshots below are cut from Logfire’s live view of that run, one per step. The coloured label on each row names the service that recorded it: `client-agent` is the requesting agent, `server-agent` is the worker, and `mcp-server` is the server between them. Watch for the `mcp-server` rows. They sit under every call an agent makes.
+
+### 1. The requesting agent discovers the tools
+
+The request starts with `tools/list`. The server answers with `analyze_text` only, because this session never declared itself a worker. Then the model decides what to do with the text.
+
+The `tools/list` rows don’t record what the server answered. The model call right below them does. I selected the `chat` row on the left, and its details on the right show the tools the model was offered. There is exactly one. The three worker tools aren’t there.
+
+![Logfire live view. On the left, the requesting agent sends tools/list, the MCP server answers, and the agent’s model runs. On the right, the details of the selected model call show one available tool, analyze_text.](logfire-1-discover.png)
+
+### 2. The tool call becomes a task
+
+The model calls `analyze_text`. The server queues it as a task and logs `task created`. That’s the moment it publishes `work.available`. The call itself returns within milliseconds, while the task keeps running on the server for almost four seconds.
+
+![The requesting agent calls analyze_text. On the MCP server the call is queued, the task is created, and four seconds later it ends.](logfire-2-start-task.png)
+
+### 3. The worker claims the task
+
+The worker receives the **event** and calls `claim_work` with the task ID from the event. The server logs `task claimed`. With two workers, the second one would get a refusal here and move on.
+
+![The worker calls claim_work, the MCP server grants the claim, and the worker logs the work.available event it received.](logfire-3-claim.png)
+
+### 4. The worker picks a skill
+
+The worker asks the server for its **skills**, and its model picks `task-processing` from the list. It then fetches the skill and reads its instructions. Each of those three requests shows up as an `mcp-server` row.
+
+![The worker lists the skills on the MCP server, its model selects task-processing, and the worker fetches and reads that skill.](logfire-4-skill.png)
+
+### 5. The worker submits the result
+
+With the skill loaded, the worker’s model writes the summary and the keywords. The worker hands them back through `submit_result`, and the server logs `task completed`.
+
+![The worker’s model runs, then the worker calls submit_result and the MCP server marks the task completed.](logfire-5-submit.png)
+
+### 6. The requesting agent fetches the result
+
+The requesting agent has been waiting on the task ID since step 2. It checked once with `tasks/get` right after the start. Four seconds later the ending event wakes it up, it calls `tasks/get` again, and this time the result is there.
+
+![The requesting agent waits on the task, checks it once with tasks/get, is woken by the ending event and reads the result with a second tasks/get.](logfire-6-result.png)
+
+The two agents never appear in the same call. Every row that crosses a service boundary goes through `mcp-server`.
