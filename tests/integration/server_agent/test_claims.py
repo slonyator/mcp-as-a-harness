@@ -125,8 +125,7 @@ async def test_two_workers_run_the_model_once_per_task(
     assert attributes(skipped)["claimant"] == refused
     assert attributes(skipped)["logfire.level_num"] == INFO
     assert len(logs(capfire, "event received {event_type} {task_id}")) == 1
-    assert len(finished(capfire, "invoke_agent skill_selector")) == 1
-    assert len(finished(capfire, "invoke_agent agent")) == 1
+    assert len(finished(capfire, "invoke_agent worker-agent")) == 2
     assert descends_from(capfire, skipped, root_skip)
     assert not descends_from(capfire, skipped, root_run)
     assert error_records(capfire) == []

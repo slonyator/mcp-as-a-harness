@@ -65,8 +65,8 @@ _SELECTION_POLICY: Final = (
 class Worker:
     """Runs a model over a task under a fixed host policy.
 
-    The model selects the skill of each run from the metadata the server lists,
-    and the skill's guidance arrives with the run.
+    One agent runs twice for a task: it selects the skill from the metadata the
+    server lists, then processes the task with that skill's guidance.
     """
 
     def __init__(
@@ -76,11 +76,8 @@ class Worker:
         server: str,
         call_seconds: float = CALL_TIMEOUT_SECONDS,
     ) -> None:
-        """Wrap the agent that selects a skill and the one that returns a result."""
-        self._selector = Agent(
-            model, name="skill_selector", instructions=_SELECTION_POLICY
-        )
-        self._agent = Agent(model, output_type=TaskResult, instructions=_HOST_POLICY)
+        """Wrap the one agent that selects a skill and then returns a result."""
+        self._agent = Agent(model, name="worker-agent")
         self._server = server
         self._call_seconds = call_seconds
         self._claimant = str(uuid.uuid4())
@@ -201,7 +198,11 @@ class Worker:
             with logfire.span("agent run {task_id}", task_id=task_id):
                 run = await self._agent.run(
                     created.description,
-                    instructions=f"Server: {self._server}\nURI: {uri}\n\n{body}",
+                    output_type=TaskResult,
+                    instructions=(
+                        f"{_HOST_POLICY}\n\n"
+                        f"Server: {self._server}\nURI: {uri}\n\n{body}"
+                    ),
                 )
         except TASK_ERRORS as error:
             logfire.exception("task failed {task_id}", task_id=task_id)
@@ -228,8 +229,8 @@ class Worker:
             raise ValueError(msg)
         with logfire.span("skill selection {task_id}", task_id=task_id):
             options = [self._option(skill) for skill in skills]
-            run: AgentRunResult[str] = await self._selector.run(
-                description, output_type=options
+            run: AgentRunResult[str] = await self._agent.run(
+                description, output_type=options, instructions=_SELECTION_POLICY
             )
         return run.output
 

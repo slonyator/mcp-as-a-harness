@@ -75,7 +75,11 @@ RETRY_SECONDS: Final = 0.05
 INTRUDER: Final = "intruder"
 GRANTED: Final[dict[str, JsonValue]] = {"outcome": "granted"}
 EARLIER: Final = TaskResult(summary="Done earlier.", keywords=["x", "y", "z"])
-RUN_SPANS: Final = ("agent run {task_id}", "invoke_agent agent", "chat function:")
+RUN_SPANS: Final = (
+    "agent run {task_id}",
+    "invoke_agent worker-agent",
+    "chat function:",
+)
 COMPLETE: Final = "tools/call submit_result"
 SEND_COMPLETE: Final = "MCP send tools/call submit_result"
 
@@ -276,7 +280,7 @@ async def test_a_failed_selection_is_one_error_and_the_next_task_succeeds(
     ]
     [agent_span] = [
         span
-        for span in finished(capfire, "invoke_agent skill_selector")
+        for span in finished(capfire, "invoke_agent worker-agent")
         if descends_from(capfire, span, selecting)
     ]
     [chat] = [
