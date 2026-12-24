@@ -35,7 +35,12 @@ from fastmcp_tasks.context import get_task_context, get_task_scope
 from fastmcp_tasks.handlers import tasks_get
 from fastmcp_tasks.keys import build_task_key
 from fastmcp_tasks.models import CreateTaskResult
-from mcp.types import INVALID_PARAMS, CallToolRequestParams, ListToolsRequest
+from mcp.types import (
+    INVALID_PARAMS,
+    CallToolRequestParams,
+    ListToolsRequest,
+    ToolAnnotations,
+)
 from pydantic import Field, JsonValue
 from starlette.requests import Request
 from starlette.types import Message
@@ -473,6 +478,9 @@ class Instance:
             process_task,
             task=TaskConfig(mode="optional"),
             output_schema=Instance._result_schema(),
+            annotations=ToolAnnotations(
+                read_only_hint=False, destructive_hint=False, open_world_hint=False
+            ),
         )
 
     @staticmethod

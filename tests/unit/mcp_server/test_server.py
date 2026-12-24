@@ -3,7 +3,7 @@ import threading
 from collections import defaultdict
 from datetime import datetime
 from functools import partial
-from typing import final, override
+from typing import Final, final, override
 
 import logfire as server_logfire
 import pytest
@@ -18,7 +18,7 @@ from fastmcp_tasks.client import ToolTask
 from fastmcp_tasks.models import GetTaskResult
 from logfire.testing import CaptureLogfire
 from mcp import MCPError
-from mcp.types import INTERNAL_ERROR, INVALID_PARAMS
+from mcp.types import INTERNAL_ERROR, INVALID_PARAMS, ToolAnnotations
 from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.trace import SpanKind
 from pydantic import BaseModel, JsonValue, TypeAdapter
@@ -156,6 +156,13 @@ class FailingStatusReads:
         raise self.error
 
 
+TOOL_ANNOTATIONS: Final = {
+    PROCESS_TASK: ToolAnnotations(
+        read_only_hint=False, destructive_hint=False, open_world_hint=False
+    ),
+}
+
+
 class OutputSchema(BaseModel):
     type: str
     required: set[str]
@@ -221,6 +228,15 @@ class TestCreate:
             tools = await client.list_tools()
 
         assert {tool.name for tool in tools} == TOOL_NAMES
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("tool", list(TOOL_ANNOTATIONS), ids=str)
+    async def test_lists_each_tool_with_what_a_call_does(self, tool: str) -> None:
+        async with connect(Instance.create()) as client:
+            tools = await client.list_tools()
+
+        [listed] = [each for each in tools if each.name == tool]
+        assert listed.annotations == TOOL_ANNOTATIONS[tool]
 
     @pytest.mark.asyncio
     async def test_lists_only_the_processing_tool_to_a_client_that_is_no_worker(
