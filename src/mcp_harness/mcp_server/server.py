@@ -70,7 +70,7 @@ TASK_SLOTS: Final = 10
 SOURCE_TEXT: Final = (
     "The full source text to process, not a shortened version or a reference to it."
 )
-TASK_ID: Final = "The id of the task, carried by its task.created event."
+TASK_ID: Final = f"The id of the task, carried by its {TASK_CREATED} event."
 CLAIMANT: Final = (
     "The worker's own id, the same on every call. On a hand-back it must be the "
     "id that claimed the task."
