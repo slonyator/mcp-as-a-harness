@@ -1,9 +1,9 @@
 # server_agent
 
 The event agent. It subscribes to `work.available` and `work.cancelled`, claims
-each task, selects a skill and loads it over MCP for each task it was granted,
-runs a Pydantic AI agent on the event's description and hands the outcome back
-through the server's tools. It is an MCP client only.
+each task, selects a skill, or takes the one of the step the work names, and
+loads it over MCP for each task it was granted, runs a Pydantic AI agent on
+what the event carries and hands the outcome back through the server's tools. It is an MCP client only.
 
 ## Rules
 
@@ -20,6 +20,9 @@ through the server's tools. It is an MCP client only.
 - **The model selects one of the skills the server lists, from their metadata.**
   A task whose selection fails, or whose skill is empty, fails; no other skill
   is tried.
+- **Work that names a step uses the skill listed under the step's name,
+  without a selection.** No other work is offered that skill, and a step
+  without its skill fails.
 - **The skill is read over MCP for every task**, never bundled into this
   package.
 - **Host policy outranks skill guidance, and skill guidance outranks the task

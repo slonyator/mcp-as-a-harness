@@ -39,7 +39,8 @@ integration tier proves the race between two.
 | Tool | Input | Behavior |
 |---|---|---|
 | `analyze_text` | `description` | Task mode is `optional`: a client without the Tasks extension makes a plain call that waits for the result, and gets no ending event. The result is a `TaskResult`. The body waits for a hand-back for at most `RESULT_TIMEOUT_SECONDS`. |
-| `claim_work` | `task_id`, `claimant` | Claims a waiting Task for one worker until the Task ends. Answers `granted`, `taken` or `not_waiting`. |
+| `translate_text` | `text`, `language` | Same task mode. Two steps, each announced as work of its own: `translation`, then `proofreading` under the id `{task_id}:proofreading`. The worker that handed back the translation is refused the proofreading. The result is the proofread `Translation`, within one `RESULT_TIMEOUT_SECONDS` for both steps. |
+| `claim_work` | `task_id`, `claimant` | Claims a waiting Task for one worker until the Task ends. Answers `granted`, `taken`, `not_waiting` or `excluded`. |
 | `submit_result` | `task_id`, `result`, optional `claimant` | A claimed Task takes a hand-back only from its `claimant`; anyone else gets the tool error `task {task_id} is claimed by another worker`. An unclaimed Task takes the first hand-back from anyone. Any hand-back without a waiter returns the tool error `task {task_id} is not waiting`. |
 | `report_failure` | `task_id`, `message`, optional `claimant` | Acknowledges the hand-back and ends the waiting MCP Task as `completed` with an error result. The client reports `failed` with the message as `error`. The same hand-back rules apply. |
 
@@ -48,14 +49,16 @@ integration tier proves the race between two.
   other session gets the tool error `{tool} is for workers only`.
 - The MCP event `work.available` carries `{task_id, description}`. Its `event_id`
   equals `task_id`, which is the MCP Task ID, or for a plain call an id of its
-  own that the Tasks extension cannot read or cancel.
+  own that the Tasks extension cannot read or cancel. Work of a translation
+  also carries `step` and `language`, and proofreading the `draft`.
 - A Task gets at most one ending event, once its final state is saved:
   `work.completed`, `work.failed` or `work.cancelled`, with payload `{task_id}`
   and `event_id` `{task_id}:ended`. A Task still running when the server stops
   may get none. It is a wake-up only; `tasks/get` is authoritative.
 - Skills `task-processing` and `conversation-processing`, at
   `skill://{name}/SKILL.md`, each ask for a one-sentence summary and exactly
-  three keywords.
+  three keywords. Skills `translation` and `proofreading` are named after the
+  step they guide.
 - The server uses the Tasks extension (`fastmcp-tasks`,
   `io.modelcontextprotocol/tasks`) and Events extension (`fastmcp-events`),
   with event push delivery over Streamable HTTP at `:8000/mcp`.
