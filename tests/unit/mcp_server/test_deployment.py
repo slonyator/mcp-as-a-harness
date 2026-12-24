@@ -11,6 +11,7 @@ import httpx2
 import pytest
 from fastmcp import FastMCP
 from logfire.testing import CaptureLogfire
+from mcp_types import jsonrpc_message_adapter
 from opentelemetry.sdk.trace import ReadableSpan
 from pydantic import JsonValue, TypeAdapter
 from starlette.applications import Starlette
@@ -98,13 +99,15 @@ class ClosingOnStop:
         text: str = "",
         split_at: int | None = None,
         in_final: bool = False,
-        cut_off: bool = False,
+        cut_off: int = 0,
+        content_type: bytes = b"text/event-stream",
     ) -> None:
         self.answers = answers
         self.text = text
         self.split_at = split_at
         self.in_final = in_final
         self.cut_off = cut_off
+        self.content_type = content_type
 
     def parts(self) -> list[bytes]:
         progress: dict[str, JsonValue] = {"jsonrpc": "2.0", "method": "progress"}
@@ -120,7 +123,7 @@ class ClosingOnStop:
             data = f"event: message\r\ndata: {encoded}\r\n\r\n".encode()
             is_last = position == len(messages) - 1
             if is_last and self.cut_off:
-                data = data[:-10]
+                data = data[: len(data) - self.cut_off]
             cut = len(data) if self.split_at is None else self.split_at
             if is_last and self.in_final and self.split_at is None:
                 cut = 0
@@ -128,11 +131,12 @@ class ClosingOnStop:
         return parts
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        _ = await receive()
+        while cast("bool", (await receive()).get("more_body", False)):
+            pass
         head: Message = {
             "type": "http.response.start",
             "status": 200,
-            "headers": [(b"content-type", b"text/event-stream")],
+            "headers": [(b"content-type", self.content_type)],
         }
         await send(head)
         stopping = cast("asyncio.Event", scope[STOPPING_KEY])
@@ -154,6 +158,24 @@ class ClosingOnStop:
         await send(last)
 
 
+def parsed_by_the_client(body: bytes) -> list[dict[str, JsonValue]]:
+    response = httpx2.Response(
+        200,
+        headers={"content-type": "text/event-stream"},
+        content=body,
+        request=httpx2.Request("POST", "http://mcp/mcp"),
+    )
+    messages: list[dict[str, JsonValue]] = []
+    for event in httpx2.EventSource(response):
+        _ = jsonrpc_message_adapter.validate_json(event.data, by_name=False)
+        messages.append(TypeAdapter(dict[str, JsonValue]).validate_json(event.data))
+    return messages
+
+
+def answers_to_the_call(body: bytes) -> list[dict[str, JsonValue]]:
+    return [m for m in parsed_by_the_client(body) if "result" in m or "error" in m]
+
+
 async def call_closed_by_a_stop(
     *,
     answers: bool,
@@ -161,7 +183,10 @@ async def call_closed_by_a_stop(
     text: str = "",
     split_at: int | None = None,
     in_final: bool = False,
-    cut_off: bool = False,
+    cut_off: int = 0,
+    content_type: bytes = b"text/event-stream",
+    request_chunks: int = 1,
+    request_body: bytes | None = None,
 ) -> bytes:
     closing = ClosingOnStop(
         answers=answers,
@@ -169,6 +194,7 @@ async def call_closed_by_a_stop(
         split_at=split_at,
         in_final=in_final,
         cut_off=cut_off,
+        content_type=content_type,
     )
     app = Starlette(
         routes=[Route(Deployment.PATH, closing, methods=["POST"])],
@@ -180,7 +206,7 @@ async def call_closed_by_a_stop(
         "method": method,
         "params": {},
     }
-    body = json.dumps(request).encode()
+    body = json.dumps(request).encode() if request_body is None else request_body
     headers: list[tuple[bytes, bytes]] = [(b"content-type", b"application/json")]
     scope: Scope = {
         "type": "http",
@@ -194,8 +220,16 @@ async def call_closed_by_a_stop(
         "server": ("mcp", 80),
         "client": ("c", 1),
     }
-    first: StarletteMessage = {"type": "http.request", "body": body}
-    incoming: list[StarletteMessage] = [first]
+    size = -(-len(body) // request_chunks)
+    pieces = [body[at : at + size] for at in range(0, len(body), size)]
+    incoming: list[StarletteMessage] = []
+    for position, piece in enumerate(pieces):
+        part: StarletteMessage = {
+            "type": "http.request",
+            "body": piece,
+            "more_body": position < len(pieces) - 1,
+        }
+        incoming.append(part)
     sent: list[bytes] = []
 
     async def receive() -> StarletteMessage:
@@ -245,7 +279,7 @@ class TestMiddleware:
         assert "isError" not in body.decode()
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("split_at", [20, 55, 61, 62])
+    @pytest.mark.parametrize("split_at", [20, 55, 61, 62, 63, 64, 65])
     async def test_adds_nothing_to_a_call_whose_answer_arrives_in_two_chunks(
         self, split_at: int
     ) -> None:
@@ -277,16 +311,78 @@ class TestMiddleware:
         assert body.decode().endswith("\r\n\r\n")
 
     @pytest.mark.asyncio
-    async def test_starts_its_answer_on_a_line_of_its_own_after_a_cut_off_final_message(
-        self,
+    @pytest.mark.parametrize("in_final", [False, True])
+    @pytest.mark.parametrize("cut_off", [10, 40])
+    async def test_leaves_the_client_one_parsable_answer_after_a_cut_off_message(
+        self, *, in_final: bool, cut_off: int
     ) -> None:
-        body = await call_closed_by_a_stop(answers=False, in_final=True, cut_off=True)
-        lines = body.decode().split("\r\n")
-        answers = [
-            line for line in lines if line.startswith("data:") and "isError" in line
+        body = await call_closed_by_a_stop(
+            answers=False, in_final=in_final, cut_off=cut_off
+        )
+        messages = parsed_by_the_client(body)
+        assert answers_to_the_call(body) == [
+            {
+                "jsonrpc": "2.0",
+                "id": 7,
+                "result": {
+                    "content": [{"type": "text", "text": "the server is stopping"}],
+                    "isError": True,
+                },
+            }
         ]
-        assert len(answers) == 1
-        assert body.decode().count('"id": 7') == 1
+        assert len(messages) == 1
+        assert body.endswith(b"\r\n\r\n")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("in_final", [False, True])
+    @pytest.mark.parametrize("cut_off", [10, 40, 58])
+    async def test_sends_no_byte_of_an_unfinished_event_before_the_answer_to_the_stop(
+        self, *, in_final: bool, cut_off: int
+    ) -> None:
+        body = await call_closed_by_a_stop(
+            answers=False, in_final=in_final, cut_off=cut_off
+        )
+        assert body.count(b"event: message") == 1
+        assert body.startswith(b"event: message\r\ndata: {")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("in_final", [False, True])
+    async def test_delivers_every_byte_of_an_answered_call_ending_without_a_blank_line(
+        self, *, in_final: bool
+    ) -> None:
+        closing = ClosingOnStop(answers=True, text="é€", cut_off=4)
+        body = await call_closed_by_a_stop(
+            answers=True, text="é€", in_final=in_final, cut_off=4
+        )
+        assert body == b"".join(closing.parts())
+        assert not body.endswith(b"\r\n\r\n")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("answers", [False, True])
+    async def test_passes_a_response_that_is_no_event_stream_untouched(
+        self, *, answers: bool
+    ) -> None:
+        closing = ClosingOnStop(answers=answers, cut_off=10)
+        body = await call_closed_by_a_stop(
+            answers=answers, cut_off=10, content_type=b"application/json"
+        )
+        assert body == b"".join(closing.parts())
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("request_chunks", [2, 5])
+    async def test_answers_a_call_whose_request_body_arrives_in_pieces(
+        self, request_chunks: int
+    ) -> None:
+        body = await call_closed_by_a_stop(answers=False, request_chunks=request_chunks)
+        assert [m["id"] for m in answers_to_the_call(body)] == [7]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("request_body", [b"[]", b"not json"])
+    async def test_adds_nothing_to_a_request_that_is_no_json_object(
+        self, request_body: bytes
+    ) -> None:
+        body = await call_closed_by_a_stop(answers=False, request_body=request_body)
+        assert body.decode().count("data:") == 1
 
     @pytest.mark.asyncio
     async def test_adds_nothing_to_a_request_that_is_no_call(self) -> None:
