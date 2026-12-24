@@ -165,8 +165,8 @@ class TestAdd:
         ) as client:
             task = await start_translation(client)
             await wait_created(capfire, task.task_id)
-            wrong = await hand_back(client, task.task_id, RESULT)
-            right = await hand_back(client, task.task_id, DRAFT)
+            wrong = await hand_back(client, task.task_id, RESULT, claimant=TRANSLATOR)
+            right = await hand_back(client, task.task_id, DRAFT, claimant=TRANSLATOR)
 
         assert (wrong.is_error, text_of(wrong)) == (
             True,
@@ -186,10 +186,12 @@ class TestAdd:
             step_id = task.task_id
             await wait_created(capfire, step_id)
             if failing == PROOFREADING:
-                _ = await hand_back(client, step_id, DRAFT)
+                _ = await hand_back(client, step_id, DRAFT, claimant=TRANSLATOR)
                 step_id = proofreading_of(task.task_id)
                 await wait_created(capfire, step_id)
-            _ = await hand_back_failure(client, step_id, "no such language")
+            _ = await hand_back_failure(
+                client, step_id, "no such language", claimant=PROOFREADER
+            )
             final = await ended(task)
             later = await hand_back(client, proofreading_of(task.task_id), PROOFREAD)
 
@@ -209,7 +211,7 @@ class TestAdd:
             task = await start_translation(client)
             await wait_created(capfire, task.task_id)
             await asyncio.sleep(FIRST_STEP_SECONDS)
-            _ = await hand_back(client, task.task_id, DRAFT)
+            _ = await hand_back(client, task.task_id, DRAFT, claimant=TRANSLATOR)
             handed_back = loop.time()
             final = await ended(task)
             waited = loop.time() - handed_back
@@ -233,9 +235,9 @@ class TestAdd:
             )
             [created] = await asyncio.wait_for(first, EVENT_TIMEOUT)
             second_id = proofreading_of(created.event_id)
-            _ = await hand_back(worker, created.event_id, DRAFT)
+            _ = await hand_back(worker, created.event_id, DRAFT, claimant=TRANSLATOR)
             await wait_created(capfire, second_id)
-            _ = await hand_back(worker, second_id, PROOFREAD)
+            _ = await hand_back(worker, second_id, PROOFREAD, claimant=PROOFREADER)
             called = await asyncio.wait_for(call, EVENT_TIMEOUT)
 
         assert translation_of(called) == PROOFREAD

@@ -154,6 +154,7 @@ class Refusal(StrEnum):
 
     NOT_WAITING = "not waiting"
     CLAIMED_BY_ANOTHER = "claimed by another worker"
+    ANONYMOUS = "missing a worker id"
     EXCLUDED = "not open to this worker"
 
     def text(self, task_id: str) -> str:

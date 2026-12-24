@@ -294,10 +294,12 @@ async def hand_back_when_waiting[TransportT: ClientTransport](
     capfire: CaptureLogfire,
     task_id: str,
     result: TaskResult | Translation = RESULT,
+    *,
+    claimant: str | None = None,
 ) -> None:
     """Hand a result back once the Task is created; it must be accepted."""
     await wait_created(capfire, task_id)
-    accepted = await hand_back(client, task_id, result)
+    accepted = await hand_back(client, task_id, result, claimant=claimant)
     assert not accepted.is_error
 
 

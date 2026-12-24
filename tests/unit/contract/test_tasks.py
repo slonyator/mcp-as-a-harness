@@ -278,6 +278,7 @@ class TestText:
         [
             (Refusal.NOT_WAITING, "task a1 is not waiting"),
             (Refusal.CLAIMED_BY_ANOTHER, "task a1 is claimed by another worker"),
+            (Refusal.ANONYMOUS, "task a1 is missing a worker id"),
             (Refusal.EXCLUDED, "task a1 is not open to this worker"),
         ],
     )

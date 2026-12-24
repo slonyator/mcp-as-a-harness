@@ -83,7 +83,7 @@ CLAIMANT: Final = (
     "id that claimed the task."
 )
 OPTIONAL_CLAIMANT: Final = (
-    f"{CLAIMANT} It may be omitted only for a task nobody has claimed."
+    f"{CLAIMANT} It may be omitted only for an unclaimed analysis task."
 )
 RESULT_OUTPUT: Final = (
     "The processed output: one summary sentence and three keywords, or the "
@@ -107,8 +107,10 @@ class Waiter:
 
     def refusal(
         self, outcome: TaskResult | Translation | str, claimant: str | None
-    ) -> Literal["taken", "excluded", "mismatched"] | None:
+    ) -> Literal["taken", "excluded", "anonymous", "mismatched"] | None:
         """Why the hand-back of `outcome` from `claimant` is refused, if it is."""
+        if self.result is Translation and claimant is None:
+            return "anonymous"
         if claimant is not None and claimant == self.excluded:
             return "excluded"
         if self.claimant not in (None, claimant):
@@ -286,7 +288,7 @@ class Waiters:
         task_id: str,
         tool: str,
         claimant: str | None,
-        outcome: Literal["taken", "not_waiting", "excluded", "mismatched"],
+        outcome: Literal["taken", "not_waiting", "excluded", "anonymous", "mismatched"],
     ) -> ToolResult:
         logfire.info(
             "hand-back refused {task_id}",
@@ -298,6 +300,7 @@ class Waiters:
         reasons = {
             "taken": Refusal.CLAIMED_BY_ANOTHER.text(task_id),
             "not_waiting": Refusal.NOT_WAITING.text(task_id),
+            "anonymous": Refusal.ANONYMOUS.text(task_id),
             "excluded": Refusal.EXCLUDED.text(task_id),
             "mismatched": f"task {task_id} takes another kind of result",
         }

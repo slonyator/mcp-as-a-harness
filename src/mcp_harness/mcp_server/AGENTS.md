@@ -19,8 +19,8 @@ HTTP; waiting tasks live in memory. The tool, event and skill contract is in
   that cannot run tasks waits for it in a plain call, within the same bound.
 - **A waiting task has at most one claimant, until the task ends.** Losing a
   claim is an answer, not an error.
-- **A claimed task takes a hand-back only from its claimant, an unclaimed one
-  takes the first from anyone.** A later or unknown hand-back is
+- **A claimed task takes a hand-back only from its claimant, an unclaimed
+  analysis takes the first from anyone.** A later or unknown hand-back is
   a tool error result, not a raised exception, and records no error.
 - **The worker tools are for worker sessions only.** Any other session is
   listed none of them, and its call of one is a tool error result that changes
@@ -30,6 +30,7 @@ HTTP; waiting tasks live in memory. The tool, event and skill contract is in
 - **The worker that handed back a step is refused the next one.** Its claim
   is an answer, its hand-back a tool error result, and neither records an
   error.
+- **Translation steps require a worker identity on every hand-back.**
 - **A step takes only the kind of result it waits for.**
 - **One bound holds for all steps of a call.**
 - **A waiting task is bounded.** It ends with an error when no hand-back arrives

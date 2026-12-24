@@ -32,9 +32,15 @@ class TestTranslate:
             server = TaskServer(session)
             task_id = await server.translate(TEXT, LANGUAGE)
             working = await server.read(task_id)
-            await hand_back_when_waiting(worker, capfire, task_id, DRAFT)
             await hand_back_when_waiting(
-                worker, capfire, f"{task_id}:{PROOFREADING}", PROOFREAD
+                worker, capfire, task_id, DRAFT, claimant="translator"
+            )
+            await hand_back_when_waiting(
+                worker,
+                capfire,
+                f"{task_id}:{PROOFREADING}",
+                PROOFREAD,
+                claimant="proofreader",
             )
             ended = await server.follow(task_id)
 

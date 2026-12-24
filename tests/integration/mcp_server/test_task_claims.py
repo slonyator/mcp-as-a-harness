@@ -15,6 +15,7 @@ from opentelemetry.trace import SpanKind
 
 from mcp_harness.contract import (
     CLAIM_WORK,
+    PROOFREADING,
     REPORT_FAILURE,
     SUBMIT_RESULT,
     Payload,
@@ -24,8 +25,11 @@ from mcp_harness.contract import (
 from mcp_harness.mcp_server import Instance
 from tests.conftest import EVENT_TIMEOUT
 from tests.spans import descends_from, error_records, exception_types, logs
+from tests.support.http_server import RestartableMcpServer
 from tests.support.tasks import (
+    DRAFT,
     LISTED_TOOLS,
+    PROOFREAD,
     REQUESTER_TOOLS,
     RESULT,
     cancel_task,
@@ -36,6 +40,7 @@ from tests.support.tasks import (
     outcome_of,
     served,
     start_task,
+    start_translation,
     text_of,
     wait_created,
 )
@@ -274,3 +279,37 @@ async def test_a_session_that_is_no_worker_is_refused_a_worker_tool_over_http(
     assert logs(capfire, "task errored {task_id}") == []
     assert (rejected.name, rejected.kind) == (f"tools/call {tool}", SpanKind.CLIENT)
     assert exception_types(rejected) == []
+
+
+async def test_translation_steps_require_a_worker_id(capfire: CaptureLogfire) -> None:
+    async with (
+        RestartableMcpServer() as mcp,
+        Session.http(mcp.url, WorkerRole(), timeout=EVENT_TIMEOUT) as worker,
+    ):
+        task = await start_translation(worker)
+        second = f"{task.task_id}:{PROOFREADING}"
+        for step, result, claimant in (
+            (task.task_id, DRAFT, "translator"),
+            (second, PROOFREAD, "proofreader"),
+        ):
+            await wait_created(capfire, step)
+            anonymous = await hand_back(worker, step, result)
+            assert anonymous.is_error
+            failure = await hand_back_failure(worker, step, "stop")
+            assert failure.is_error
+            accepted = await hand_back(worker, step, result, claimant=claimant)
+            assert not accepted.is_error
+        assert outcome_of(await ended(task)).structured_content == PROOFREAD
+
+    assert [
+        attributes_of(log, "task_id", "tool", "outcome")
+        for log in logs(capfire, _HAND_BACK_REFUSED)
+    ] == [
+        (step, tool, "anonymous")
+        for step in (task.task_id, second)
+        for tool in (SUBMIT_RESULT, REPORT_FAILURE)
+    ]
+    assert [(span.name, span.kind) for span in error_records(capfire)] == [
+        (f"tools/call {tool}", SpanKind.CLIENT)
+        for tool in (SUBMIT_RESULT, REPORT_FAILURE) * 2
+    ]

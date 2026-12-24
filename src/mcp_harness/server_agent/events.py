@@ -12,6 +12,7 @@ from fastmcp_events import EventOccurrence
 from opentelemetry.context import Context, attach, detach
 
 from mcp_harness.contract import (
+    PROOFREADING,
     WORK_AVAILABLE,
     WORK_CANCELLED,
     Feed,
@@ -78,7 +79,8 @@ class Listener[TransportT: ClientTransport]:
                     )
                     continue
                 self._seen.append(task_id)
-                if task_id in self._cancelled:
+                parent_id = task_id.removesuffix(f":{PROOFREADING}")
+                if parent_id in self._cancelled:
                     logfire.info(
                         "task stopped {task_id}", task_id=task_id, stage="queued"
                     )
@@ -86,13 +88,13 @@ class Listener[TransportT: ClientTransport]:
                 token = attach(Context())
                 try:
                     with logfire.span("event agent task {task_id}", task_id=task_id):
-                        await self._process_one(occurrence)
+                        await self._process_one(occurrence, parent_id)
                 finally:
                     detach(token)
 
-    async def _process_one(self, occurrence: EventOccurrence) -> None:
+    async def _process_one(self, occurrence: EventOccurrence, parent_id: str) -> None:
         child = asyncio.create_task(self._worker.process(self._session, occurrence))
-        self._running = (occurrence.event_id, child)
+        self._running = (parent_id, child)
         self._stopped = False
         try:
             await child
