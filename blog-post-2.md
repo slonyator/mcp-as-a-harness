@@ -15,15 +15,15 @@ So I decided to give it a try. I built a small project to see how much of an age
 
 ## How the agents work together
 
-You’re probably familiar with the client side of MCP. An agent discovers a tool, calls it, and gets a result. What interested me was the other side of that call. What if the agents doing the work could use the very same MCP server?
+We usually think of agents as consumers of MCP tools. But what if other agents did the work behind a tool call?
 
-That’s how I set up this project. **The agents on both sides are MCP clients.** The client-side agent asks for work to be done. The server-side agents run as separate workers, subscribe to events, and use the server’s tools to send back their results.
+In this project, agents sit on both sides of the workflow. The **requesting agent** calls a tool. The **worker agents** listen for work and use the same server’s tools to send back results. From the protocol’s perspective, **they’re all MCP clients.**
 
 ```mermaid
 flowchart LR
-    C("<b>Client-side agent</b><br/>MCP client")
+    C("<b>Requesting agent</b><br/>MCP client")
     M("<b>MCP server</b><br/>Tasks · Events · Skills")
-    W("<b>Server-side agents</b><br/>MCP clients")
+    W("<b>Worker agents</b><br/>MCP clients")
 
     C -->|Calls a tool| M
     M -->|Returns the result| C
@@ -39,11 +39,11 @@ flowchart LR
     linkStyle default stroke:#73859B,stroke-width:2px
 ```
 
-### The client-side agent
+### The requesting agent
 
-The client agent sees one tool, `analyze_text`. Its model asks to use it, and the client service checks that the model passed along the original text unchanged. The service handles the rest.
+The requesting agent sees one tool, `analyze_text`. When its model asks to use it, the service running the agent checks that the model passed along the original text unchanged. The service handles the rest.
 
-| What the client does | MCP call |
+| What the requesting service does | MCP call |
 | --- | --- |
 | Discover the tools available to this session | `tools/list` |
 | Start the analysis as an **MCP Task** | `tools/call` with `analyze_text` |
@@ -54,17 +54,17 @@ What I like about this setup is that the same tool also works without the Tasks 
 
 ### The MCP server
 
-The server coordinates the work. It gives the client a task ID and uses **events** to keep both sides informed.
+The server coordinates the work. It gives the requesting service a task ID and uses **events** to keep both sides informed.
 
 | Event | Who listens | What happens next |
 | --- | --- | --- |
 | `work.available` | Workers | Each receives the ID and description and can ask to take the job. |
-| `work.completed` or `work.failed` | Client service | It fetches the outcome using the task ID. |
-| `work.cancelled` | Client service and workers | The client checks the final status. The worker handling the task stops if it can. |
+| `work.completed` or `work.failed` | Requesting service | It fetches the outcome using the task ID. |
+| `work.cancelled` | Requesting service and workers | The service checks the final status. The worker handling the task stops if it can. |
 
-The event tells the client *when to check*. The task holds the result. The client also polls periodically, so it can finish even if it misses an event.
+The event tells the requesting service *when to check*. The task holds the result. The service also polls periodically, so it can finish even if it misses an event.
 
-### The server-side agents
+### The worker agents
 
 If every worker hears about the same job, what keeps them from doing it twice?
 
@@ -73,9 +73,9 @@ Each worker asks the server to reserve the job for it. The server grants only on
 | Worker tool | What the worker sends | What the server does |
 | --- | --- | --- |
 | `claim_work` | Task ID and worker ID | Grants one worker the right to process the task. |
-| `submit_result` | Both IDs and the result | Makes the result available to the client. |
-| `report_failure` | Both IDs and an error message | Records the failure so the client can see what went wrong. |
+| `submit_result` | Both IDs and the result | Makes the result available to the requesting service. |
+| `report_failure` | Both IDs and an error message | Records the failure so the requesting service can see what went wrong. |
 
 Only the worker with the claim runs a model. It lists the **skills** on the server, selects one, reads its instructions, and does the work. It then calls either `submit_result` or `report_failure`. The other workers stay available for the next job.
 
-The client never has to choose a worker, and the server never has to call an agent.
+The requesting agent never has to choose a worker, and the server never has to call an agent.
