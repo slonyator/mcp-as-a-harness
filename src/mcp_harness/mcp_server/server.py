@@ -35,7 +35,12 @@ from fastmcp_tasks.context import get_task_context, get_task_scope
 from fastmcp_tasks.handlers import tasks_get
 from fastmcp_tasks.keys import build_task_key
 from fastmcp_tasks.models import CreateTaskResult
-from mcp.types import INVALID_PARAMS, CallToolRequestParams, ListToolsRequest
+from mcp.types import (
+    INVALID_PARAMS,
+    CallToolRequestParams,
+    ListToolsRequest,
+    ToolAnnotations,
+)
 from pydantic import Field, JsonValue
 from starlette.requests import Request
 from starlette.types import Message
@@ -473,6 +478,9 @@ class Instance:
             process_task,
             task=TaskConfig(mode="optional"),
             output_schema=Instance._result_schema(),
+            annotations=ToolAnnotations(
+                read_only_hint=False, destructive_hint=False, open_world_hint=False
+            ),
         )
 
     @staticmethod
@@ -488,7 +496,16 @@ class Instance:
             """
             return waiters.claim(task_id, claimant)
 
-        _ = mcp.tool(claim_task, run_in_thread=False)
+        _ = mcp.tool(
+            claim_task,
+            run_in_thread=False,
+            annotations=ToolAnnotations(
+                read_only_hint=False,
+                destructive_hint=False,
+                idempotent_hint=True,
+                open_world_hint=False,
+            ),
+        )
 
     @staticmethod
     def _add_complete_tool(mcp: FastMCP[None], waiters: Waiters) -> None:
@@ -502,7 +519,16 @@ class Instance:
             """Hand a result to a waiting task."""
             return waiters.hand_back(task_id, COMPLETE_TASK, result, claimant)
 
-        _ = mcp.tool(complete_task, run_in_thread=False)
+        _ = mcp.tool(
+            complete_task,
+            run_in_thread=False,
+            annotations=ToolAnnotations(
+                read_only_hint=False,
+                destructive_hint=True,
+                idempotent_hint=True,
+                open_world_hint=False,
+            ),
+        )
 
     @staticmethod
     def _add_fail_tool(mcp: FastMCP[None], waiters: Waiters) -> None:
@@ -516,4 +542,13 @@ class Instance:
             """Fail a waiting task with a message."""
             return waiters.hand_back(task_id, FAIL_TASK, message, claimant)
 
-        _ = mcp.tool(fail_task, run_in_thread=False)
+        _ = mcp.tool(
+            fail_task,
+            run_in_thread=False,
+            annotations=ToolAnnotations(
+                read_only_hint=False,
+                destructive_hint=True,
+                idempotent_hint=True,
+                open_world_hint=False,
+            ),
+        )

@@ -1,24 +1,19 @@
 import asyncio
 import threading
-from collections import defaultdict
 from datetime import datetime
-from functools import partial
-from typing import final, override
+from typing import Final, final, override
 
 import logfire as server_logfire
 import pytest
-from docket import Docket, Execution
-from fastmcp import Client, FastMCP
+from fastmcp import Client
 from fastmcp.client.transports import FastMCPTransport
 from fastmcp.exceptions import ToolError
 from fastmcp.skills import SkillsClientExtension
 from fastmcp.tools import ToolResult
 from fastmcp_events import EventsClientExtension, EventsExtension, models
 from fastmcp_tasks.client import ToolTask
-from fastmcp_tasks.models import GetTaskResult
 from logfire.testing import CaptureLogfire
-from mcp import MCPError
-from mcp.types import INTERNAL_ERROR, INVALID_PARAMS
+from mcp.types import INTERNAL_ERROR, INVALID_PARAMS, ToolAnnotations
 from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.trace import SpanKind
 from pydantic import BaseModel, JsonValue, TypeAdapter
@@ -50,6 +45,12 @@ from tests.spans import (
     logs,
     server_span,
     span_context,
+)
+from tests.support.lookups import (
+    FailingStatusReads,
+    HeldLookups,
+    InjectedLookupError,
+    LookupFaults,
 )
 from tests.support.server_agent import CONVERSATION_SKILL, TASK_SKILL, skill_uri
 from tests.support.tasks import (
@@ -86,74 +87,29 @@ OUTCOME_LOGS = (
 )
 
 
-class InjectedLookupError(Exception):
-    pass
-
-
-@final
-class LookupFaults:
-    """A Docket whose execution lookups can be made to fail once, per Task."""
-
-    def __init__(self) -> None:
-        self.armed = False
-        self.failed = asyncio.Event()
-        self.subscribed: defaultdict[str, asyncio.Event] = defaultdict(asyncio.Event)
-
-    def docket(self, monkeypatch: pytest.MonkeyPatch) -> type[Docket]:
-        faults = self
-
-        @final
-        class FaultyDocket(Docket):
-            @override
-            async def get_execution(self, key: str) -> Execution | None:
-                if faults.armed:
-                    faults.armed = False
-                    faults.failed.set()
-                    raise InjectedLookupError
-                execution = await super().get_execution(key)
-                if execution is not None:
-                    subscribed = faults.subscribed[key.split(":")[1]]
-                    original = execution.subscribe
-
-                    monkeypatch.setattr(
-                        execution, "subscribe", partial(original, ready=subscribed)
-                    )
-                return execution
-
-        return FaultyDocket
-
-
-@final
-class HeldLookups:
-    """A Docket whose execution lookups wait until they are released."""
-
-    def __init__(self) -> None:
-        self.released = asyncio.Event()
-
-    def docket(self) -> type[Docket]:
-        held = self
-
-        @final
-        class SlowDocket(Docket):
-            @override
-            async def get_execution(self, key: str) -> Execution | None:
-                _ = await held.released.wait()
-                return await super().get_execution(key)
-
-        return SlowDocket
-
-
-@final
-class FailingStatusReads:
-    """The status read of an ending, failing with one given MCP error."""
-
-    def __init__(self, code: int, message: str) -> None:
-        self.error = MCPError(code, message)
-        self.attempted = asyncio.Event()
-
-    async def read(self, _server: FastMCP[None], _task_id: str) -> GetTaskResult:
-        self.attempted.set()
-        raise self.error
+TOOL_ANNOTATIONS: Final = {
+    PROCESS_TASK: ToolAnnotations(
+        read_only_hint=False, destructive_hint=False, open_world_hint=False
+    ),
+    CLAIM_TASK: ToolAnnotations(
+        read_only_hint=False,
+        destructive_hint=False,
+        idempotent_hint=True,
+        open_world_hint=False,
+    ),
+    COMPLETE_TASK: ToolAnnotations(
+        read_only_hint=False,
+        destructive_hint=True,
+        idempotent_hint=True,
+        open_world_hint=False,
+    ),
+    FAIL_TASK: ToolAnnotations(
+        read_only_hint=False,
+        destructive_hint=True,
+        idempotent_hint=True,
+        open_world_hint=False,
+    ),
+}
 
 
 class OutputSchema(BaseModel):
@@ -221,6 +177,15 @@ class TestCreate:
             tools = await client.list_tools()
 
         assert {tool.name for tool in tools} == TOOL_NAMES
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("tool", list(TOOL_ANNOTATIONS), ids=str)
+    async def test_lists_each_tool_with_what_a_call_does(self, tool: str) -> None:
+        async with connect(Instance.create()) as client:
+            tools = await client.list_tools()
+
+        [listed] = [each for each in tools if each.name == tool]
+        assert listed.annotations == TOOL_ANNOTATIONS[tool]
 
     @pytest.mark.asyncio
     async def test_lists_only_the_processing_tool_to_a_client_that_is_no_worker(
