@@ -98,6 +98,10 @@ class _Claimed(BaseModel):
     structured_content: TaskClaim
 
 
+class _Processed(BaseModel):
+    structured_content: TaskResult
+
+
 _TOOL_RESULT: Final = TypeAdapter(CallToolResult)
 
 
@@ -262,6 +266,16 @@ async def hand_back_failure_when_waiting[TransportT: ClientTransport](
     assert not accepted.is_error
 
 
+async def work_off[TransportT: ClientTransport](
+    worker: Client[TransportT], occurrences: Sequence[EventOccurrence]
+) -> None:
+    """Claim each created occurrence as one worker and hand the result back."""
+    for occurrence in occurrences:
+        granted = await claim(worker, occurrence.event_id, "worker")
+        accepted = await hand_back(worker, occurrence.event_id, claimant="worker")
+        assert (granted, accepted.is_error) == ("granted", False)
+
+
 async def wait_created(capfire: CaptureLogfire, task_id: str) -> None:
     """Wait until the server has logged `task created {task_id}`."""
     for _ in range(int(EVENT_TIMEOUT / LOG_POLL_SECONDS)):
@@ -308,6 +322,12 @@ def text_of(result: CallToolResult) -> str:
     raw = _TOOL_RESULT.dump_json(result, include={"content"})
     [block] = _Content.model_validate_json(raw).content
     return block.text
+
+
+def result_of(called: CallToolResult) -> TaskResult:
+    """The TaskResult a plain process_task call returned."""
+    raw = _TOOL_RESULT.dump_json(called, include={"structured_content"})
+    return _Processed.model_validate_json(raw).structured_content
 
 
 async def claim[TransportT: ClientTransport](

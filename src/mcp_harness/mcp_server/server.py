@@ -5,7 +5,7 @@ import contextvars
 import functools
 import secrets
 from collections.abc import Sequence
-from contextlib import aclosing
+from contextlib import aclosing, suppress
 from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path
@@ -14,6 +14,7 @@ from typing import (
     Final,
     Literal,
     NamedTuple,
+    cast,
     final,
     override,
 )
@@ -22,9 +23,11 @@ import logfire
 from docket import Docket, ExecutionState
 from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
+from fastmcp.server.dependencies import get_http_request
 from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
 from fastmcp.skills.provider import SkillsDirectoryProvider
 from fastmcp.tools import Tool, ToolResult
+from fastmcp.utilities.json_schema import compress_schema
 from fastmcp.utilities.tasks import TaskConfig
 from fastmcp_events import EventFeed, EventsExtension
 from fastmcp_tasks import TasksExtension
@@ -33,13 +36,14 @@ from fastmcp_tasks.handlers import tasks_get
 from fastmcp_tasks.keys import build_task_key
 from fastmcp_tasks.models import CreateTaskResult
 from mcp.types import INVALID_PARAMS, CallToolRequestParams, ListToolsRequest
-from pydantic import Field
+from pydantic import Field, JsonValue
+from starlette.requests import Request
+from starlette.types import Message
 
 from mcp_harness.contract import (
     COMPLETE_TASK,
     FAIL_TASK,
     MCP_ERROR,
-    PROCESS_TASK,
     TASK_CANCELLED,
     TASK_COMPLETED,
     TASK_CREATED,
@@ -56,6 +60,7 @@ from mcp_harness.contract import (
     TaskResult,
     TaskStatus,
 )
+from mcp_harness.mcp_server.deployment import STOPPING_KEY, STOPPING_TEXT
 
 SKILLS_DIR: Final = Path(__file__).parent / "skills"
 DEFAULT_RESULT_TIMEOUT_SECONDS: Final = 300.0
@@ -86,19 +91,21 @@ class Waiters:
         self._waiting: dict[str, Waiter] = {}
 
     @staticmethod
-    def task_id(tool: str) -> str:
-        """The id of the running MCP Task, or a tool error outside one."""
+    def task_id() -> str:
+        """The id of the running MCP Task, or a new id for a plain call."""
         context = get_task_context()
-        if context is None:
-            msg = f"{tool} runs only as an MCP Task"
-            raise ToolError(msg)
-        return context.task_id
+        return secrets.token_urlsafe(32) if context is None else context.task_id
 
     async def wait(self, created: TaskCreated) -> TaskResult:
         """Announce the running MCP Task and wait for its hand-back."""
         task_id = created.task_id
         future = asyncio.Future[TaskResult | str]()
         self._waiting[task_id] = Waiter(future)
+        watcher = (
+            None
+            if get_task_context() is not None
+            else asyncio.create_task(self._end_with_caller(future))
+        )
         try:
             logfire.info("task created {task_id}", task_id=task_id)
             await self._events.emit(created, event_id=task_id)
@@ -110,9 +117,45 @@ class Waiters:
             raise ToolError(msg) from None
         finally:
             del self._waiting[task_id]
+            if watcher is not None:
+                _ = watcher.cancel()
         if isinstance(outcome, str):
             raise ToolError(outcome)
         return outcome
+
+    @staticmethod
+    async def _end_with_caller(future: asyncio.Future[TaskResult | str]) -> None:
+        """End the wait when the caller's connection closes or the server stops.
+
+        The request body is already read, so the only message the server can
+        still receive is the disconnect.
+        """
+        try:
+            request = get_http_request()
+        except RuntimeError:
+            return
+        stopping = cast("asyncio.Event | None", request.scope.get(STOPPING_KEY))
+        disconnected = asyncio.create_task(Waiters._received(request))
+        watched = {disconnected}
+        if stopping is not None:
+            watched.add(asyncio.create_task(Waiters._stopped(stopping)))
+        try:
+            done, _ = await asyncio.wait(watched, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for task in watched:
+                _ = task.cancel()
+        reason = "the caller disconnected" if disconnected in done else STOPPING_TEXT
+        with suppress(asyncio.InvalidStateError):
+            future.set_result(reason)
+
+    @staticmethod
+    async def _received(request: Request) -> Message:
+        return await request.receive()
+
+    @staticmethod
+    async def _stopped(stopping: asyncio.Event) -> Message:
+        _ = await stopping.wait()
+        return {"type": "mcp.stopping"}
 
     def hand_back(
         self,
@@ -391,20 +434,36 @@ class Instance:
         return mcp
 
     @staticmethod
+    def _result_schema() -> dict[str, JsonValue]:
+        schema = cast(
+            "dict[str, JsonValue]",
+            TaskResult.model_json_schema(mode="serialization"),
+        )
+        return cast("dict[str, JsonValue]", compress_schema(schema, prune_titles=True))
+
+    @staticmethod
     def _add_process_task(mcp: FastMCP[None], waiters: Waiters) -> None:
         async def process_task(
             description: Annotated[NonEmptyStr, Field(description=SOURCE_TEXT)],
-        ) -> TaskResult:
+        ) -> TaskResult | ToolResult:
             """Summarize a text and extract three keywords from it.
 
-            A worker does the work asynchronously as an MCP Task.
+            A worker does the work, and the call returns its result.
             """
-            task_id = waiters.task_id(PROCESS_TASK)
-            return await waiters.wait(
-                TaskCreated(task_id=task_id, description=description)
-            )
+            task_id = waiters.task_id()
+            created = TaskCreated(task_id=task_id, description=description)
+            if get_task_context() is not None:
+                return await waiters.wait(created)
+            try:
+                return await waiters.wait(created)
+            except ToolError as error:
+                return ToolResult(content=str(error), is_error=True)
 
-        _ = mcp.tool(process_task, task=TaskConfig(mode="required"))
+        _ = mcp.tool(
+            process_task,
+            task=TaskConfig(mode="optional"),
+            output_schema=Instance._result_schema(),
+        )
 
     @staticmethod
     def _add_claim_tool(mcp: FastMCP[None], waiters: Waiters) -> None:

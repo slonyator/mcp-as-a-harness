@@ -38,7 +38,7 @@ integration tier proves the race between two.
 
 | Tool | Input | Behavior |
 |---|---|---|
-| `process_task` | `description` | Task mode is `required`. The result is a `TaskResult`. The body waits for a hand-back for at most `RESULT_TIMEOUT_SECONDS`. |
+| `process_task` | `description` | Task mode is `optional`: a client without the Tasks extension makes a plain call that waits for the result, and gets no ending event. The result is a `TaskResult`. The body waits for a hand-back for at most `RESULT_TIMEOUT_SECONDS`. |
 | `claim_task` | `task_id`, `claimant` | Claims a waiting Task for one worker until the Task ends. Answers `granted`, `taken` or `not_waiting`. |
 | `complete_task` | `task_id`, `result`, optional `claimant` | A claimed Task takes a hand-back only from its `claimant`; anyone else gets the tool error `task {task_id} is claimed by another worker`. An unclaimed Task takes the first hand-back from anyone. Any hand-back without a waiter returns the tool error `task {task_id} is not waiting`. |
 | `fail_task` | `task_id`, `message`, optional `claimant` | Acknowledges the hand-back and ends the waiting MCP Task as `completed` with an error result. The client reports `failed` with the message as `error`. The same hand-back rules apply. |
@@ -47,7 +47,8 @@ integration tier proves the race between two.
   a session that declares the `io.github.mcp-harness/worker` extension. Any
   other session gets the tool error `{tool} is for workers only`.
 - The MCP event `task.created` carries `{task_id, description}`. Its `event_id`
-  equals `task_id`, and the MCP Task ID is the only work ID.
+  equals `task_id`, which is the MCP Task ID, or for a plain call an id of its
+  own that the Tasks extension cannot read or cancel.
 - A Task gets at most one ending event, once its final state is saved:
   `task.completed`, `task.failed` or `task.cancelled`, with payload `{task_id}`
   and `event_id` `{task_id}:ended`. A Task still running when the server stops
@@ -64,10 +65,11 @@ integration tier proves the race between two.
 - `task.created` takes no subscription arguments: an `events/poll` or
   `events/stream` request for it with a non-empty `arguments` object is
   rejected with `INVALID_PARAMS` ("task.created takes no arguments").
-- Bound to a loopback address, as by default, the MCP server answers a request
-  whose `Host` header is not a loopback name with `421 Misdirected Request`, on
-  `/mcp` and on `/health`, and a request with a non-loopback `Origin` with
-  `403`. Bound to `0.0.0.0`, as in Compose, it applies no such check.
+- The MCP server accepts a `Host` header that is a loopback name, a name
+  listed in `SERVER_ALLOWED_HOSTS`, or the address the connection arrived at.
+  It answers any other with `421 Misdirected Request`, and a request with a
+  non-allowed `Origin` with `403`, on `/mcp` and on `/health`. Compose lists
+  `mcp-server`, the name the other services use.
 - All state lives in memory.
 
 ## Client agent API
@@ -107,6 +109,7 @@ cp .env.example .env
 # Set MODEL and the matching provider key in .env
 docker compose up --build -d
 docker compose logs -f server-agent    # wait for "subscribed to task.created", then press Ctrl-C
+# Any MCP client can now call process_task at http://127.0.0.1:8000/mcp
 curl -N http://127.0.0.1:8001/events   # keep open to watch results
 # In another terminal:
 curl -s http://127.0.0.1:8001/tasks \

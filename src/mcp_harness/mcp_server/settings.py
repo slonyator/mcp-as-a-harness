@@ -10,6 +10,7 @@ from mcp_harness.mcp_server.server import (
 )
 
 HOST_VAR: Final = "SERVER_HOST"
+ALLOWED_HOSTS_VAR: Final = "SERVER_ALLOWED_HOSTS"
 RESULT_TIMEOUT_ENV: Final = "RESULT_TIMEOUT_SECONDS"
 DEFAULT_HOST: Final = "127.0.0.1"
 
@@ -20,6 +21,7 @@ class Settings:
 
     host: str
     result_timeout_seconds: float
+    allowed_hosts: tuple[str, ...]
 
     @classmethod
     def load(cls, environ: Mapping[str, str]) -> Self:
@@ -27,6 +29,11 @@ class Settings:
         return cls(
             host=environ.get(HOST_VAR, DEFAULT_HOST),
             result_timeout_seconds=cls._result_timeout(environ),
+            allowed_hosts=tuple(
+                name.strip()
+                for name in environ.get(ALLOWED_HOSTS_VAR, "").split(",")
+                if name.strip()
+            ),
         )
 
     @staticmethod

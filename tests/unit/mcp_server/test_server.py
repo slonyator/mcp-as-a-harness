@@ -20,6 +20,7 @@ from logfire.testing import CaptureLogfire
 from mcp import MCPError
 from mcp.types import INTERNAL_ERROR, INVALID_PARAMS
 from opentelemetry.sdk.trace import ReadableSpan
+from opentelemetry.trace import SpanKind
 from pydantic import BaseModel, JsonValue, TypeAdapter
 
 from mcp_harness.contract import (
@@ -259,7 +260,7 @@ class TestCreate:
         listing = Listing.model_validate(listed, from_attributes=True)
         assert listing.description == (
             "Summarize a text and extract three keywords from it.\n\n"
-            "A worker does the work asynchronously as an MCP Task."
+            "A worker does the work, and the call returns its result."
         )
         assert listing.input_schema["properties"] == {
             "description": {
@@ -806,21 +807,24 @@ class TestCreate:
         assert occurrences[10].event_id == eleventh.task_id
 
     @pytest.mark.asyncio
-    async def test_a_task_tool_runs_only_as_an_mcp_task(self) -> None:
-        name, arguments = PROCESS_TASK, Payload.process("Some text.")
-        server = Instance.create()
-        legacy = Client(FastMCPTransport(server), mode="legacy")
+    async def test_a_plain_call_outside_http_without_a_result_is_a_tool_error(
+        self, capfire: CaptureLogfire
+    ) -> None:
+        server = Instance.create(result_timeout_seconds=0.05)
+        plain = Client(FastMCPTransport(server), mode="legacy")
+        async with plain:
+            called = await asyncio.wait_for(
+                plain.call_tool(
+                    PROCESS_TASK, Payload.process(TEXT), raise_on_error=False
+                ),
+                EVENT_TIMEOUT,
+            )
 
-        async with legacy:
-            with pytest.raises(PROTOCOL_ERROR) as refused:
-                _ = await legacy.call_tool(name, arguments)
-        tool = await server.get_tool(name)
-        assert tool is not None
-        with pytest.raises(ToolError) as direct:
-            _ = await tool.run(arguments)
-
-        assert "-32021" in repr(refused.value)
-        assert str(direct.value) == f"{name} runs only as an MCP Task"
+        assert (called.is_error, text_of(called)) == (
+            True,
+            "no result within 0.05s",
+        )
+        assert {span.kind for span in error_records(capfire)} <= {SpanKind.CLIENT}
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(

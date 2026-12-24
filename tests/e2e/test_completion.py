@@ -1,17 +1,30 @@
-"""A posted text completes with a real model on the real stack."""
+"""A text completes with a real model on the real stack, posted or called plainly."""
 
 import asyncio
 import logging
 import re
 
+import httpx2
 import pytest
+from fastmcp import Client
+from fastmcp.client.transports import StreamableHttpTransport
 
+from mcp_harness.contract import PROCESS_TASK, Payload, TaskResult
 from tests.e2e.client_api import following, read_task
-from tests.e2e.stack import LLM_TIMEOUT, STACK_MARKS, TEXT, Stack, logs
+from tests.e2e.stack import (
+    LLM_TIMEOUT,
+    STACK_MARKS,
+    TEXT,
+    Stack,
+    logs,
+    timestamp,
+)
 from tests.support.server_agent import CONVERSATION_SKILL, TASK_SKILL, skill_uri
+from tests.support.tasks import result_of
 
 pytestmark = list(STACK_MARKS)
 LOGGER = logging.getLogger(__name__)
+CREATED = "task created "
 TOPIC = re.compile(
     r"bee|honey|pollinat|colon|crop|flower|food|agricultur", re.IGNORECASE
 )
@@ -25,6 +38,17 @@ Maya: Agreed. Tom fixes the payment tests first, and we release on Wednesday."""
 CONVERSATION_TOPIC = re.compile(
     r"release|payment|certificate|wednesday|postpone|delay", re.IGNORECASE
 )
+
+
+def assert_summarized(result: TaskResult, topic: re.Pattern[str]) -> None:
+    """One summary line and three distinct keywords, on the text's topic."""
+    keywords = [word.strip().casefold() for word in result.keywords]
+    assert len(keywords) == 3
+    assert all(keywords)
+    assert len(set(keywords)) == 3
+    assert "\n" not in result.summary
+    assert 10 <= len(result.summary) <= 400
+    assert topic.search(result.summary) or any(topic.search(k) for k in keywords)
 
 
 @pytest.mark.parametrize(
@@ -55,13 +79,7 @@ async def test_completed_task_has_summary_and_three_keywords(
     assert streamed.task == task
     assert task.status == "completed"
     assert task.result is not None
-    keywords = [word.strip().casefold() for word in task.result.keywords]
-    assert len(keywords) == 3
-    assert all(keywords)
-    assert len(set(keywords)) == 3
-    assert "\n" not in task.result.summary
-    assert 10 <= len(task.result.summary) <= 400
-    assert topic.search(task.result.summary) or any(topic.search(k) for k in keywords)
+    assert_summarized(task.result, topic)
 
     expected = (
         f"task created {task_id}",
@@ -80,3 +98,56 @@ async def test_completed_task_has_summary_and_three_keywords(
         if message in line
     ]
     assert observed == list(expected)
+
+
+@pytest.mark.parametrize("path", ["/mcp", "/health"])
+async def test_the_published_server_answers_a_foreign_host_and_origin_with_a_refusal(
+    stack: Stack, path: str
+) -> None:
+    url = stack.mcp_url.removesuffix("/mcp") + path
+    async with httpx2.AsyncClient(timeout=LLM_TIMEOUT) as http:
+        own = await http.get(url)
+        foreign_host = await http.get(url, headers={"host": "evil.example:8000"})
+        foreign_origin = await http.get(url, headers={"origin": "http://evil.example"})
+
+    assert own.status_code != httpx2.codes.MISDIRECTED_REQUEST
+    assert foreign_host.status_code == httpx2.codes.MISDIRECTED_REQUEST
+    assert foreign_origin.status_code == httpx2.codes.FORBIDDEN
+
+
+async def test_a_plain_mcp_call_returns_summary_and_three_keywords(
+    stack: Stack,
+) -> None:
+    since = timestamp()
+    plain = Client(
+        StreamableHttpTransport(stack.mcp_url), mode="legacy", timeout=LLM_TIMEOUT
+    )
+    async with plain:
+        listed = await plain.list_tools()
+        called = await plain.call_tool(PROCESS_TASK, Payload.process(TEXT))
+    ordered = await asyncio.to_thread(logs, stack, since=since)
+    [task_id] = [
+        line.split(CREATED, 1)[1].split()[0]
+        for line in ordered.splitlines()
+        if CREATED in line
+    ]
+    LOGGER.info("plain call %s", task_id)
+
+    assert [tool.name for tool in listed] == [PROCESS_TASK]
+    assert called.is_error is False
+    assert_summarized(result_of(called), TOPIC)
+    expected = (
+        f"task created {task_id}",
+        f"task claimed {task_id}",
+        f"event received task.created {task_id}",
+        f"agent run {task_id}",
+        f"task completed {task_id}",
+    )
+    observed = [
+        message
+        for line in ordered.splitlines()
+        for message in expected
+        if message in line
+    ]
+    assert observed == list(expected)
+    assert f"task ended {task_id}" not in ordered

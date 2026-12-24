@@ -7,8 +7,12 @@ services:
       dockerfile: docker/mcp-server/Dockerfile
     environment:
       SERVER_HOST: 0.0.0.0
+      SERVER_ALLOWED_HOSTS: mcp-server
       RESULT_TIMEOUT_SECONDS: ${RESULT_TIMEOUT_SECONDS:-300}
       LOGFIRE_TOKEN: ${LOGFIRE_TOKEN:-}
+    ports:
+      # Loopback only: the server has no authentication and its work calls the model.
+      - "127.0.0.1:8000:8000"
     healthcheck:
       test:
         - CMD

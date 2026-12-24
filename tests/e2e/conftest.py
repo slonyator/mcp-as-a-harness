@@ -18,7 +18,7 @@ from tests.e2e.stack import (
     timestamp,
     wait_for_log,
 )
-from tests.support.ports import free_port
+from tests.support.ports import free_ports
 
 LOGGER = logging.getLogger(__name__)
 
@@ -29,7 +29,8 @@ def stack() -> Iterator[Stack]:
     if not (ROOT / ".env").is_file():
         pytest.skip("e2e needs a .env with a real provider key")
     project = f"mcp-harness-e2e-{uuid.uuid4().hex[:8]}"
-    running = Stack(project, free_port())
+    first, second = free_ports(2)
+    running = Stack(project, first, second)
     try:
         LOGGER.info("compose project %s starting %s", project, timestamp())
         _ = compose(running, "up", "--build", "-d")

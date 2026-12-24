@@ -71,9 +71,11 @@ def record(monkeypatch: pytest.MonkeyPatch) -> list[Call]:
         port: int,
         path: str,
         middleware: list[Middleware],
+        host_origin_protection: bool,
+        allowed_hosts: list[str],
     ) -> None:
         recorded.append(("run", transport, host, port, path))
-        _ = middleware
+        _ = (middleware, host_origin_protection, allowed_hosts)
 
     def expected_outcomes(outcomes: Iterable[Outcome]) -> Expect:
         return Expect(recorded, outcomes)
@@ -115,8 +117,10 @@ def test_main_serves_the_deployed_layers_bound_to_the_configured_service(
         port: int,
         path: str,
         middleware: list[Middleware],
+        host_origin_protection: bool,
+        allowed_hosts: list[str],
     ) -> None:
-        _ = (transport, host, port)
+        _ = (transport, host, port, host_origin_protection, allowed_hosts)
         served.append((path, middleware))
 
     monkeypatch.delenv(RESULT_TIMEOUT_ENV, raising=False)
@@ -130,6 +134,36 @@ def test_main_serves_the_deployed_layers_bound_to_the_configured_service(
     assert [layer.cls for layer in layers] == [layer.cls for layer in expected]
     assert [layer.kwargs for layer in layers] == [layer.kwargs for layer in expected]
     assert [layer.kwargs["service"] for layer in layers if layer.kwargs] == [service]
+
+
+def test_main_guards_host_and_origin_and_allows_the_configured_hosts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    guards: list[tuple[bool, list[str]]] = []
+
+    def run(
+        _self: FastMCP[None],
+        transport: str,
+        *,
+        host: str,
+        port: int,
+        path: str,
+        middleware: list[Middleware],
+        host_origin_protection: bool,
+        allowed_hosts: list[str],
+    ) -> None:
+        _ = (transport, host, port, path, middleware)
+        guards.append((host_origin_protection, allowed_hosts))
+
+    def configure(service: Service) -> None:
+        _ = service
+
+    monkeypatch.setenv("SERVER_ALLOWED_HOSTS", "mcp-server,other")
+    monkeypatch.delenv(RESULT_TIMEOUT_ENV, raising=False)
+    monkeypatch.setattr("mcp_harness.telemetry.Service.configure", configure)
+    monkeypatch.setattr("fastmcp.FastMCP.run", run)
+    entry.main()
+    assert guards == [(True, ["mcp-server", "other"])]
 
 
 def test_main_reads_host(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -167,8 +201,11 @@ def test_main_serves_with_the_default_interrupt_action_and_restores_the_handler(
         port: int,
         path: str,
         middleware: list[Middleware],
+        host_origin_protection: bool,
+        allowed_hosts: list[str],
     ) -> None:
         _ = (transport, host, port, path, middleware)
+        _ = (host_origin_protection, allowed_hosts)
         serving.append(signal.getsignal(signal.SIGINT) is signal.SIG_DFL)
         if failure is not None:
             raise failure

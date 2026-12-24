@@ -2,6 +2,8 @@
 
 import asyncio
 import contextlib
+import json
+import re
 import signal
 import threading
 from collections.abc import Generator
@@ -10,6 +12,7 @@ from typing import Final, cast, final
 
 import logfire
 from mcp.shared.inbound import MCP_METHOD_HEADER
+from pydantic import JsonValue, TypeAdapter, ValidationError
 from starlette.datastructures import Headers
 from starlette.middleware import Middleware
 from starlette.responses import Response
@@ -20,6 +23,11 @@ from mcp_harness.contract import HEALTH_BODY, HEALTH_PATH
 
 STREAM_METHOD: Final = "events/stream"
 STOP_SIGNALS: Final = (signal.SIGTERM, signal.SIGINT)
+STOPPING_KEY: Final = "mcp_harness.stopping"
+STOPPING_TEXT: Final = "the server is stopping"
+_OBJECT: Final = TypeAdapter(dict[str, JsonValue])
+_SSE_LINE_END: Final = re.compile(rb"\r\n|\r|\n")
+_SSE_BOUNDARY: Final = re.compile(rb"(?>\r\n|\r|\n){2}")
 
 
 @final
@@ -124,8 +132,128 @@ class _Stream:
 
 
 @final
+class _Call:
+    """One tool call's channels, which answer a call that a stop closed first.
+
+    On a session opened by a handshake the response is an event stream that its
+    own shutdown watcher may close before the tool's answer is written. This
+    wrapper owns the end of that response: it never ends before the call has an
+    answer, and a stop answers with the tool error the call itself would give.
+    """
+
+    def __init__(self, receive: Receive, send: Send, stopping: asyncio.Event) -> None:
+        """Wrap the channels of a request; `stopping` is set when the server stops."""
+        self._receive = receive
+        self._send = send
+        self._stopping = stopping
+        self._body = bytearray()
+        self._call_id: JsonValue = None
+        self._events = False
+        self._answered = False
+        self._pending = bytearray()
+
+    async def receive(self) -> Message:
+        """The client's next message, noting the request body."""
+        message = await self._receive()
+        if cast("str", message["type"]) == "http.request":
+            self._body += cast("bytes", message.get("body", b""))
+        return message
+
+    async def send(self, message: Message) -> None:
+        """Send a message; answer the call first when a stop ends its response."""
+        kind = cast("str", message["type"])
+        if kind == "http.response.start":
+            headers = Headers(raw=cast("list[tuple[bytes, bytes]]", message["headers"]))
+            self._events = (
+                headers.get("content-type", "").startswith("text/event-stream")
+                and self._noting_the_call()
+            )
+        elif self._events:
+            await self._send_events(message)
+            return
+        await self._send(message)
+
+    def _noting_the_call(self) -> bool:
+        try:
+            request = _OBJECT.validate_json(self._body)
+        except ValidationError:
+            return False
+        finally:
+            self._body.clear()
+        if request.get("method") != "tools/call":
+            return False
+        self._call_id = request.get("id")
+        return self._call_id is not None
+
+    async def _send_events(self, message: Message) -> None:
+        more = cast("bool", message.get("more_body", False))
+        before = len(self._pending)
+        self._pending += cast("bytes", message.get("body", b""))
+        cut = self._complete_events(before)
+        complete = bytes(self._pending[:cut])
+        del self._pending[:cut]
+        self._answered = self._answered or self._answers(complete)
+        if more:
+            await self._forward(complete, more_body=True)
+            return
+        tail = bytes(self._pending)
+        self._pending.clear()
+        if not self._answered and self._stopping.is_set():
+            await self._forward(complete, more_body=True)
+            await self._answer_the_stop()
+            await self._forward(b"", more_body=False)
+            return
+        await self._forward(complete + tail, more_body=False)
+
+    async def _forward(self, body: bytes, *, more_body: bool) -> None:
+        if body or not more_body:
+            event: Message = {
+                "type": "http.response.body",
+                "body": body,
+                "more_body": more_body,
+            }
+            await self._send(event)
+
+    def _complete_events(self, searched: int) -> int:
+        end = 0
+        for boundary in _SSE_BOUNDARY.finditer(self._pending, max(0, searched - 3)):
+            end = boundary.end()
+        return end
+
+    async def _answer_the_stop(self) -> None:
+        error = {
+            "content": [{"type": "text", "text": STOPPING_TEXT}],
+            "isError": True,
+        }
+        answer = {"jsonrpc": "2.0", "id": self._call_id, "result": error}
+        data = f"event: message\r\ndata: {json.dumps(answer)}\r\n\r\n".encode()
+        await self._forward(data, more_body=True)
+        self._answered = True
+
+    def _answers(self, events: bytes) -> bool:
+        return any(
+            message.get("id") == self._call_id
+            and ("result" in message or "error" in message)
+            for message in self._messages(_SSE_LINE_END.split(events))
+        )
+
+    @staticmethod
+    def _messages(lines: list[bytes]) -> Generator[dict[str, JsonValue]]:
+        for raw in lines:
+            line = raw.decode(errors="replace")
+            if line.startswith("data:"):
+                with contextlib.suppress(ValidationError):
+                    yield _OBJECT.validate_json(line.removeprefix("data:"))
+
+
+@final
 class _EndStreamsOnStop:
     """End the open event streams as soon as a signal stops the server.
+
+    Every other request learns of the stop through its request scope, so that a
+    plain tool call answers, on a session opened by a handshake as on one
+    without, before the response transport closes it, instead of waiting out
+    the graceful timeout.
 
     Uvicorn waits for open requests before it tells the app to shut down, and an
     event stream never finishes on its own. Left open, it would be cancelled
@@ -151,7 +279,9 @@ class _EndStreamsOnStop:
             await self._app(scope, stream.receive, stream.send)
             await stream.finish()
         else:
-            await self._app(scope, receive, send)
+            scope[STOPPING_KEY] = self._stopping
+            call = _Call(receive, send, self._stopping)
+            await self._app(scope, call.receive, call.send)
 
     @contextlib.contextmanager
     def _noting_signals(self) -> Generator[None]:
