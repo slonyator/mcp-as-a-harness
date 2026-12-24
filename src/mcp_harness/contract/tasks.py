@@ -83,7 +83,7 @@ class _ToolOutcome(BaseModel):
 class TaskOutput(_ToolOutcome):
     """A tool result read by callers that need the processed output."""
 
-    structured_content: TaskResult | None = Field(
+    structured_content: TaskResult | Translation | None = Field(
         default=None, alias="structuredContent"
     )
 

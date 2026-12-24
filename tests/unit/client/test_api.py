@@ -181,6 +181,7 @@ class TestBuild:
             "Receipt",
             "Snapshot",
             "TaskResult",
+            "Translation",
             "ValidationError",
         }
 

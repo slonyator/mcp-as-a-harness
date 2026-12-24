@@ -78,7 +78,7 @@ async def test_completed_task_has_summary_and_three_keywords(
     assert streamed.event == "task.completed"
     assert streamed.task == task
     assert task.status == "completed"
-    assert task.result is not None
+    assert isinstance(task.result, TaskResult)
     assert_summarized(task.result, topic)
 
     expected = (
