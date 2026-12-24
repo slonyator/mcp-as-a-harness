@@ -166,6 +166,12 @@ TOOL_ANNOTATIONS: Final = {
         idempotent_hint=True,
         open_world_hint=False,
     ),
+    COMPLETE_TASK: ToolAnnotations(
+        read_only_hint=False,
+        destructive_hint=True,
+        idempotent_hint=False,
+        open_world_hint=False,
+    ),
 }
 
 
