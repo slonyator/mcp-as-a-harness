@@ -23,7 +23,7 @@ In this project, agents sit on both sides of the workflow. The **requesting agen
 
 ### The requesting agent
 
-The requesting agent sees one tool, `analyze_text`. When its model asks to use it, the service running the agent checks that the model passed along the original text unchanged. The service handles the rest.
+Here’s how the requesting agent uses MCP to discover tools and manage tasks.
 
 | What the requesting service does | MCP call |
 | --- | --- |
