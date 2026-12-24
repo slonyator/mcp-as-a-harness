@@ -496,7 +496,16 @@ class Instance:
             """
             return waiters.claim(task_id, claimant)
 
-        _ = mcp.tool(claim_task, run_in_thread=False)
+        _ = mcp.tool(
+            claim_task,
+            run_in_thread=False,
+            annotations=ToolAnnotations(
+                read_only_hint=False,
+                destructive_hint=False,
+                idempotent_hint=True,
+                open_world_hint=False,
+            ),
+        )
 
     @staticmethod
     def _add_complete_tool(mcp: FastMCP[None], waiters: Waiters) -> None:

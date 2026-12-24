@@ -160,6 +160,12 @@ TOOL_ANNOTATIONS: Final = {
     PROCESS_TASK: ToolAnnotations(
         read_only_hint=False, destructive_hint=False, open_world_hint=False
     ),
+    CLAIM_TASK: ToolAnnotations(
+        read_only_hint=False,
+        destructive_hint=False,
+        idempotent_hint=True,
+        open_world_hint=False,
+    ),
 }
 
 
