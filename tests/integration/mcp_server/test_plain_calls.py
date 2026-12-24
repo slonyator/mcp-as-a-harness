@@ -19,11 +19,13 @@ from pydantic import JsonValue, TypeAdapter
 from mcp_harness import telemetry
 from mcp_harness.contract import (
     PROCESS_TASK,
+    PROTOCOL_ERROR,
     TASK_CREATED,
     Payload,
     Refusal,
     Session,
     TaskCreated,
+    TaskResult,
     UnavailableError,
 )
 from mcp_harness.mcp_server import Instance
@@ -39,12 +41,12 @@ from tests.support.tasks import (
     ended,
     hand_back,
     hand_back_failure,
+    known_by_id,
     outcome_of,
     result_of,
     served,
     start_task,
     text_of,
-    work_off,
 )
 
 ACCEPT: Final = {"accept": "application/json, text/event-stream"}
@@ -111,29 +113,69 @@ pytestmark = [
 async def test_a_plain_call_over_http_returns_the_result_a_task_call_gets(
     capfire: CaptureLogfire,
 ) -> None:
+    plain_text, task_text = "Plain text.", "Task text."
+    results = {
+        plain_text: TaskResult(summary="Plain.", keywords=["p", "q", "r"]),
+        task_text: TaskResult(summary="Task.", keywords=["x", "y", "z"]),
+    }
     server = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
     async with served(server) as (worker, heard):
         plain = Client(StreamableHttpTransport(worker.transport.url), mode="legacy")
         async with plain:
             listed = await plain.list_tools()
             calling = asyncio.create_task(
-                plain.call_tool(PROCESS_TASK, Payload.process(TEXT))
+                plain.call_tool(PROCESS_TASK, Payload.process(plain_text))
             )
-            task = await start_task(worker)
+            _ = await heard.wait_for(1)
+            task = await start_task(worker, task_text)
             occurrences = await heard.wait_for(2)
-            await work_off(worker, occurrences)
+            for occurrence in reversed(occurrences):
+                description = TaskCreated.parse(occurrence).description
+                accepted = await hand_back(
+                    worker, occurrence.event_id, results[description]
+                )
+                assert accepted.is_error is False
             called = await asyncio.wait_for(calling, EVENT_TIMEOUT)
             final_state = await ended(task)
 
     assert [tool.name for tool in listed] == [PROCESS_TASK]
-    assert [TaskCreated.parse(each).description for each in occurrences] == [TEXT] * 2
+    assert [TaskCreated.parse(each).description for each in occurrences] == [
+        plain_text,
+        task_text,
+    ]
     assert called.is_error is False
-    assert result_of(called) == RESULT
-    assert outcome_of(final_state).structured_content == RESULT
+    assert result_of(called) == results[plain_text]
+    assert outcome_of(final_state).structured_content == results[task_text]
     assert len(logs(capfire, "task completed {task_id}")) == 1 + 1
     [announced] = logs(capfire, "task ended {task_id}")
     assert (announced.attributes or {})["task_id"] == task.task_id
     assert error_records(capfire) == []
+
+
+async def test_the_tasks_extension_cannot_read_or_cancel_a_pending_plain_call() -> None:
+    server = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
+    async with served(server) as (worker, heard):
+        plain = Client(StreamableHttpTransport(worker.transport.url), mode="legacy")
+        async with plain:
+            calling = asyncio.create_task(
+                plain.call_tool(PROCESS_TASK, Payload.process(TEXT))
+            )
+            [occurrence] = await heard.wait_for(1)
+            handle = known_by_id(worker, occurrence.event_id)
+            async with asyncio.timeout(EVENT_TIMEOUT):
+                with pytest.raises(PROTOCOL_ERROR) as read:
+                    _ = await handle.status()
+                with pytest.raises(PROTOCOL_ERROR) as cancelled:
+                    await handle.cancel()
+            accepted = await hand_back(worker, occurrence.event_id)
+            called = await asyncio.wait_for(calling, EVENT_TIMEOUT)
+
+    for refused in (read, cancelled):
+        assert "-32602" in repr(refused.value)
+        assert f"Task {occurrence.event_id} not found" in str(refused.value)
+    assert accepted.is_error is False
+    assert called.is_error is False
+    assert result_of(called) == RESULT
 
 
 async def test_a_plain_call_over_http_nobody_answers_records_no_server_error(

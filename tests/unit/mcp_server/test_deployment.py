@@ -100,8 +100,10 @@ class ClosingOnStop:
         split_at: int | None = None,
         in_final: bool = False,
         cut_off: int = 0,
+        stops: bool = True,
         content_type: bytes = b"text/event-stream",
     ) -> None:
+        self.stops = stops
         self.answers = answers
         self.text = text
         self.split_at = split_at
@@ -140,7 +142,8 @@ class ClosingOnStop:
         }
         await send(head)
         stopping = cast("asyncio.Event", scope[STOPPING_KEY])
-        stopping.set()
+        if self.stops:
+            stopping.set()
         parts = self.parts()
         final_body = parts.pop() if self.in_final else b""
         for part in parts:
@@ -184,6 +187,7 @@ async def call_closed_by_a_stop(
     split_at: int | None = None,
     in_final: bool = False,
     cut_off: int = 0,
+    stops: bool = True,
     content_type: bytes = b"text/event-stream",
     request_chunks: int = 1,
     request_body: bytes | None = None,
@@ -194,6 +198,7 @@ async def call_closed_by_a_stop(
         split_at=split_at,
         in_final=in_final,
         cut_off=cut_off,
+        stops=stops,
         content_type=content_type,
     )
     app = Starlette(
@@ -347,15 +352,27 @@ class TestMiddleware:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("in_final", [False, True])
-    async def test_delivers_every_byte_of_an_answered_call_ending_without_a_blank_line(
+    async def test_delivers_every_byte_of_an_unterminated_answer_when_no_stop_is_set(
         self, *, in_final: bool
     ) -> None:
-        closing = ClosingOnStop(answers=True, text="é€", cut_off=4)
+        closing = ClosingOnStop(answers=True, text="é€", cut_off=4, stops=False)
         body = await call_closed_by_a_stop(
-            answers=True, text="é€", in_final=in_final, cut_off=4
+            answers=True, text="é€", in_final=in_final, cut_off=4, stops=False
         )
         assert body == b"".join(closing.parts())
         assert not body.endswith(b"\r\n\r\n")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("in_final", [False, True])
+    @pytest.mark.parametrize("cut_off", [1, 2, 3, 4, 5, 10])
+    async def test_answers_a_stop_that_cut_the_answering_event_before_its_blank_line(
+        self, *, in_final: bool, cut_off: int
+    ) -> None:
+        body = await call_closed_by_a_stop(
+            answers=True, text="é€", in_final=in_final, cut_off=cut_off
+        )
+        [answer] = answers_to_the_call(body)
+        assert answer["id"] == 7
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("answers", [False, True])

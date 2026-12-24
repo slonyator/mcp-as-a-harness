@@ -198,7 +198,6 @@ class _Call:
             return
         tail = bytes(self._pending)
         self._pending.clear()
-        self._answered = self._answered or self._answers(tail)
         if not self._answered and self._stopping.is_set():
             await self._forward(complete, more_body=True)
             await self._answer_the_stop()
