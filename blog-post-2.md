@@ -13,11 +13,13 @@ First, I came across Philipp Schmid's blog post [Why I'm Bullish on MCP for 2027
 
 So I decided to give it a try. I built a small project to see how much of an agent harness could live inside an MCP server. In it, multiple agents work together without ever calling each other directly.
 
-## How the agents work together
+## How an MCP tool call puts another agent to work
 
 We usually think of agents as consumers of MCP tools. But what if other agents did the work behind a tool call?
 
 In this project, agents sit on both sides of the workflow. The **requesting agent** calls a tool. The **worker agents** listen for work and use the same server’s tools to send back results. From the protocol’s perspective, **they’re all MCP clients.**
+
+I built the harness so that skill selection happens in the background. The requesting agent doesn’t even need to know which skills are available. MCP leaves that choice to the application.
 
 ![The requesting agent calls a tool on the MCP server. Worker agents receive an event and return the result through that same server.](mcp-agent-roles.svg)
 
@@ -36,7 +38,9 @@ What I like about this setup is that the same tool also works without the Tasks 
 
 ### The MCP server
 
-The server coordinates the work. It gives the requesting agent a task ID and uses **events** to keep both sides informed.
+When the requesting agent calls `analyze_text` as an **MCP Task**, the server gives it an ID to track the work. How does a worker find out there’s something to do?
+
+That’s where **Events** come in. The server announces the work to subscribed workers and waits for a result. The same MCP server also hosts the **skills** the workers use.
 
 | Event | Who listens | What happens next |
 | --- | --- | --- |
@@ -44,13 +48,15 @@ The server coordinates the work. It gives the requesting agent a task ID and use
 | `work.completed` or `work.failed` | Requesting agent | It fetches the outcome using the task ID. |
 | `work.cancelled` | Requesting agent and workers | The requesting agent checks the final status. The worker handling the task stops if it can. |
 
-The requesting agent checks the task’s status with `tasks/get` as soon as it receives an ending event. It also polls periodically in case it misses the event.
+The requesting agent uses the original ID to fetch the task’s status and result with `tasks/get`. It checks when an event arrives and polls periodically in case it misses one.
 
 ### The worker agents
 
-If every worker hears about the same job, what keeps them from doing it twice?
+Each worker subscribes to `work.available` **event**. The event carries the task ID and description, so the worker can call `claim_work` right away. It never needs to look up the **task** with `tasks/get`.
 
-Each worker asks the server to reserve the job for it. The server grants only one claim. That’s where the first of the three worker tools comes in.
+Once a worker claims a task, it asks the MCP server which **skills** are available, picks one based on the task description, and loads it on the fly.
+
+The server exposes three additional tools to workers. They use the same task ID throughout.
 
 | Worker tool | What the worker sends | What the server does |
 | --- | --- | --- |
@@ -58,6 +64,4 @@ Each worker asks the server to reserve the job for it. The server grants only on
 | `submit_result` | Both IDs and the result | Makes the result available to the requesting agent. |
 | `report_failure` | Both IDs and an error message | Records the failure so the requesting agent can see what went wrong. |
 
-Only the worker with the claim runs a model. It lists the **skills** on the server, selects one, reads its instructions, and does the work. It then calls either `submit_result` or `report_failure`. The other workers stay available for the next job.
-
-The requesting agent never has to choose a worker, and the server never has to call an agent.
+The requesting agent never has to choose a worker, and the server never has to call an agent. Let’s follow a request through Logfire to see how that plays out.
