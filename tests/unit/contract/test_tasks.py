@@ -16,8 +16,10 @@ from pydantic import BaseModel, JsonValue, ValidationError
 from mcp_harness.contract import (
     ANALYZE_TEXT,
     CLAIM_WORK,
+    PROOFREADING,
     REPORT_FAILURE,
     SUBMIT_RESULT,
+    TRANSLATION,
     WORK_AVAILABLE,
     WORK_CANCELLED,
     WORK_COMPLETED,
@@ -25,6 +27,7 @@ from mcp_harness.contract import (
     Instructions,
     Payload,
     Refusal,
+    Step,
     Subscription,
     TaskCancelled,
     TaskClaim,
@@ -33,6 +36,7 @@ from mcp_harness.contract import (
     TaskFailed,
     TaskResult,
     TaskStatus,
+    Translation,
 )
 from mcp_harness.contract.upstream.tasks import ToolCall
 from mcp_harness.mcp_server import Instance
@@ -183,6 +187,15 @@ class TestComplete:
         assert accepted.is_error is False
         assert outcome_of(final).structured_content == RESULT
 
+    def test_complete_a_step_with_its_translation(self) -> None:
+        payload = Payload.complete("id", Translation(translation="Ein Text."), "a")
+
+        assert payload == {
+            "task_id": "id",
+            "result": {"translation": "Ein Text."},
+            "claimant": "a",
+        }
+
 
 @final
 class AnswerClaims(Middleware):
@@ -265,6 +278,7 @@ class TestText:
         [
             (Refusal.NOT_WAITING, "task a1 is not waiting"),
             (Refusal.CLAIMED_BY_ANOTHER, "task a1 is claimed by another worker"),
+            (Refusal.EXCLUDED, "task a1 is not open to this worker"),
         ],
     )
     def test_names_the_task_and_the_reason(self, refusal: Refusal, text: str) -> None:
@@ -303,6 +317,14 @@ class TestPattern:
         assert not re.fullmatch(Refusal.pattern(), text)
 
 
+class TestTranslate:
+    def test_builds_the_translate_text_arguments(self) -> None:
+        assert Payload.translate("Some text.", "German") == {
+            "text": "Some text.",
+            "language": "German",
+        }
+
+
 class TestClaim:
     def test_builds_the_claim_work_arguments(self) -> None:
         assert Payload.claim("t1", "worker-a") == {
@@ -321,6 +343,37 @@ class TestParse:
         assert occurrence.model_dump_json(include={"data"}) == (
             '{"data":{"task_id":"t","description":"Some text."}}'
         )
+
+    @pytest.mark.asyncio
+    async def test_a_proofreading_step_carries_its_language_and_draft(self) -> None:
+        created = TaskCreated(
+            task_id="t:proofreading",
+            description="Some text.",
+            step=PROOFREADING,
+            language="German",
+            draft="Ein Text.",
+        )
+
+        occurrence = await emit_and_receive(created, WORK_AVAILABLE)
+
+        assert TaskCreated.parse(occurrence) == created
+        assert occurrence.model_dump_json(include={"data"}) == (
+            '{"data":{"task_id":"t:proofreading","description":"Some text.",'
+            '"step":"proofreading","language":"German","draft":"Ein Text."}}'
+        )
+
+    @pytest.mark.parametrize(
+        ("step", "language"),
+        [(TRANSLATION, None), (PROOFREADING, None), (PROOFREADING, "German")],
+        ids=["no language", "nothing", "no draft"],
+    )
+    def test_rejects_a_step_without_its_input(
+        self, step: Step, language: str | None
+    ) -> None:
+        with pytest.raises(ValidationError):
+            _ = TaskCreated(
+                task_id="t", description="Some text.", step=step, language=language
+            )
 
     @pytest.mark.asyncio
     async def test_rejects_an_empty_description(self) -> None:

@@ -14,6 +14,7 @@ from mcp_harness.contract.tasks import (
     Payload,
     Refusal,
     TaskResult,
+    Translation,
 )
 
 
@@ -34,7 +35,7 @@ class Delivery(BaseModel):
         client: Client[TransportT],
         task_id: str,
         claimant: str,
-        result: TaskResult,
+        result: TaskResult | Translation,
         *,
         seconds: float,
     ) -> Delivery:

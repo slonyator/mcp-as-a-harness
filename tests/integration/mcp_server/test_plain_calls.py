@@ -34,6 +34,7 @@ from tests.spans import error_records, exception_types, logs
 from tests.support.http_server import GRACE_SECONDS, RestartableMcpServer, deployed_app
 from tests.support.sessions import drain
 from tests.support.tasks import (
+    REQUESTER_TOOLS,
     RESULT,
     STREAM_ENDED,
     TEXT,
@@ -138,7 +139,7 @@ async def test_a_plain_call_over_http_returns_the_result_a_task_call_gets(
             called = await asyncio.wait_for(calling, EVENT_TIMEOUT)
             final_state = await ended(task)
 
-    assert [tool.name for tool in listed] == [ANALYZE_TEXT]
+    assert [tool.name for tool in listed] == REQUESTER_TOOLS
     assert [TaskCreated.parse(each).description for each in occurrences] == [
         plain_text,
         task_text,

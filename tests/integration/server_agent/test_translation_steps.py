@@ -1,0 +1,84 @@
+"""Two event agents carry one translation: one translates, the other proofreads."""
+
+from typing import Final
+
+import pytest
+from logfire.testing import CaptureLogfire
+
+from mcp_harness.contract import PROOFREADING, Session, Translation
+from tests.conftest import tolerate_unclosed_push_stream
+from tests.spans import error_records, logs
+from tests.support.client import wait_for_logs
+from tests.support.http_server import RestartableMcpServer
+from tests.support.server_agent import RecordingModel, event_agent
+from tests.support.tasks import LANGUAGE, TEXT, ended, outcome_of, start_translation
+
+pytestmark = [
+    pytest.mark.asyncio,
+]
+
+SUBSCRIBED: Final = "subscribed to {event_type}"
+CLAIMED: Final = "task claimed {task_id}"
+SELECTION: Final = "skill selection {task_id}"
+EVENT_TASK: Final = "event agent task {task_id}"
+SOURCE: Final = f"Target language: {LANGUAGE}\n\nText:\n{TEXT}"
+FLOW: Final = (
+    "task created {task_id}",
+    CLAIMED,
+    "event received {event_type} {task_id}",
+    "skill loaded {skill_uri} for {task_id}",
+    "agent run {task_id}",
+    "task completed {task_id}",
+)
+
+
+def flow_of(capfire: CaptureLogfire, task_id: str) -> list[str]:
+    """The templates the one piece of work left, in the order they started."""
+    records = sorted(
+        (record.start_time or 0, template)
+        for template in (*FLOW, SELECTION)
+        for record in logs(capfire, template)
+        if (record.attributes or {}).get("task_id") == task_id
+    )
+    return [template for _, template in records]
+
+
+def claimant_of(capfire: CaptureLogfire, task_id: str) -> str:
+    [claimed] = [
+        record
+        for record in logs(capfire, CLAIMED)
+        if (record.attributes or {}).get("task_id") == task_id
+    ]
+    return str((claimed.attributes or {}).get("claimant"))
+
+
+async def test_a_translation_is_proofread_by_another_worker_before_it_returns(
+    capfire: CaptureLogfire,
+) -> None:
+    results = [
+        Translation(translation="Von einem."),
+        Translation(translation="Vom anderen."),
+    ]
+    models = [RecordingModel(result) for result in results]
+    with tolerate_unclosed_push_stream():
+        async with (
+            RestartableMcpServer() as mcp,
+            event_agent(mcp, models[0].worker()),
+            event_agent(mcp, models[1].worker()),
+            Session.http(mcp.url) as client,
+        ):
+            await wait_for_logs(capfire, SUBSCRIBED, 4)
+            task = await start_translation(client)
+            outcome = outcome_of(await ended(task))
+            await wait_for_logs(capfire, EVENT_TASK, 4)
+    second_id = f"{task.task_id}:{PROOFREADING}"
+    [translator] = [model for model in models if model.prompts == [SOURCE]]
+    [proofreader] = [model for model in models if model is not translator]
+    draft = results[models.index(translator)].translation
+    assert proofreader.prompts == [f"{SOURCE}\n\nDraft translation:\n{draft}"]
+    assert outcome.structured_content == proofreader.result
+    assert [model.offered for model in models] == [[], []]
+    assert flow_of(capfire, task.task_id) == list(FLOW)
+    assert flow_of(capfire, second_id) == list(FLOW)
+    assert claimant_of(capfire, task.task_id) != claimant_of(capfire, second_id)
+    assert error_records(capfire) == []

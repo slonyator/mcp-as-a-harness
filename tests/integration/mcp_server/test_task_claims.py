@@ -1,6 +1,7 @@
 """Claims on waiting Tasks: one grant per Task, held until the Task ends."""
 
 import asyncio
+import json
 from typing import Final, final, override
 
 import pytest
@@ -13,7 +14,6 @@ from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.trace import SpanKind
 
 from mcp_harness.contract import (
-    ANALYZE_TEXT,
     CLAIM_WORK,
     REPORT_FAILURE,
     SUBMIT_RESULT,
@@ -25,6 +25,8 @@ from mcp_harness.mcp_server import Instance
 from tests.conftest import EVENT_TIMEOUT
 from tests.spans import descends_from, error_records, exception_types, logs
 from tests.support.tasks import (
+    LISTED_TOOLS,
+    REQUESTER_TOOLS,
     RESULT,
     cancel_task,
     claim,
@@ -260,8 +262,8 @@ async def test_a_session_that_is_no_worker_is_refused_a_worker_tool_over_http(
     assert {
         str((each.attributes or {}).get("tools")) for each in logs(capfire, _LISTED)
     } == {
-        f'["{ANALYZE_TEXT}"]',
-        f'["{ANALYZE_TEXT}","{CLAIM_WORK}","{SUBMIT_RESULT}","{REPORT_FAILURE}"]',
+        json.dumps(REQUESTER_TOOLS, separators=(",", ":")),
+        json.dumps(LISTED_TOOLS, separators=(",", ":")),
     }
     assert refusal.is_error is True
     assert text_of(refusal) == f"{tool} is for workers only"

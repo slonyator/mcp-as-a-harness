@@ -9,7 +9,7 @@ import pytest
 from fastmcp import Client
 from fastmcp.client.transports import StreamableHttpTransport
 
-from mcp_harness.contract import ANALYZE_TEXT, Payload, TaskResult
+from mcp_harness.contract import ANALYZE_TEXT, TRANSLATE_TEXT, Payload, TaskResult
 from tests.e2e.client_api import following, read_task
 from tests.e2e.stack import (
     LLM_TIMEOUT,
@@ -133,7 +133,7 @@ async def test_a_plain_mcp_call_returns_summary_and_three_keywords(
     ]
     LOGGER.info("plain call %s", task_id)
 
-    assert [tool.name for tool in listed] == [ANALYZE_TEXT]
+    assert [tool.name for tool in listed] == [ANALYZE_TEXT, TRANSLATE_TEXT]
     assert called.is_error is False
     assert_summarized(result_of(called), TOPIC)
     expected = (

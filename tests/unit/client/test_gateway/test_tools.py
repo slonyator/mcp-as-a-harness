@@ -4,10 +4,8 @@ from mcp.types import INVALID_PARAMS
 
 from mcp_harness.client.gateway import START_REFUSED, StartRefusedError, TaskServer
 from mcp_harness.contract import (
-    ANALYZE_TEXT,
     CLAIM_WORK,
     REPORT_FAILURE,
-    SUBMIT_RESULT,
     Payload,
     Session,
     UnavailableError,
@@ -19,6 +17,7 @@ from tests.spans import exception_types, logs
 from tests.support.client import WARN
 from tests.support.http_server import RestartableMcpServer
 from tests.support.sessions import session_on
+from tests.support.tasks import TOOL_NAMES
 from tests.support.unreachable import REJECTED, Rejecting
 
 CALL = "tools/call"
@@ -33,12 +32,7 @@ class TestTools:
             tools = await TaskServer(session).tools()
 
         [process, *_] = tools
-        assert {tool.name for tool in tools} == {
-            ANALYZE_TEXT,
-            CLAIM_WORK,
-            SUBMIT_RESULT,
-            REPORT_FAILURE,
-        }
+        assert {tool.name for tool in tools} == TOOL_NAMES
         assert (process.description or "").startswith("Summarize a text")
         assert process.input_schema["required"] == ["description"]
 

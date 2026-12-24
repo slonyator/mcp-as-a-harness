@@ -16,6 +16,8 @@ from pydantic import (
     Field,
     JsonValue,
     StringConstraints,
+    model_serializer,
+    model_validator,
 )
 
 WORK_AVAILABLE: Final = "work.available"
@@ -26,6 +28,7 @@ WORK_CANCELLED: Final = "work.cancelled"
 CLAIM_WORK: Final = "claim_work"
 SUBMIT_RESULT: Final = "submit_result"
 ANALYZE_TEXT: Final = "analyze_text"
+TRANSLATE_TEXT: Final = "translate_text"
 REPORT_FAILURE: Final = "report_failure"
 
 WORKER_TOOLS: Final = frozenset({CLAIM_WORK, SUBMIT_RESULT, REPORT_FAILURE})
@@ -33,6 +36,13 @@ WORKER_TOOLS: Final = frozenset({CLAIM_WORK, SUBMIT_RESULT, REPORT_FAILURE})
 
 WORKER_EXTENSION: Final = "io.github.mcp-harness/worker"
 """The MCP extension a session declares to be a worker's."""
+
+TRANSLATION: Final = "translation"
+PROOFREADING: Final = "proofreading"
+type Step = Literal["translation", "proofreading"]
+STEPS: Final[tuple[Step, ...]] = (TRANSLATION, PROOFREADING)
+"""The steps of a translation, in the order the server announces them."""
+"""The steps of a translation, each done by a worker of its own."""
 
 SKILL_FILE: Final = "SKILL.md"
 
@@ -53,6 +63,14 @@ class TaskResult(BaseModel):
         min_length=3,
         max_length=3,
         description="Exactly three keywords for the text.",
+    )
+
+
+class Translation(BaseModel):
+    """A text in another language."""
+
+    translation: NonEmptyStr = Field(
+        description="The whole text in the target language."
     )
 
 
@@ -99,7 +117,7 @@ class TaskStatus[OutputT: _ToolOutcome = _ToolOutcome](BaseModel):
 class TaskClaim(BaseModel):
     """The server's answer to a worker that claims a task."""
 
-    outcome: Literal["granted", "taken", "not_waiting"]
+    outcome: Literal["granted", "taken", "not_waiting", "excluded"]
 
     @staticmethod
     async def ask[TransportT: ClientTransport](
@@ -136,6 +154,7 @@ class Refusal(StrEnum):
 
     NOT_WAITING = "not waiting"
     CLAIMED_BY_ANOTHER = "claimed by another worker"
+    EXCLUDED = "not open to this worker"
 
     def text(self, task_id: str) -> str:
         """Build the tool error text that refuses a hand-back of `task_id`."""
@@ -158,10 +177,39 @@ class Refusal(StrEnum):
 
 
 class TaskCreated(BaseModel):
-    """A task was created; it carries what the event agent needs to process it."""
+    """A task was created; it carries what the event agent needs to process it.
+
+    Work that is one step of a translation names the step and the target
+    language, and proofreading carries the draft to check. Fields that are
+    absent are left out of the event.
+    """
 
     task_id: str
     description: NonEmptyStr
+    step: Step | None = None
+    language: NonEmptyStr | None = None
+    draft: NonEmptyStr | None = None
+
+    @model_validator(mode="after")
+    def _a_step_carries_its_input(self) -> Self:
+        if self.step is not None and self.language is None:
+            msg = "a step names its target language"
+            raise ValueError(msg)
+        if self.step == PROOFREADING and self.draft is None:
+            msg = "proofreading carries the draft"
+            raise ValueError(msg)
+        return self
+
+    @model_serializer(mode="plain")
+    def _without_absent_fields(self) -> dict[str, JsonValue]:
+        fields: dict[str, JsonValue] = {
+            "task_id": self.task_id,
+            "description": self.description,
+            "step": self.step,
+            "language": self.language,
+            "draft": self.draft,
+        }
+        return {name: value for name, value in fields.items() if value is not None}
 
     @classmethod
     def parse(cls, occurrence: EventOccurrence) -> Self:
@@ -246,6 +294,11 @@ class Payload:
         return {"description": description}
 
     @staticmethod
+    def translate(text: str, language: str) -> dict[str, JsonValue]:
+        """Build translate_text arguments."""
+        return {"text": text, "language": language}
+
+    @staticmethod
     def claim(task_id: str, claimant: str) -> dict[str, JsonValue]:
         """Build claim_work arguments."""
         return {"task_id": task_id, "claimant": claimant}
@@ -259,15 +312,16 @@ class Payload:
 
     @staticmethod
     def complete(
-        task_id: str, result: TaskResult, claimant: str | None = None
+        task_id: str, result: TaskResult | Translation, claimant: str | None = None
     ) -> dict[str, JsonValue]:
         """Build submit_result arguments with the result as a JSON object."""
-        keywords: list[JsonValue] = [*result.keywords]
-        return {
-            "task_id": task_id,
-            "result": {"summary": result.summary, "keywords": keywords},
-            "claimant": claimant,
-        }
+        handed: dict[str, JsonValue]
+        if isinstance(result, Translation):
+            handed = {"translation": result.translation}
+        else:
+            keywords: list[JsonValue] = [*result.keywords]
+            handed = {"summary": result.summary, "keywords": keywords}
+        return {"task_id": task_id, "result": handed, "claimant": claimant}
 
 
 @final

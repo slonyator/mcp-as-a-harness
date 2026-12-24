@@ -4,6 +4,7 @@ import asyncio
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from functools import partial
+from pathlib import Path
 from typing import final, override
 
 import httpx2
@@ -23,19 +24,23 @@ from pytest_mock import MockerFixture
 from mcp_harness.contract import (
     CLAIM_WORK,
     SUBMIT_RESULT,
+    WORK_AVAILABLE,
     Session,
     UnavailableError,
 )
 from mcp_harness.mcp_server import Instance
 from mcp_harness.mcp_server.server import SKILLS_DIR
 from mcp_harness.server_agent.tasks import Worker
-from tests.conftest import EVENT_TIMEOUT, InMemoryClient
+from tests.conftest import EVENT_TIMEOUT, InMemoryClient, listen
 from tests.spans import ERROR_LEVEL, finished, logs
 from tests.support.server_agent import (
+    CONVERSATION_SKILL,
     HOST_POLICY,
+    PROOFREADING_SKILL,
     RESULT,
     SERVER,
     TASK_SKILL,
+    TRANSLATION_SKILL,
     RecordingModel,
     connect_agent,
     created_occurrences,
@@ -43,17 +48,22 @@ from tests.support.server_agent import (
     skill_uri,
 )
 from tests.support.tasks import (
+    DRAFT,
+    PROOFREAD,
     ended,
     ending_tasks,
     outcome_of,
+    start_translation,
 )
 
-SHIPPED_BODY = (
-    (SKILLS_DIR / TASK_SKILL / "SKILL.md")
-    .read_text(encoding="utf-8")
-    .split("\n---\n", 1)[1]
-    .strip()
-)
+
+def shipped_body(skill: str) -> str:
+    document = (SKILLS_DIR / skill / "SKILL.md").read_text(encoding="utf-8")
+    return document.split("\n---\n", 1)[1].strip()
+
+
+SHIPPED_BODY = shipped_body(TASK_SKILL)
+SOURCE = "Target language: German\n\nText:\nSome text."
 MAYBE: dict[str, JsonValue] = {"outcome": "maybe"}
 
 
@@ -333,3 +343,80 @@ class TestProcess:
         assert attribute(errored, "task_id") == occurrence.event_id
         assert attribute(errored, "reason") == "refused for test"
         assert logs(capfire, "hand-back rejected {task_id}") == []
+
+    @pytest.mark.asyncio
+    async def test_two_workers_carry_a_translation_through_its_steps(
+        self, capfire: CaptureLogfire
+    ) -> None:
+        translating = RecordingModel(DRAFT)
+        proofreading = RecordingModel(PROOFREAD)
+        translator = translating.worker()
+        async with connected(server()) as (client, session):
+            first = await listen(client, WORK_AVAILABLE)
+            task = await start_translation(client)
+            [translation] = await asyncio.wait_for(first, EVENT_TIMEOUT)
+            second = await listen(client, WORK_AVAILABLE)
+            await translator.process(session, translation)
+            [proofing] = await asyncio.wait_for(second, EVENT_TIMEOUT)
+            await translator.process(session, proofing)
+            await proofreading.worker().process(session, proofing)
+            outcome = outcome_of(await ended(task))
+        assert outcome.structured_content == PROOFREAD
+        assert (translating.offered, proofreading.offered) == ([], [])
+        assert translating.prompts == [SOURCE]
+        assert translating.instructions == [
+            guided(shipped_body(TRANSLATION_SKILL), TRANSLATION_SKILL)
+        ]
+        assert proofreading.prompts == [
+            f"{SOURCE}\n\nDraft translation:\n{DRAFT.translation}"
+        ]
+        assert proofreading.instructions == [
+            guided(shipped_body(PROOFREADING_SKILL), PROOFREADING_SKILL)
+        ]
+        [skipped] = logs(capfire, "task skipped {task_id}")
+        assert attribute(skipped, "task_id") == proofing.event_id
+        assert attribute(skipped, "outcome") == "excluded"
+        assert templates(capfire) == [
+            "task created {task_id}",
+            "task claimed {task_id}",
+            "event received {event_type} {task_id}",
+            "skill loaded {skill_uri} for {task_id}",
+            "agent run {task_id}",
+            "task completed {task_id}",
+            "task created {task_id}",
+            "task claim refused {task_id}",
+            "task skipped {task_id}",
+            "task claimed {task_id}",
+            "event received {event_type} {task_id}",
+            "skill loaded {skill_uri} for {task_id}",
+            "agent run {task_id}",
+            "task completed {task_id}",
+        ]
+
+    @pytest.mark.asyncio
+    async def test_other_work_is_offered_no_skill_of_a_step(self) -> None:
+        model = RecordingModel()
+        async with connected(server()) as (client, session):
+            [(occurrence, task)] = await created_occurrences(client, ["Some text."])
+            await model.worker().process(session, occurrence)
+            _ = await ended(task)
+        [offered] = model.offered
+        assert set(offered) == {TASK_SKILL, CONVERSATION_SKILL}
+
+    @pytest.mark.asyncio
+    async def test_a_step_without_its_skill_fails_the_task(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        monkeypatch.setattr("mcp_harness.mcp_server.server.SKILLS_DIR", tmp_path)
+        model = RecordingModel(DRAFT)
+        async with connected(server()) as (client, session):
+            first = await listen(client, WORK_AVAILABLE)
+            task = await start_translation(client)
+            [translation] = await asyncio.wait_for(first, EVENT_TIMEOUT)
+            await model.worker().process(session, translation)
+            outcome = outcome_of(await ended(task))
+        assert (outcome.is_error, outcome.text) == (
+            True,
+            "the MCP server lists no skill for the step translation",
+        )
+        assert model.prompts == []

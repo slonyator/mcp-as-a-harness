@@ -25,6 +25,7 @@ from mcp_harness.contract import (
     CLAIM_WORK,
     REPORT_FAILURE,
     SUBMIT_RESULT,
+    TRANSLATE_TEXT,
     Payload,
     Session,
 )
@@ -90,7 +91,7 @@ class TestStart:
             _ = await Agent(scripted.model, server).start(TEXT)
 
         assert [set(offered) for offered in scripted.function_tools] == [
-            {ANALYZE_TEXT, "other_tool"}
+            {ANALYZE_TEXT, TRANSLATE_TEXT, "other_tool"}
         ]
 
     @pytest.mark.asyncio
