@@ -19,25 +19,7 @@ We usually think of agents as consumers of MCP tools. But what if other agents d
 
 In this project, agents sit on both sides of the workflow. The **requesting agent** calls a tool. The **worker agents** listen for work and use the same server’s tools to send back results. From the protocol’s perspective, **they’re all MCP clients.**
 
-```mermaid
-flowchart LR
-    C("<b>Requesting agent</b><br/>MCP client")
-    M("<b>MCP server</b><br/>Tasks · Events · Skills")
-    W("<b>Worker agents</b><br/>MCP clients")
-
-    C -->|Calls a tool| M
-    M -->|Returns the result| C
-    M -->|Announces work| W
-    W -->|Return results| M
-
-    classDef client fill:#EAF1FF,stroke:#6287C7,color:#17386C,stroke-width:1.5px
-    classDef server fill:#183350,stroke:#183350,color:#FFFFFF,stroke-width:2px
-    classDef worker fill:#E1F6EF,stroke:#419884,color:#125344,stroke-width:1.5px
-    class C client
-    class M server
-    class W worker
-    linkStyle default stroke:#73859B,stroke-width:2px
-```
+![The requesting agent calls a tool on the MCP server. Worker agents receive an event and return the result through that same server.](mcp-agent-roles.svg)
 
 ### The requesting agent
 
