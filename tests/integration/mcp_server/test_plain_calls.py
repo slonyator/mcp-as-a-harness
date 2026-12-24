@@ -131,6 +131,8 @@ async def test_a_plain_call_over_http_returns_the_result_a_task_call_gets(
     assert result_of(called) == RESULT
     assert outcome_of(final_state).structured_content == RESULT
     assert len(logs(capfire, "task completed {task_id}")) == 1 + 1
+    [announced] = logs(capfire, "task ended {task_id}")
+    assert (announced.attributes or {})["task_id"] == task.task_id
     assert error_records(capfire) == []
 
 
@@ -141,8 +143,11 @@ async def test_a_plain_call_over_http_nobody_answers_records_no_server_error(
     async with served(server) as (worker, _):
         plain = Client(StreamableHttpTransport(worker.transport.url), mode="legacy")
         async with plain:
-            timed_out = await plain.call_tool(
-                PROCESS_TASK, Payload.process(TEXT), raise_on_error=False
+            timed_out = await asyncio.wait_for(
+                plain.call_tool(
+                    PROCESS_TASK, Payload.process(TEXT), raise_on_error=False
+                ),
+                EVENT_TIMEOUT,
             )
 
     assert timed_out.is_error is True

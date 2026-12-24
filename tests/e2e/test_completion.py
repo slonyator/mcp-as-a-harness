@@ -150,4 +150,4 @@ async def test_a_plain_mcp_call_returns_summary_and_three_keywords(
         if message in line
     ]
     assert observed == list(expected)
-    assert f"task result {task_id}" not in ordered
+    assert f"task ended {task_id}" not in ordered
