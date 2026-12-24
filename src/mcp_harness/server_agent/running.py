@@ -14,10 +14,10 @@ from mcp.client.extension import ClientExtension
 
 from mcp_harness import telemetry
 from mcp_harness.contract import (
-    CLAIM_TASK,
-    COMPLETE_TASK,
-    FAIL_TASK,
+    CLAIM_WORK,
     PROTOCOL_ERROR,
+    REPORT_FAILURE,
+    SUBMIT_RESULT,
     Refusal,
     Session,
     WorkerRole,
@@ -29,7 +29,7 @@ EXPECTED_OUTCOMES: Final = (
     telemetry.Outcome("events/stream", "-32000"),
     *(
         outcome
-        for tool in (COMPLETE_TASK, FAIL_TASK)
+        for tool in (SUBMIT_RESULT, REPORT_FAILURE)
         for outcome in (
             telemetry.Outcome(
                 name=f"tools/call {tool}",
@@ -46,7 +46,7 @@ EXPECTED_OUTCOMES: Final = (
             ),
         )
     ),
-    telemetry.Outcome(name=f"MCP send tools/call {CLAIM_TASK}", raised=(TimeoutError,)),
+    telemetry.Outcome(name=f"MCP send tools/call {CLAIM_WORK}", raised=(TimeoutError,)),
     telemetry.Outcome(
         within="event agent task {task_id}", raised=(asyncio.CancelledError,)
     ),
@@ -55,7 +55,7 @@ EXPECTED_OUTCOMES: Final = (
 )
 """What the event agent handles itself, so it exports as a warning.
 
-A server restart closes the task.created stream, and the listener resumes. A
+A server restart closes the work.available stream, and the listener resumes. A
 claim whose answer runs out of time is claimed again on a new session. A
 hand-back the server rejects as no longer waiting or claimed by another
 worker, or that is cut, refused or runs out of time, is logged and skipped. A

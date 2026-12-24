@@ -228,13 +228,13 @@ class TestOnStart:
     def test_a_named_outcome_matches_only_that_span_name(
         self, capfire: CaptureLogfire
     ) -> None:
-        outcomes = (Outcome(name="tools/call complete_task", code=CLOSED),)
+        outcomes = (Outcome(name="tools/call submit_result", code=CLOSED),)
         with ExpectedOutcomes(outcomes):
-            end_named("tools/call complete_task", code=CLOSED)
-            end_named("tools/call fail_task", code=CLOSED)
-        assert_warning(finished(capfire, "tools/call complete_task"))
+            end_named("tools/call submit_result", code=CLOSED)
+            end_named("tools/call report_failure", code=CLOSED)
+        assert_warning(finished(capfire, "tools/call submit_result"))
         assert_error(
-            finished(capfire, "tools/call fail_task"),
+            finished(capfire, "tools/call report_failure"),
             "mcp.shared.exceptions.MCPError",
         )
 

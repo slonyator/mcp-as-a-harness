@@ -22,7 +22,7 @@ from mcp_harness.client.agent import Agent
 from mcp_harness.client.broadcast import Subscribers
 from mcp_harness.client.coordination import Coordinator, StoppedError
 from mcp_harness.client.gateway import UNREACHABLE, Snapshot, TaskServer
-from mcp_harness.contract import TASK_COMPLETED, Session, Subscription
+from mcp_harness.contract import WORK_COMPLETED, Session, Subscription
 from mcp_harness.mcp_server import Instance
 from tests.conftest import (
     EVENT_TIMEOUT,
@@ -247,7 +247,7 @@ class TestRunning:
     ) -> None:
         polls = FastPolls()
         mcp = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
-        relays: list[Relayed[FastMCPTransport]] = relaying(monkeypatch, TASK_COMPLETED)
+        relays: list[Relayed[FastMCPTransport]] = relaying(monkeypatch, WORK_COMPLETED)
         async with following(mcp, polls) as running, connect(mcp) as other:
             stream = running.subscribers.open()
             await wait_for_logs(capfire, FOLLOWED, 3)
@@ -293,7 +293,7 @@ class TestStart:
         assert result.start_time is not None
         assert woken.end_time <= result.start_time
         assert woken.attributes is not None
-        assert woken.attributes["event_type"] == "task.completed"
+        assert woken.attributes["event_type"] == "work.completed"
         assert woken.attributes["task_id"] == task_id
         assert descends_from(capfire, woken, span)
         assert descends_from(capfire, result, span)

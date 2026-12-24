@@ -8,7 +8,13 @@ from fastmcp.tools import ToolResult
 from mcp.types import CallToolRequestParams
 from pydantic import BaseModel, JsonValue
 
-from mcp_harness.contract import COMPLETE_TASK, FAIL_TASK, Delivery, Refusal, TaskResult
+from mcp_harness.contract import (
+    REPORT_FAILURE,
+    SUBMIT_RESULT,
+    Delivery,
+    Refusal,
+    TaskResult,
+)
 from mcp_harness.mcp_server import Instance
 from tests.conftest import EVENT_TIMEOUT, InMemoryClient, connect
 
@@ -60,7 +66,7 @@ def server_answering(
 
 class TestComplete:
     @pytest.mark.asyncio
-    async def test_sends_the_result_and_claimant_to_complete_task(self) -> None:
+    async def test_sends_the_result_and_claimant_to_submit_result(self) -> None:
         server, received = server_answering(None)
         async with connect(server) as client:
             delivery = await complete(client, EVENT_TIMEOUT)
@@ -68,7 +74,7 @@ class TestComplete:
         assert delivery == Delivery(outcome="accepted")
         assert received.received == [
             (
-                COMPLETE_TASK,
+                SUBMIT_RESULT,
                 {
                     "task_id": "a1",
                     "result": {"summary": "One sentence.", "keywords": ["a", "b", "c"]},
@@ -117,14 +123,14 @@ class TestComplete:
 
 class TestFail:
     @pytest.mark.asyncio
-    async def test_sends_the_message_and_claimant_to_fail_task(self) -> None:
+    async def test_sends_the_message_and_claimant_to_report_failure(self) -> None:
         server, received = server_answering(None)
         async with connect(server) as client:
             delivery = await fail(client, EVENT_TIMEOUT)
 
         assert delivery == Delivery(outcome="accepted")
         assert received.received == [
-            (FAIL_TASK, {"task_id": "a1", "message": "it broke", "claimant": "w1"})
+            (REPORT_FAILURE, {"task_id": "a1", "message": "it broke", "claimant": "w1"})
         ]
 
     @pytest.mark.asyncio

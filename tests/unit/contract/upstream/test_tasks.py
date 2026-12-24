@@ -1,7 +1,7 @@
 import pytest
 from logfire.testing import CaptureLogfire
 
-from mcp_harness.contract import PROCESS_TASK, Payload
+from mcp_harness.contract import ANALYZE_TEXT, Payload
 from mcp_harness.contract.upstream.tasks import ToolCall
 from mcp_harness.mcp_server import Instance
 from tests.conftest import EVENT_TIMEOUT, connect
@@ -17,7 +17,7 @@ class TestStart:
             Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
         ) as client:
             task = await ToolCall.start(
-                client, PROCESS_TASK, Payload.process("Some text.")
+                client, ANALYZE_TEXT, Payload.process("Some text.")
             )
             await hand_back_when_waiting(client, capfire, task.task_id)
             final = await ended(task)

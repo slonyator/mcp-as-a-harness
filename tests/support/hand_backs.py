@@ -14,12 +14,12 @@ from fastmcp.tools import ToolResult
 from mcp_types import CallToolRequestParams
 from pydantic import BaseModel
 
-from mcp_harness.contract import COMPLETE_TASK, FAIL_TASK
+from mcp_harness.contract import REPORT_FAILURE, SUBMIT_RESULT
 from mcp_harness.mcp_server import Instance
 from tests.conftest import EVENT_TIMEOUT
 from tests.support.unreachable import Fault, ToolFault
 
-HAND_BACK_TOOLS: Final = frozenset({COMPLETE_TASK, FAIL_TASK})
+HAND_BACK_TOOLS: Final = frozenset({SUBMIT_RESULT, REPORT_FAILURE})
 
 
 def faulty_app(fault: Fault) -> ToolFault:

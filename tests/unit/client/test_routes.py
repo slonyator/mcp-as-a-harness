@@ -11,7 +11,7 @@ from pydantic import TypeAdapter
 
 from mcp_harness.client.api import App
 from mcp_harness.client.gateway import Snapshot
-from mcp_harness.contract import HEALTH_BODY, TASK_CREATED, TaskCreated
+from mcp_harness.contract import HEALTH_BODY, WORK_AVAILABLE, TaskCreated
 from mcp_harness.mcp_server import Instance
 from tests.conftest import EVENT_TIMEOUT, connect, listen
 from tests.spans import exception_types, server_span
@@ -101,7 +101,7 @@ class TestCreate:
         ):
             rejected = await served.post_task(payload)
             created_after_rejection = logged_task_ids(capfire, CREATED)
-            received = await listen(subscriber, TASK_CREATED)
+            received = await listen(subscriber, WORK_AVAILABLE)
             accepted = await served.post_task({"text": "  Some text.  "})
             [occurrence] = await asyncio.wait_for(received, EVENT_TIMEOUT)
         assert rejected.status_code == 422

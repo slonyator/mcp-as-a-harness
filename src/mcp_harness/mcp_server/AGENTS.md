@@ -2,7 +2,7 @@
 
 The MCP server over Streamable HTTP. It runs the processing tool
 as an MCP Task or as a plain call, grants claims on waiting tasks, takes results back through the
-hand-back tools, emits `task.created` and an ending event for each task that
+hand-back tools, emits `work.available` and an ending event for each task that
 ends while it runs, serves the skills under
 `src/mcp_harness/mcp_server/skills/` and answers a health probe over plain
 HTTP; waiting tasks live in memory. The tool, event and skill contract is in

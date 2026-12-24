@@ -60,5 +60,6 @@ async def test_task_cancelled_while_event_agent_is_stopped(stack: Stack) -> None
     assert client_logs.count(f"task cancelled {streamed.task_id}") == 1
     assert f"task claimed {streamed.task_id}" not in server_logs
     assert (
-        f"event received task.created {streamed.task_id}" not in stopped["server-agent"]
+        f"event received work.available {streamed.task_id}"
+        not in stopped["server-agent"]
     )

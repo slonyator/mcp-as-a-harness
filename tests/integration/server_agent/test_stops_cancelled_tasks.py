@@ -121,7 +121,7 @@ def assert_complete_trace(capfire: CaptureLogfire, task_id: str) -> None:
     [received, loaded, run] = [step[0] for step in steps]
     [send] = [
         span
-        for span in finished(capfire, "MCP send tools/call complete_task")
+        for span in finished(capfire, "MCP send tools/call submit_result")
         if descends_from(capfire, span, root)
     ]
     assert [len(step) for step in steps] == [1, 1, 1]
@@ -162,7 +162,7 @@ async def test_a_stop_leaves_the_session_in_use(
     assert logs(capfire, "MCP connection reopened") == []
     assert error_records(capfire) == []
     assert s.recorder.for_task(first.task_id) == []
-    assert s.recorder.for_task(second.task_id) == ["complete_task"]
+    assert s.recorder.for_task(second.task_id) == ["submit_result"]
     root = assert_stopped(capfire, first.task_id)
     selection = of_task(capfire, "skill selection {task_id}", first.task_id)
     run = of_task(capfire, "agent run {task_id}", first.task_id)
@@ -197,11 +197,11 @@ async def test_a_sent_hand_back_is_not_retried_or_awaited(
         stopped = await ended(first)
     assert stopped.status == "cancelled"
     assert outcome_of(completed).structured_content == RESULT
-    assert s.recorder.for_task(first.task_id) == ["complete_task"]
+    assert s.recorder.for_task(first.task_id) == ["submit_result"]
     root = assert_stopped(capfire, first.task_id)
     sends = [
         span
-        for span in finished(capfire, "MCP send tools/call complete_task")
+        for span in finished(capfire, "MCP send tools/call submit_result")
         if descends_from(capfire, span, root)
     ]
     assert len(sends) == 1

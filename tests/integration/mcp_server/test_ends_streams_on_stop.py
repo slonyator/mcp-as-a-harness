@@ -18,7 +18,7 @@ from starlette.responses import Response, StreamingResponse
 from uvicorn.lifespan.on import LifespanOn
 
 from mcp_harness import telemetry
-from mcp_harness.contract import MCP_ERROR, TASK_CREATED, Session, UnavailableError
+from mcp_harness.contract import MCP_ERROR, WORK_AVAILABLE, Session, UnavailableError
 from mcp_harness.mcp_server import Instance
 from tests.conftest import EVENT_TIMEOUT, tolerate_unclosed_push_stream
 from tests.spans import error_records
@@ -78,7 +78,7 @@ async def test_a_stop_ends_an_event_stream_and_still_answers_a_request_in_flight
                     ) as session,
                     Session.http(mcp.url) as client,
                 ):
-                    feed = await session.follow(TASK_CREATED)
+                    feed = await session.follow(WORK_AVAILABLE)
                     following = asyncio.create_task(drain(aiter(feed)))
                     await feed.wait_active()
                     task = await start_task(client)

@@ -46,13 +46,13 @@ from starlette.requests import Request
 from starlette.types import Message
 
 from mcp_harness.contract import (
-    COMPLETE_TASK,
-    FAIL_TASK,
     MCP_ERROR,
-    TASK_CANCELLED,
-    TASK_COMPLETED,
-    TASK_CREATED,
-    TASK_FAILED,
+    REPORT_FAILURE,
+    SUBMIT_RESULT,
+    WORK_AVAILABLE,
+    WORK_CANCELLED,
+    WORK_COMPLETED,
+    WORK_FAILED,
     WORKER_EXTENSION,
     WORKER_TOOLS,
     NonEmptyStr,
@@ -75,7 +75,7 @@ TASK_SLOTS: Final = 10
 SOURCE_TEXT: Final = (
     "The full source text to process, not a shortened version or a reference to it."
 )
-TASK_ID: Final = f"The id of the task, carried by its {TASK_CREATED} event."
+TASK_ID: Final = f"The id of the task, carried by its {WORK_AVAILABLE} event."
 CLAIMANT: Final = (
     "The worker's own id, the same on every call. On a hand-back it must be the "
     "id that claimed the task."
@@ -433,15 +433,15 @@ class Instance:
                 parent_task_spans=True,
             )
         )
-        _ = events.event(TASK_CREATED)(TaskCreated)
-        _ = events.event(TASK_COMPLETED)(TaskCompleted)
-        _ = events.event(TASK_FAILED)(TaskFailed)
-        _ = events.event(TASK_CANCELLED)(TaskCancelled)
+        _ = events.event(WORK_AVAILABLE)(TaskCreated)
+        _ = events.event(WORK_COMPLETED)(TaskCompleted)
+        _ = events.event(WORK_FAILED)(TaskFailed)
+        _ = events.event(WORK_CANCELLED)(TaskCancelled)
         endings = Endings(mcp, events, suffix)
         _ = events.source(endings.announce_endings)
         mcp.add_middleware(FollowTasks(endings))
         mcp.add_middleware(WorkersOnly())
-        Instance._add_process_task(mcp, waiters)
+        Instance._add_analyze_text(mcp, waiters)
         Instance._add_claim_tool(mcp, waiters)
         Instance._add_complete_tool(mcp, waiters)
         Instance._add_fail_tool(mcp, waiters)
@@ -457,8 +457,8 @@ class Instance:
         return cast("dict[str, JsonValue]", compress_schema(schema, prune_titles=True))
 
     @staticmethod
-    def _add_process_task(mcp: FastMCP[None], waiters: Waiters) -> None:
-        async def process_task(
+    def _add_analyze_text(mcp: FastMCP[None], waiters: Waiters) -> None:
+        async def analyze_text(
             description: Annotated[NonEmptyStr, Field(description=SOURCE_TEXT)],
         ) -> TaskResult | ToolResult:
             """Summarize a text and extract three keywords from it.
@@ -475,7 +475,7 @@ class Instance:
                 return ToolResult(content=str(error), is_error=True)
 
         _ = mcp.tool(
-            process_task,
+            analyze_text,
             task=TaskConfig(mode="optional"),
             output_schema=Instance._result_schema(),
             annotations=ToolAnnotations(
@@ -485,7 +485,7 @@ class Instance:
 
     @staticmethod
     def _add_claim_tool(mcp: FastMCP[None], waiters: Waiters) -> None:
-        def claim_task(
+        def claim_work(
             task_id: Annotated[str, Field(description=TASK_ID)],
             claimant: Annotated[NonEmptyStr, Field(description=CLAIMANT)],
         ) -> TaskClaim:
@@ -497,7 +497,7 @@ class Instance:
             return waiters.claim(task_id, claimant)
 
         _ = mcp.tool(
-            claim_task,
+            claim_work,
             run_in_thread=False,
             annotations=ToolAnnotations(
                 read_only_hint=False,
@@ -509,7 +509,7 @@ class Instance:
 
     @staticmethod
     def _add_complete_tool(mcp: FastMCP[None], waiters: Waiters) -> None:
-        def complete_task(
+        def submit_result(
             task_id: Annotated[str, Field(description=TASK_ID)],
             result: Annotated[TaskResult, Field(description=RESULT_OUTPUT)],
             claimant: Annotated[
@@ -517,10 +517,10 @@ class Instance:
             ] = None,
         ) -> ToolResult:
             """Hand a result to a waiting task."""
-            return waiters.hand_back(task_id, COMPLETE_TASK, result, claimant)
+            return waiters.hand_back(task_id, SUBMIT_RESULT, result, claimant)
 
         _ = mcp.tool(
-            complete_task,
+            submit_result,
             run_in_thread=False,
             annotations=ToolAnnotations(
                 read_only_hint=False,
@@ -532,7 +532,7 @@ class Instance:
 
     @staticmethod
     def _add_fail_tool(mcp: FastMCP[None], waiters: Waiters) -> None:
-        def fail_task(
+        def report_failure(
             task_id: Annotated[str, Field(description=TASK_ID)],
             message: Annotated[NonEmptyStr, Field(description=FAILURE_MESSAGE)],
             claimant: Annotated[
@@ -540,10 +540,10 @@ class Instance:
             ] = None,
         ) -> ToolResult:
             """Fail a waiting task with a message."""
-            return waiters.hand_back(task_id, FAIL_TASK, message, claimant)
+            return waiters.hand_back(task_id, REPORT_FAILURE, message, claimant)
 
         _ = mcp.tool(
-            fail_task,
+            report_failure,
             run_in_thread=False,
             annotations=ToolAnnotations(
                 read_only_hint=False,

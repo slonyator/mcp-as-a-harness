@@ -26,7 +26,7 @@ from mcp_harness.client import gateway
 from mcp_harness.client.api import App
 from mcp_harness.client.gateway import LOST_TASK, ServerError, Snapshot
 from mcp_harness.client.routes import Receipt
-from mcp_harness.contract import PROCESS_TASK, Session, WorkerRole
+from mcp_harness.contract import ANALYZE_TEXT, Session, WorkerRole
 from mcp_harness.mcp_server import Instance
 from mcp_harness.mcp_server import __main__ as server_entry
 from tests.conftest import EVENT_TIMEOUT, tolerate_unclosed_push_stream
@@ -216,7 +216,7 @@ async def test_an_idle_restart_keeps_waking_tasks(capfire: CaptureLogfire) -> No
     ) == sorted(f"MCP send events/stream {event_type}" for event_type in ENDING_TYPES)
     assert [
         (log.attributes or {}).get("event_type") for log in logs(capfire, WOKEN_LOG)
-    ] == ["task.completed"]
+    ] == ["work.completed"]
     assert logged_task_ids(capfire, CREATED_LOG) == [task_id]
     assert [
         span
@@ -276,7 +276,7 @@ async def test_an_exhausted_session_follows_again_and_wakes_a_new_task(
     assert event["id"] == task_id
     assert [
         (log.attributes or {}).get("event_type") for log in logs(capfire, WOKEN_LOG)
-    ] == ["task.completed"]
+    ] == ["work.completed"]
 
 
 async def test_a_server_that_answers_404_to_a_status_read_gets_503_then_recovers(
@@ -502,7 +502,7 @@ async def test_a_start_during_the_waits_reconnect_gets_503_at_the_deadline(
     capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(gateway, "TIMEOUT_SECONDS", 0.5)
-    start = f"tools/call {PROCESS_TASK}"
+    start = f"tools/call {ANALYZE_TEXT}"
     async with rig(attempts=20, instrument=True) as r:
         await wait_for_logs(capfire, "subscribed to {event_type}", 1)
         _ = await post_created(r, capfire)

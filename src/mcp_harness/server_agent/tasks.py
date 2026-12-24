@@ -15,7 +15,7 @@ from pydantic_ai import Agent, AgentRunResult, ToolOutput
 from pydantic_ai.models import Model
 
 from mcp_harness.contract import (
-    TASK_CREATED,
+    WORK_AVAILABLE,
     Delivery,
     Instructions,
     Session,
@@ -186,7 +186,7 @@ class Worker:
             created = TaskCreated.parse(occurrence)
             logfire.info(
                 "event received {event_type} {task_id}",
-                event_type=TASK_CREATED,
+                event_type=WORK_AVAILABLE,
                 task_id=task_id,
             )
             skills = await session.call(self._listed)

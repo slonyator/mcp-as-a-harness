@@ -19,16 +19,16 @@ from opentelemetry.trace import SpanKind
 from pydantic import BaseModel, JsonValue, TypeAdapter
 
 from mcp_harness.contract import (
-    CLAIM_TASK,
-    COMPLETE_TASK,
-    FAIL_TASK,
-    PROCESS_TASK,
+    ANALYZE_TEXT,
+    CLAIM_WORK,
     PROTOCOL_ERROR,
+    REPORT_FAILURE,
     SKILL_FILE,
-    TASK_CANCELLED,
-    TASK_COMPLETED,
-    TASK_CREATED,
-    TASK_FAILED,
+    SUBMIT_RESULT,
+    WORK_AVAILABLE,
+    WORK_CANCELLED,
+    WORK_COMPLETED,
+    WORK_FAILED,
     Payload,
     TaskCreated,
     TaskResult,
@@ -79,7 +79,7 @@ CREATED_LOG = "task created {task_id}"
 WARN = 13
 INFO = 9
 SLOT_SETTLE_SECONDS = 0.25
-EVENT_NAMES = {TASK_CREATED, TASK_COMPLETED, TASK_FAILED, TASK_CANCELLED}
+EVENT_NAMES = {"work.available", "work.completed", "work.failed", "work.cancelled"}
 OUTCOME_LOGS = (
     "task completed {task_id}",
     "task errored {task_id}",
@@ -88,22 +88,22 @@ OUTCOME_LOGS = (
 
 
 TOOL_ANNOTATIONS: Final = {
-    PROCESS_TASK: ToolAnnotations(
+    ANALYZE_TEXT: ToolAnnotations(
         read_only_hint=False, destructive_hint=False, open_world_hint=False
     ),
-    CLAIM_TASK: ToolAnnotations(
+    CLAIM_WORK: ToolAnnotations(
         read_only_hint=False,
         destructive_hint=False,
         idempotent_hint=True,
         open_world_hint=False,
     ),
-    COMPLETE_TASK: ToolAnnotations(
+    SUBMIT_RESULT: ToolAnnotations(
         read_only_hint=False,
         destructive_hint=True,
         idempotent_hint=True,
         open_world_hint=False,
     ),
-    FAIL_TASK: ToolAnnotations(
+    REPORT_FAILURE: ToolAnnotations(
         read_only_hint=False,
         destructive_hint=True,
         idempotent_hint=True,
@@ -151,7 +151,7 @@ def log_spans(capfire: CaptureLogfire, name: str) -> list[ReadableSpan]:
 async def wait_for_worker_span(capfire: CaptureLogfire) -> None:
     for _ in range(500):
         if any(
-            span.name.startswith("tool:process_task@")
+            span.name.startswith("tool:analyze_text@")
             and span.attributes is not None
             and span.attributes.get("logfire.span_type") != "pending_span"
             for span in capfire.exporter.exported_spans
@@ -194,22 +194,24 @@ class TestCreate:
         async with requester(Instance.create()) as client:
             tools = await client.list_tools()
 
-        assert [tool.name for tool in tools] == [PROCESS_TASK]
+        assert [tool.name for tool in tools] == [ANALYZE_TEXT]
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("tool", [CLAIM_TASK, COMPLETE_TASK, FAIL_TASK], ids=str)
+    @pytest.mark.parametrize(
+        "tool", [CLAIM_WORK, SUBMIT_RESULT, REPORT_FAILURE], ids=str
+    )
     async def test_a_worker_tool_leaves_the_task_of_a_client_that_is_no_worker_alone(
         self, tool: str, capfire: CaptureLogfire, caplog: pytest.LogCaptureFixture
     ) -> None:
         server = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
         async with requester(server) as client, connect(server) as worker:
-            created = await listen(worker, TASK_CREATED)
+            created = await listen(worker, WORK_AVAILABLE)
             task = await start_task(client)
             [announced] = await asyncio.wait_for(created, EVENT_TIMEOUT)
             arguments = {
-                CLAIM_TASK: Payload.claim(task.task_id, "intruder"),
-                COMPLETE_TASK: Payload.complete(task.task_id, RESULT_ONE),
-                FAIL_TASK: Payload.fail(task.task_id, "message"),
+                CLAIM_WORK: Payload.claim(task.task_id, "intruder"),
+                SUBMIT_RESULT: Payload.complete(task.task_id, RESULT_ONE),
+                REPORT_FAILURE: Payload.fail(task.task_id, "message"),
             }[tool]
             refusal = await client.call_tool(tool, arguments, raise_on_error=False)
             claimed = await claim(worker, task.task_id, "worker")
@@ -232,11 +234,11 @@ class TestCreate:
         assert error_logs(caplog) == []
 
     @pytest.mark.asyncio
-    async def test_process_task_listing_says_what_it_takes_and_returns(self) -> None:
+    async def test_analyze_text_listing_says_what_it_takes_and_returns(self) -> None:
         async with connect(Instance.create()) as client:
             tools = await client.list_tools()
 
-        [listed] = [tool for tool in tools if tool.name == PROCESS_TASK]
+        [listed] = [tool for tool in tools if tool.name == ANALYZE_TEXT]
         listing = Listing.model_validate(listed, from_attributes=True)
         assert listing.description == (
             "Summarize a text and extract three keywords from it.\n\n"
@@ -314,13 +316,13 @@ class TestCreate:
         assert f"{name} takes no arguments" in str(refused.value)
 
     @pytest.mark.asyncio
-    async def test_process_task_announces_itself_and_returns_the_handed_back_result(
+    async def test_analyze_text_announces_itself_and_returns_the_handed_back_result(
         self, capfire: CaptureLogfire
     ) -> None:
         async with connect(
             Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
         ) as client:
-            received = await listen(client, TASK_CREATED)
+            received = await listen(client, WORK_AVAILABLE)
             task = await start_task(client)
             [occurrence] = await asyncio.wait_for(received, EVENT_TIMEOUT)
             accepted = await hand_back(client, task.task_id)
@@ -341,13 +343,13 @@ class TestCreate:
         assert repeated.is_error is True
 
     @pytest.mark.asyncio
-    async def test_fail_task_ends_the_task_with_exactly_its_message(
+    async def test_report_failure_ends_the_task_with_exactly_its_message(
         self, capfire: CaptureLogfire, caplog: pytest.LogCaptureFixture
     ) -> None:
         async with connect(
             Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
         ) as client:
-            received = await listen(client, TASK_CREATED)
+            received = await listen(client, WORK_AVAILABLE)
             task = await start_task(client)
             [occurrence] = await asyncio.wait_for(received, EVENT_TIMEOUT)
             accepted = await hand_back_failure(client, task.task_id, "model refused")
@@ -363,7 +365,7 @@ class TestCreate:
             (task.task_id, WARN, True)
         ]
         assert [span.name for span in error_records(capfire)] == [
-            f"tools/call {FAIL_TASK}"
+            f"tools/call {REPORT_FAILURE}"
         ]
         assert [exception_types(span) for span in error_records(capfire)] == [[]]
         assert error_logs(caplog) == []
@@ -390,7 +392,7 @@ class TestCreate:
         async with connect(
             Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
         ) as client:
-            received = await listen(client, TASK_CREATED)
+            received = await listen(client, WORK_AVAILABLE)
             task = await start_task(client)
             [occurrence] = await asyncio.wait_for(received, EVENT_TIMEOUT)
             _ = await claim(client, task.task_id, "worker")
@@ -433,8 +435,8 @@ class TestCreate:
     ) -> None:
         server = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
         async with connect(server) as client:
-            started = await listen(client, TASK_CREATED)
-            received = await listen(client, TASK_CREATED, count=2)
+            started = await listen(client, WORK_AVAILABLE)
+            received = await listen(client, WORK_AVAILABLE, count=2)
             task = await start_task(client)
             [first] = await asyncio.wait_for(started, EVENT_TIMEOUT)
             await task.cancel()
@@ -481,8 +483,8 @@ class TestCreate:
         )
         server = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
         async with connect(server) as client:
-            first_seen = await listen(client, TASK_CREATED)
-            received = await listen(client, TASK_CREATED, count=2)
+            first_seen = await listen(client, WORK_AVAILABLE)
+            received = await listen(client, WORK_AVAILABLE, count=2)
             first = await start_task(client)
             [announced] = await asyncio.wait_for(first_seen, EVENT_TIMEOUT)
             task = await start_task(client)
@@ -502,7 +504,7 @@ class TestCreate:
     ) -> None:
         recorder, server = recording_server(monkeypatch)
         async with connect(server) as client:
-            received = await listen(client, TASK_CREATED)
+            received = await listen(client, WORK_AVAILABLE)
             task = await start_task(client)
             await settled(received)
             _ = await hand_back(client, task.task_id)
@@ -512,7 +514,7 @@ class TestCreate:
         [log] = logs(capfire, "task ended {task_id}")
         creating = server_span(capfire, "tools/call")
         assert only_ending(recorder, task.task_id) == expected_ending(
-            task.task_id, TASK_COMPLETED, "completed", is_error=False
+            task.task_id, WORK_COMPLETED, "completed", is_error=False
         )
         assert log.attributes is not None
         assert log.attributes["task_id"] == task.task_id
@@ -526,7 +528,7 @@ class TestCreate:
     ) -> None:
         recorder, server = recording_server(monkeypatch)
         async with connect(server) as client:
-            received = await listen(client, TASK_CREATED)
+            received = await listen(client, WORK_AVAILABLE)
             task = await start_task(client)
             await settled(received)
             _ = await hand_back_failure(client, task.task_id, "model refused")
@@ -534,7 +536,7 @@ class TestCreate:
             await recorder.wait_for([task.task_id])
 
         assert only_ending(recorder, task.task_id) == expected_ending(
-            task.task_id, TASK_FAILED, "completed", is_error=True
+            task.task_id, WORK_FAILED, "completed", is_error=True
         )
         assert attribute_levels(capfire, "task ended {task_id}", "outcome") == [
             ("failed", INFO, True)
@@ -552,7 +554,7 @@ class TestCreate:
 
         [log] = logs(capfire, "task ended {task_id}")
         assert only_ending(recorder, task.task_id) == expected_ending(
-            task.task_id, TASK_FAILED, "completed", is_error=True
+            task.task_id, WORK_FAILED, "completed", is_error=True
         )
         assert log.attributes is not None
         assert log.attributes["outcome"] == "failed"
@@ -564,7 +566,7 @@ class TestCreate:
     ) -> None:
         recorder, server = recording_server(monkeypatch)
         async with connect(server) as client:
-            received = await listen(client, TASK_CREATED)
+            received = await listen(client, WORK_AVAILABLE)
             task = await start_task(client)
             await settled(received)
             await task.cancel()
@@ -573,7 +575,7 @@ class TestCreate:
 
         [log] = logs(capfire, "task ended {task_id}")
         assert only_ending(recorder, task.task_id) == expected_ending(
-            task.task_id, TASK_CANCELLED, "cancelled", is_error=None
+            task.task_id, WORK_CANCELLED, "cancelled", is_error=None
         )
         assert log.attributes is not None
         assert log.attributes["outcome"] == "cancelled"
@@ -585,7 +587,7 @@ class TestCreate:
     ) -> None:
         recorder, server = recording_server(monkeypatch)
         async with connect(server) as client:
-            first_ten = await listen(client, TASK_CREATED, count=10)
+            first_ten = await listen(client, WORK_AVAILABLE, count=10)
             tasks = [await start_task(client) for _ in range(10)]
             await settled(first_ten)
             queued = await start_task(client)
@@ -596,10 +598,10 @@ class TestCreate:
             await recorder.wait_for([task.task_id for task in tasks])
 
         assert only_ending(recorder, queued.task_id) == expected_ending(
-            queued.task_id, TASK_CANCELLED, "cancelled", is_error=None
+            queued.task_id, WORK_CANCELLED, "cancelled", is_error=None
         )
         assert [only_ending(recorder, t.task_id) for t in tasks] == [
-            expected_ending(t.task_id, TASK_COMPLETED, "completed", is_error=False)
+            expected_ending(t.task_id, WORK_COMPLETED, "completed", is_error=False)
             for t in tasks
         ]
 
@@ -616,7 +618,7 @@ class TestCreate:
         )
         recorder, server = recording_server(monkeypatch)
         async with connect(server) as client:
-            received = await listen(client, TASK_CREATED, count=2)
+            received = await listen(client, WORK_AVAILABLE, count=2)
             watched = await start_task(client)
             subscribed = faults.subscribed[watched.task_id]
             await settled(subscribed.wait())
@@ -633,7 +635,7 @@ class TestCreate:
         [warning] = logs(capfire, "task ending unwatched {task_id}")
         remaining = [span for span in error_records(capfire) if span != warning]
         assert only_ending(recorder, watched.task_id) == expected_ending(
-            watched.task_id, TASK_COMPLETED, "completed", is_error=False
+            watched.task_id, WORK_COMPLETED, "completed", is_error=False
         )
         assert unwatched.task_id not in recorder.records
         assert warning.attributes is not None
@@ -653,7 +655,7 @@ class TestCreate:
         monkeypatch.setattr("mcp_harness.mcp_server.server.tasks_get", reads.read)
         recorder, server = recording_server(monkeypatch)
         async with connect(server) as client:
-            received = await listen(client, TASK_CREATED)
+            received = await listen(client, WORK_AVAILABLE)
             task = await start_task(client)
             await settled(received)
             _ = await hand_back(client, task.task_id)
@@ -676,7 +678,7 @@ class TestCreate:
         monkeypatch.setattr("mcp_harness.mcp_server.server.tasks_get", reads.read)
         recorder, server = recording_server(monkeypatch)
         async with connect(server) as client:
-            received = await listen(client, TASK_CREATED)
+            received = await listen(client, WORK_AVAILABLE)
             task = await start_task(client)
             await settled(received)
             _ = await hand_back(client, task.task_id)
@@ -709,7 +711,7 @@ class TestCreate:
         monkeypatch.setattr("mcp_harness.mcp_server.server.Docket", held.docket())
         recorder, server = recording_server(monkeypatch)
         async with connect(server) as client:
-            received = await listen(client, TASK_CREATED)
+            received = await listen(client, WORK_AVAILABLE)
             task = await start_task(client)
             await settled(received)
             _ = await hand_back(client, task.task_id)
@@ -719,7 +721,7 @@ class TestCreate:
 
         assert final.status == "completed"
         assert only_ending(recorder, task.task_id) == expected_ending(
-            task.task_id, TASK_COMPLETED, "completed", is_error=False
+            task.task_id, WORK_COMPLETED, "completed", is_error=False
         )
 
     @pytest.mark.asyncio
@@ -729,13 +731,13 @@ class TestCreate:
         first_recorder, first_server = recording_server(monkeypatch)
         second_recorder, second_server = recording_server(monkeypatch)
         async with connect(first_server) as first, connect(second_server) as second:
-            received = await listen(first, TASK_CREATED)
+            received = await listen(first, WORK_AVAILABLE)
             task = await start_task(first)
             [occurrence] = await asyncio.wait_for(received, EVENT_TIMEOUT)
-            other_received = await listen(second, TASK_CREATED)
+            other_received = await listen(second, WORK_AVAILABLE)
             other = await start_task(second)
             await settled(other_received)
-            foreign = ToolTask(second, PROCESS_TASK, task.create_result)
+            foreign = ToolTask(second, ANALYZE_TEXT, task.create_result)
             with pytest.raises(PROTOCOL_ERROR) as unknown:
                 _ = await foreign.status()
             _ = await hand_back(first, task.task_id)
@@ -751,10 +753,10 @@ class TestCreate:
         assert list(first_recorder.records) == [task.task_id]
         assert list(second_recorder.records) == [other.task_id]
         assert only_ending(first_recorder, task.task_id) == expected_ending(
-            task.task_id, TASK_COMPLETED, "completed", is_error=False
+            task.task_id, WORK_COMPLETED, "completed", is_error=False
         )
         assert only_ending(second_recorder, other.task_id) == expected_ending(
-            other.task_id, TASK_COMPLETED, "completed", is_error=False
+            other.task_id, WORK_COMPLETED, "completed", is_error=False
         )
 
     @pytest.mark.asyncio
@@ -764,13 +766,13 @@ class TestCreate:
         conflicting_docket_environment(monkeypatch)
         server = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
         async with connect(server) as client:
-            received = await listen(client, TASK_CREATED)
+            received = await listen(client, WORK_AVAILABLE)
             task = await start_task(client)
             [occurrence] = await asyncio.wait_for(received, EVENT_TIMEOUT)
             _ = await hand_back(client, task.task_id)
             _ = await ended(task)
 
-        [worker] = finished(capfire, "tool:process_task@")
+        [worker] = finished(capfire, "tool:analyze_text@")
         [add] = finished(capfire, "docket.add")
         assert occurrence.event_id == task.task_id
         assert task.create_result.ttl_ms == 900_000
@@ -785,8 +787,8 @@ class TestCreate:
         async with connect(
             Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
         ) as client:
-            first_ten = await listen(client, TASK_CREATED, count=10)
-            all_eleven = await listen(client, TASK_CREATED, count=11)
+            first_ten = await listen(client, WORK_AVAILABLE, count=10)
+            all_eleven = await listen(client, WORK_AVAILABLE, count=11)
             tasks = [await start_task(client) for _ in range(10)]
             announced = await asyncio.wait_for(first_ten, EVENT_TIMEOUT)
             eleventh = await start_task(client)
@@ -814,7 +816,7 @@ class TestCreate:
         async with plain:
             called = await asyncio.wait_for(
                 plain.call_tool(
-                    PROCESS_TASK, Payload.process(TEXT), raise_on_error=False
+                    ANALYZE_TEXT, Payload.process(TEXT), raise_on_error=False
                 ),
                 EVENT_TIMEOUT,
             )
@@ -829,10 +831,10 @@ class TestCreate:
     @pytest.mark.parametrize(
         ("tool", "arguments"),
         [
-            (COMPLETE_TASK, Payload.complete("nope", RESULT_ONE)),
-            (FAIL_TASK, Payload.fail("nope", "message")),
+            (SUBMIT_RESULT, Payload.complete("nope", RESULT_ONE)),
+            (REPORT_FAILURE, Payload.fail("nope", "message")),
         ],
-        ids=["complete_task", "fail_task"],
+        ids=["submit_result", "report_failure"],
     )
     async def test_handing_back_an_unknown_task_is_a_tool_error_result(
         self,
@@ -862,13 +864,13 @@ class TestCreate:
         [["a", "b"], ["a", "b", "c", "d"]],
         ids=["two_keywords", "four_keywords"],
     )
-    async def test_complete_task_rejects_an_invalid_result_and_the_task_keeps_waiting(
+    async def test_submit_result_rejects_an_invalid_result_and_the_task_keeps_waiting(
         self, keywords: list[str]
     ) -> None:
         async with connect(
             Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
         ) as client:
-            received = await listen(client, TASK_CREATED)
+            received = await listen(client, WORK_AVAILABLE)
             task = await start_task(client)
             [occurrence] = await asyncio.wait_for(received, EVENT_TIMEOUT)
             keyword_values: list[JsonValue] = [*keywords]
@@ -878,7 +880,7 @@ class TestCreate:
                 "result": result,
             }
             with pytest.raises(ToolError):
-                _ = await client.call_tool(COMPLETE_TASK, arguments)
+                _ = await client.call_tool(SUBMIT_RESULT, arguments)
             waiting = await task.status()
             accepted = await hand_back(client, task.task_id, RESULT_ONE)
             final = await ended(task)
@@ -903,13 +905,13 @@ class TestCreate:
         async with connect(Instance.create()) as client:
             with pytest.raises(ToolError, match="waiters down"):
                 _ = await client.call_tool(
-                    COMPLETE_TASK, Payload.complete("any", RESULT_ONE)
+                    SUBMIT_RESULT, Payload.complete("any", RESULT_ONE)
                 )
 
-        span = server_span(capfire, f"tools/call {COMPLETE_TASK}")
+        span = server_span(capfire, f"tools/call {SUBMIT_RESULT}")
         assert exception_types(span) == ["fastmcp.exceptions.ToolError"]
         assert "RuntimeError: waiters down" in stacktraces(span)
-        assert error_logs(caplog) == ["Error calling tool 'complete_task'"]
+        assert error_logs(caplog) == ["Error calling tool 'submit_result'"]
 
     @pytest.mark.asyncio
     async def test_lists_both_skills_with_distinct_metadata(self) -> None:

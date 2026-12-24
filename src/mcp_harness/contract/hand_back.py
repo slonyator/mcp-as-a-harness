@@ -9,8 +9,8 @@ from pydantic import BaseModel, JsonValue
 
 from mcp_harness.contract.connection import Session, UnavailableError
 from mcp_harness.contract.tasks import (
-    COMPLETE_TASK,
-    FAIL_TASK,
+    REPORT_FAILURE,
+    SUBMIT_RESULT,
     Payload,
     Refusal,
     TaskResult,
@@ -45,7 +45,7 @@ class Delivery(BaseModel):
         """
         return await Delivery._send(
             client,
-            COMPLETE_TASK,
+            SUBMIT_RESULT,
             Payload.complete(task_id, result, claimant),
             task_id,
             seconds,
@@ -67,7 +67,7 @@ class Delivery(BaseModel):
         """
         return await Delivery._send(
             client,
-            FAIL_TASK,
+            REPORT_FAILURE,
             Payload.fail(task_id, message, claimant),
             task_id,
             seconds,

@@ -21,9 +21,9 @@ from pydantic_ai.models.function import FunctionModel
 from mcp_harness.client.api import App
 from mcp_harness.client.gateway import Snapshot
 from mcp_harness.contract import (
-    FAIL_TASK,
-    PROCESS_TASK,
-    TASK_CREATED,
+    ANALYZE_TEXT,
+    REPORT_FAILURE,
+    WORK_AVAILABLE,
     Payload,
     Session,
     TaskCreated,
@@ -203,10 +203,10 @@ async def test_posted_text_is_processed_and_streamed(
     assert {
         str((log.attributes or {}).get("event_type"))
         for log in logs(capfire, ENDINGS_FOLLOWED)
-    } == {"task.completed", "task.failed", "task.cancelled"}
+    } == {"work.completed", "work.failed", "work.cancelled"}
     [woken] = logs(capfire, WOKEN)
     [outcome] = logs(capfire, RESULT_RECEIVED)
-    assert (woken.attributes or {}).get("event_type") == "task.completed"
+    assert (woken.attributes or {}).get("event_type") == "work.completed"
     assert descends_from(capfire, woken, span)
     assert (woken.start_time or 0) <= (outcome.start_time or 0)
     assert len(status_reads(capfire, span)) == 2
@@ -228,16 +228,16 @@ def assert_trace(
     [subscription] = [
         log
         for log in subscriptions
-        if (log.attributes or {}).get("event_type") == "task.created"
+        if (log.attributes or {}).get("event_type") == "work.available"
     ]
     assert [(log.attributes or {}).get("event_type") for log in subscriptions] == [
-        "task.created",
-        "task.cancelled",
+        "work.available",
+        "work.cancelled",
     ]
     [outside] = logs(capfire, "unrelated listener context")
     [hand_back] = [
         record
-        for record in finished(capfire, "tools/call complete_task")
+        for record in finished(capfire, "tools/call submit_result")
         if record.kind is SpanKind.CLIENT and descends_from(capfire, record, root)
     ]
     assert root.parent is None
@@ -279,16 +279,16 @@ async def test_a_post_whose_model_calls_a_worker_tool_leaves_another_task_alone(
                 (await served.post_task({"text": TEXT})).content
             )["task_id"]
             scripted.responses = [
-                tool_calls(PROCESS_TASK, [Payload.process(TEXT)]),
-                tool_calls(FAIL_TASK, [Payload.fail(first, "intruded")]),
-                tool_calls(PROCESS_TASK, [Payload.process(SUBMITTED)]),
+                tool_calls(ANALYZE_TEXT, [Payload.process(TEXT)]),
+                tool_calls(REPORT_FAILURE, [Payload.fail(first, "intruded")]),
+                tool_calls(ANALYZE_TEXT, [Payload.process(SUBMITTED)]),
             ]
             posted = await served.post_task({"text": SUBMITTED})
             second = STRINGS.validate_json(posted.content)["task_id"]
             gate.set()
             events = [await stream.next_event(), await stream.next_event()]
     assert posted.status_code == 201
-    assert scripted.function_tools == [[PROCESS_TASK]] * 3
+    assert scripted.function_tools == [[ANALYZE_TEXT]] * 3
     assert [event["event"] for event in events] == ["task.completed"] * 2
     assert [Snapshot.model_validate_json(event["data"]) for event in events] == [
         completed(first),
@@ -326,7 +326,7 @@ async def test_the_posted_text_reaches_the_task_unchanged(
                 serving(client) as served,
                 served.events(graceful=True) as stream,
             ):
-                received = await listen(subscriber, TASK_CREATED)
+                received = await listen(subscriber, WORK_AVAILABLE)
                 task_id = await post(served, SUBMITTED)
                 [occurrence] = await asyncio.wait_for(received, EVENT_TIMEOUT)
                 event = await stream.next_event()
@@ -346,7 +346,7 @@ async def test_the_posted_text_reaches_the_task_unchanged(
     [root] = logs(capfire, EVENT_TASK)
     [hand_back] = [
         record
-        for record in finished(capfire, "tools/call complete_task")
+        for record in finished(capfire, "tools/call submit_result")
         if record.kind is SpanKind.CLIENT and descends_from(capfire, record, root)
     ]
     assert root.parent is None

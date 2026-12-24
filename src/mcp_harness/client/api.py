@@ -25,8 +25,8 @@ from mcp_harness.client.dependencies import HealthCheck, State
 from mcp_harness.client.gateway import TaskServer
 from mcp_harness.client.routes import Events, Health, Tasks
 from mcp_harness.contract import (
+    ANALYZE_TEXT,
     HEALTH_PATH,
-    PROCESS_TASK,
     Session,
     Sleep,
     UnavailableError,
@@ -54,7 +54,7 @@ EXPECTED_OUTCOMES: Final = (
     telemetry.Outcome(name="tools/call", code="-32001"),
     telemetry.Outcome(name="tools/call", code="-32000"),
     telemetry.Outcome(
-        name=f"MCP send tools/call {PROCESS_TASK}", raised=(TimeoutError,)
+        name=f"MCP send tools/call {ANALYZE_TEXT}", raised=(TimeoutError,)
     ),
     telemetry.Outcome(http_status=503),
 )

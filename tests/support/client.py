@@ -36,8 +36,8 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from mcp_harness.client import dependencies
 from mcp_harness.contract import (
-    PROCESS_TASK,
-    TASK_CREATED,
+    ANALYZE_TEXT,
+    WORK_AVAILABLE,
     Payload,
     Probe,
     TaskResult,
@@ -47,7 +47,7 @@ from mcp_harness.contract.upstream.tasks import ToolCall
 from tests.conftest import EVENT_TIMEOUT, listen
 from tests.spans import finished, logs, span_context
 
-ENDING_TYPES: Final = ("task.completed", "task.failed", "task.cancelled")
+ENDING_TYPES: Final = ("work.completed", "work.failed", "work.cancelled")
 ENDINGS: Final = len(ENDING_TYPES)
 REOPEN_POLL: Final = 0.05
 ENDINGS_SPAN: Final = "task endings {event_type}"
@@ -74,12 +74,12 @@ class Instrument(Protocol):
 async def created_task_id[TransportT: ClientTransport](
     client: Client[TransportT], description: str
 ) -> str:
-    """Start a Task; return its id once the server has emitted `task.created`.
+    """Start a Task; return its id once the server has emitted `work.available`.
 
     The Task stays waiting, so a server that is stopped between tests ends it.
     """
-    received = await listen(client, TASK_CREATED)
-    task = await ToolCall.start(client, PROCESS_TASK, Payload.process(description))
+    received = await listen(client, WORK_AVAILABLE)
+    task = await ToolCall.start(client, ANALYZE_TEXT, Payload.process(description))
     [occurrence] = await asyncio.wait_for(received, EVENT_TIMEOUT)
     assert occurrence.event_id == task.task_id
     return task.task_id
@@ -290,7 +290,7 @@ class ScriptedStart:
             raise self.error
         if self.responses is not None:
             return self.responses[len(self.prompts) - 1]
-        return tool_calls(PROCESS_TASK, [{"description": prompt}])
+        return tool_calls(ANALYZE_TEXT, [{"description": prompt}])
 
 
 @final

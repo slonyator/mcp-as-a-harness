@@ -18,7 +18,7 @@ from opentelemetry.util.types import AttributeValue
 from pydantic_ai.models.function import FunctionModel
 from starlette.types import ASGIApp
 
-from mcp_harness.contract import CLAIM_TASK, Session
+from mcp_harness.contract import CLAIM_WORK, Session
 from mcp_harness.mcp_server import Instance
 from mcp_harness.server_agent.tasks import CALL_TIMEOUT_SECONDS, Worker
 from tests.conftest import EVENT_TIMEOUT, tolerate_unclosed_push_stream
@@ -45,7 +45,7 @@ CLAIMED: Final = "task claimed {task_id}"
 REFUSED: Final = "task claim refused {task_id}"
 SKIPPED: Final = "task skipped {task_id}"
 EVENT_TASK: Final = "event agent task {task_id}"
-SEND_CLAIM: Final = "MCP send tools/call claim_task"
+SEND_CLAIM: Final = "MCP send tools/call claim_work"
 INFO: Final = 9
 CALL_SECONDS: Final = 0.2
 
@@ -118,7 +118,7 @@ async def test_two_workers_run_the_model_once_per_task(
     ]
     assert model.selections["First."] == 1
     assert model.runs["First."] == 1
-    assert recorder.for_task(task.task_id) == ["complete_task"]
+    assert recorder.for_task(task.task_id) == ["submit_result"]
     assert refused != granted
     assert attributes(refusal)["outcome"] == "taken"
     assert attributes(skipped)["outcome"] == "taken"
@@ -175,7 +175,7 @@ async def test_a_worker_that_missed_a_task_never_claims_it(
     assert [attributes(span)["task_id"] for span in logs(capfire, REFUSED)] == [
         second.task_id
     ]
-    assert recorder.for_task(first.task_id) == ["complete_task"]
+    assert recorder.for_task(first.task_id) == ["submit_result"]
     assert held.selections["First."] == 1
     assert held.runs["First."] == 1
     assert "First." not in late.prompts
@@ -202,7 +202,7 @@ async def test_a_lost_claim_answer_is_claimed_again_on_a_new_session(
     model = RecordingModel()
     worker = Worker(FunctionModel(model), server=SERVER, call_seconds=call_seconds)
     app = ToolFault(
-        Instance.create().http_app(path="/mcp"), fault, frozenset({CLAIM_TASK})
+        Instance.create().http_app(path="/mcp"), fault, frozenset({CLAIM_WORK})
     )
     async with (
         serving(app) as mcp,

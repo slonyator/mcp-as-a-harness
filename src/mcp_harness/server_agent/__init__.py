@@ -1,1 +1,1 @@
-"""Server-side event agent: processes task.created events with PydanticAI."""
+"""Server-side event agent: processes work.available events with PydanticAI."""

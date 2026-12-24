@@ -8,7 +8,7 @@ from fastmcp_events import (
 from logfire.testing import CaptureLogfire
 
 from mcp_harness.contract import (
-    TASK_CREATED,
+    WORK_AVAILABLE,
     Subscription,
     connection,
 )
@@ -60,7 +60,7 @@ class TestFollow:
     async def test_delivers_only_events_after_the_call(self) -> None:
         async with session_and_worker() as (session, other):
             _ = await created_task_id(other, "Before.")
-            occurrences = aiter(await session.follow(TASK_CREATED))
+            occurrences = aiter(await session.follow(WORK_AVAILABLE))
             after = await created_task_id(other, "After.")
             received = await next_id(occurrences)
             await close(occurrences)
@@ -72,7 +72,7 @@ class TestFollow:
             async with RestartableMcpServer() as mcp:
                 sleeps = Sleeps(mcp, starts_at=1)
                 async with session_on(mcp, attempts=2, sleep=sleeps) as session:
-                    occurrences = aiter(await session.follow(TASK_CREATED))
+                    occurrences = aiter(await session.follow(WORK_AVAILABLE))
                     waiting = asyncio.create_task(next_id(occurrences))
                     await asyncio.sleep(POLL_SECONDS)
                     await mcp.stop()
@@ -91,7 +91,7 @@ class TestFollow:
     ) -> None:
         with tolerate_unclosed_push_stream():
             async with RestartableMcpServer() as mcp, session_on(mcp) as session:
-                feed = await session.follow(TASK_CREATED)
+                feed = await session.follow(WORK_AVAILABLE)
                 waiting = asyncio.create_task(next_id(aiter(feed)))
                 await asyncio.sleep(POLL_SECONDS)
                 await mcp.stop()
@@ -112,7 +112,7 @@ class TestFollow:
         self,
     ) -> None:
         async with session_and_worker() as (session, other):
-            feed = await session.follow(TASK_CREATED)
+            feed = await session.follow(WORK_AVAILABLE)
             first = aiter(feed)
             _ = await created_task_id(other, "One.")
             _ = await next_id(first)
@@ -153,7 +153,7 @@ class TestFollow:
                 session_on(mcp, sleep=pause) as session,
                 worker(mcp) as other,
             ):
-                feed = await session.follow(TASK_CREATED)
+                feed = await session.follow(WORK_AVAILABLE)
                 occurrences = aiter(feed)
                 waiting = asyncio.create_task(next_id(occurrences))
                 await asyncio.sleep(POLL_SECONDS)
@@ -166,7 +166,7 @@ class TestFollow:
         assert pauses == [connection.RETRY_INTERVAL_SECONDS]
         assert resubscribed.attributes is not None
         assert resubscribed.attributes["cursor"] == dropped[0].cursor
-        assert resubscribed.attributes["event_type"] == TASK_CREATED
+        assert resubscribed.attributes["event_type"] == WORK_AVAILABLE
         assert len(failures) == (1 if stream is Failing else 0)
 
     @pytest.mark.asyncio
@@ -193,7 +193,7 @@ class TestFollow:
             RestartableMcpServer() as mcp,
             session_on(mcp, sleep=hold) as session,
         ):
-            feed = await session.follow(TASK_CREATED)
+            feed = await session.follow(WORK_AVAILABLE)
             waiting = asyncio.create_task(next_id(aiter(feed)))
             async with asyncio.timeout(EVENT_TIMEOUT):
                 _ = await paused.wait()
@@ -204,7 +204,7 @@ class TestFollow:
                 _ = await waiting
         [gap] = logs(capfire, GAP)
         assert gap.attributes is not None
-        assert gap.attributes["event_type"] == TASK_CREATED
+        assert gap.attributes["event_type"] == WORK_AVAILABLE
         assert gap.attributes["logfire.level_num"] == WARN
 
     @pytest.mark.asyncio
@@ -222,7 +222,7 @@ class TestFollow:
         monkeypatch.setattr(Subscription, "open", gapping)
         monkeypatch.setattr(connection, "GAP_POLL_SECONDS", 0)
         async with RestartableMcpServer() as mcp, session_on(mcp) as session:
-            feed = await session.follow(TASK_CREATED)
+            feed = await session.follow(WORK_AVAILABLE)
             waiting = asyncio.create_task(next_id(aiter(feed)))
             await wait_for_logs(capfire, GAP, 1)
             await asyncio.sleep(POLL_SECONDS)
@@ -236,7 +236,7 @@ class TestFollow:
         gaps = logs(capfire, GAP)
         assert first == 1
         assert [(gap.attributes or {}).get("event_type") for gap in gaps] == [
-            TASK_CREATED
+            WORK_AVAILABLE
         ] * 2
         assert [(gap.attributes or {}).get("logfire.level_num") for gap in gaps] == [
             WARN
@@ -248,7 +248,7 @@ class TestFollow:
     ) -> None:
         monkeypatch.setattr(Subscription, "open", Rejecting)
         async with RestartableMcpServer() as mcp, session_on(mcp) as session:
-            feed = await session.follow(TASK_CREATED)
+            feed = await session.follow(WORK_AVAILABLE)
             with pytest.raises(
                 connection.PROTOCOL_ERROR, match="events/stream rejected"
             ):
@@ -270,7 +270,7 @@ class TestFollow:
         monkeypatch.setattr(Subscription, "open", answered_with_an_error_response)
         async with RestartableMcpServer() as mcp, session_on(mcp) as session:
             first = await session.call(identity)
-            feed = await session.follow(TASK_CREATED)
+            feed = await session.follow(WORK_AVAILABLE)
             with pytest.raises(PROTOCOL_ERROR, match=ERROR_RESPONSE_MESSAGE):
                 async with asyncio.timeout(EVENT_TIMEOUT):
                     await drain(aiter(feed))
@@ -297,7 +297,7 @@ class TestFollow:
         monkeypatch.setattr(Subscription, "open", failing_once_after_loss)
         with tolerate_unclosed_push_stream():
             async with RestartableMcpServer() as mcp, session_on(mcp) as session:
-                occurrences = aiter(await session.follow(TASK_CREATED))
+                occurrences = aiter(await session.follow(WORK_AVAILABLE))
                 waiting = asyncio.create_task(next_id(occurrences))
                 await wait_for_logs(capfire, REOPENED, 1)
                 async with worker(mcp) as other:

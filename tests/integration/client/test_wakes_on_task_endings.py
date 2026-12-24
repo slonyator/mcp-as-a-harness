@@ -12,7 +12,7 @@ from logfire.testing import CaptureLogfire
 from opentelemetry.sdk.trace import ReadableSpan
 
 from mcp_harness.client.gateway import Snapshot
-from mcp_harness.contract import TASK_COMPLETED, Session, TaskCompleted, WorkerRole
+from mcp_harness.contract import WORK_COMPLETED, Session, TaskCompleted, WorkerRole
 from tests.conftest import EVENT_TIMEOUT
 from tests.integration.client.responses import WAIT_SPAN, frame_of
 from tests.spans import descends_from, error_records, finished, logs
@@ -99,7 +99,7 @@ async def test_a_failed_task_wakes_its_wait(capfire: CaptureLogfire) -> None:
     assert event["event"] == "task.failed"
     assert frame_of(event).status == "failed"
     assert frame_of(event).error == "boom"
-    assert wakes_of(capfire, task_id) == ["task.failed"]
+    assert wakes_of(capfire, task_id) == ["work.failed"]
     assert len(logs(capfire, FAILED_LOG)) == 1
     assert error_records(capfire) == []
 
@@ -116,7 +116,7 @@ async def test_the_status_decides_when_the_event_says_otherwise(
         event = await stream.next_event()
         r.polls.release()
     assert frame_of(event) == Snapshot(task_id=task_id, status="cancelled")
-    assert wakes_of(capfire, task_id) == ["task.completed"]
+    assert wakes_of(capfire, task_id) == ["work.completed"]
     assert len(logs(capfire, CANCELLED_LOG)) == 1
     assert logs(capfire, RESULT) == []
     assert error_records(capfire) == []
@@ -161,7 +161,7 @@ async def test_an_early_signal_leaves_the_task_followed(
     wait = wait_of(capfire, task_id)
     assert early_outcomes == []
     assert event["event"] == "task.completed"
-    assert wakes_of(capfire, task_id) == ["task.completed", "task.completed"]
+    assert wakes_of(capfire, task_id) == ["work.completed", "work.completed"]
     assert len(reads_of(capfire, wait)) == 3
     assert len(logs(capfire, RESULT)) == 1
     assert error_records(capfire) == []
@@ -171,7 +171,7 @@ async def test_a_repeated_signal_gives_one_frame_per_stream(
     capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     relays: list[Relayed[StreamableHttpTransport]] = relaying(
-        monkeypatch, TASK_COMPLETED
+        monkeypatch, WORK_COMPLETED
     )
     async with (
         rig(request_timeout=EVENT_TIMEOUT) as r,

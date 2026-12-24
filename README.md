@@ -9,23 +9,23 @@ Philipp Schmid's [Why I'm Bullish on MCP for 2027](https://www.philschmid.de/mcp
 ```mermaid
 flowchart LR
     U[User] -->|HTTP| C[Client Agent]
-    C -->|"tools/list; process_task as an MCP Task; tasks/get, tasks/cancel"| M[MCP Server]
-    M -->|task.created, task.cancelled| S[Server / Event Agent]
-    S -->|complete_task / fail_task, skills/list, skills/get| M
+    C -->|"tools/list; analyze_text as an MCP Task; tasks/get, tasks/cancel"| M[MCP Server]
+    M -->|work.available, work.cancelled| S[Server / Event Agent]
+    S -->|submit_result / report_failure, skills/list, skills/get| M
 ```
 
 - **`client-agent`** is a FastAPI app with one PydanticAI agent, wired to every
   tool the MCP server lists. Per `POST /tasks` its model starts one
-  `process_task` MCP Task for the posted text. The service follows every Task
+  `analyze_text` MCP Task for the posted text. The service follows every Task
   it starts to its end, woken by the ending events and polling `tasks/get` as
   fallback. One outcome per text is streamed to `/events`.
-- **`mcp-server`** runs `process_task` as an MCP Task in an in-memory Docket
-  store with 10 processing slots. It emits `task.created`, serves the skills
-  and takes results back through `complete_task` or `fail_task`.
-- **`server-agent`** subscribes to `task.created`, claims each Task through
-  `claim_task`, lists the skills over MCP, has its model select one, reads it,
+- **`mcp-server`** runs `analyze_text` as an MCP Task in an in-memory Docket
+  store with 10 processing slots. It emits `work.available`, serves the skills
+  and takes results back through `submit_result` or `report_failure`.
+- **`server-agent`** subscribes to `work.available`, claims each Task through
+  `claim_work`, lists the skills over MCP, has its model select one, reads it,
   runs a PydanticAI agent on the event's description and hands the outcome
-  back. It also follows `task.cancelled` and stops a cancelled task. Compose
+  back. It also follows `work.cancelled` and stops a cancelled task. Compose
   runs two; each Task is processed by the one the server grants it to, and the
   other skips it.
 
@@ -38,19 +38,19 @@ integration tier proves the race between two.
 
 | Tool | Input | Behavior |
 |---|---|---|
-| `process_task` | `description` | Task mode is `optional`: a client without the Tasks extension makes a plain call that waits for the result, and gets no ending event. The result is a `TaskResult`. The body waits for a hand-back for at most `RESULT_TIMEOUT_SECONDS`. |
-| `claim_task` | `task_id`, `claimant` | Claims a waiting Task for one worker until the Task ends. Answers `granted`, `taken` or `not_waiting`. |
-| `complete_task` | `task_id`, `result`, optional `claimant` | A claimed Task takes a hand-back only from its `claimant`; anyone else gets the tool error `task {task_id} is claimed by another worker`. An unclaimed Task takes the first hand-back from anyone. Any hand-back without a waiter returns the tool error `task {task_id} is not waiting`. |
-| `fail_task` | `task_id`, `message`, optional `claimant` | Acknowledges the hand-back and ends the waiting MCP Task as `completed` with an error result. The client reports `failed` with the message as `error`. The same hand-back rules apply. |
+| `analyze_text` | `description` | Task mode is `optional`: a client without the Tasks extension makes a plain call that waits for the result, and gets no ending event. The result is a `TaskResult`. The body waits for a hand-back for at most `RESULT_TIMEOUT_SECONDS`. |
+| `claim_work` | `task_id`, `claimant` | Claims a waiting Task for one worker until the Task ends. Answers `granted`, `taken` or `not_waiting`. |
+| `submit_result` | `task_id`, `result`, optional `claimant` | A claimed Task takes a hand-back only from its `claimant`; anyone else gets the tool error `task {task_id} is claimed by another worker`. An unclaimed Task takes the first hand-back from anyone. Any hand-back without a waiter returns the tool error `task {task_id} is not waiting`. |
+| `report_failure` | `task_id`, `message`, optional `claimant` | Acknowledges the hand-back and ends the waiting MCP Task as `completed` with an error result. The client reports `failed` with the message as `error`. The same hand-back rules apply. |
 
-- `claim_task`, `complete_task` and `fail_task` are listed to, and run for, only
+- `claim_work`, `submit_result` and `report_failure` are listed to, and run for, only
   a session that declares the `io.github.mcp-harness/worker` extension. Any
   other session gets the tool error `{tool} is for workers only`.
-- The MCP event `task.created` carries `{task_id, description}`. Its `event_id`
+- The MCP event `work.available` carries `{task_id, description}`. Its `event_id`
   equals `task_id`, which is the MCP Task ID, or for a plain call an id of its
   own that the Tasks extension cannot read or cancel.
 - A Task gets at most one ending event, once its final state is saved:
-  `task.completed`, `task.failed` or `task.cancelled`, with payload `{task_id}`
+  `work.completed`, `work.failed` or `work.cancelled`, with payload `{task_id}`
   and `event_id` `{task_id}:ended`. A Task still running when the server stops
   may get none. It is a wake-up only; `tasks/get` is authoritative.
 - Skills `task-processing` and `conversation-processing`, at
@@ -62,9 +62,9 @@ integration tier proves the race between two.
 - `GET :8000/health` answers `200` with `{"status":"ok"}` once the server
   accepts requests. Compose probes it and starts both agents only when the
   server is healthy. Compose also probes the client agent's `GET /health`.
-- `task.created` takes no subscription arguments: an `events/poll` or
+- `work.available` takes no subscription arguments: an `events/poll` or
   `events/stream` request for it with a non-empty `arguments` object is
-  rejected with `INVALID_PARAMS` ("task.created takes no arguments").
+  rejected with `INVALID_PARAMS` ("work.available takes no arguments").
 - The MCP server accepts a `Host` header that is a loopback name, a name
   listed in `SERVER_ALLOWED_HOSTS`, or the address the connection arrived at.
   It answers any other with `421 Misdirected Request`, and a request with a
@@ -108,8 +108,8 @@ Copy `.env.example` to `.env` (git-ignored). Never commit keys.
 cp .env.example .env
 # Set MODEL and the matching provider key in .env
 docker compose up --build -d
-docker compose logs -f server-agent    # wait for "subscribed to task.created", then press Ctrl-C
-# Any MCP client can now call process_task at http://127.0.0.1:8000/mcp
+docker compose logs -f server-agent    # wait for "subscribed to work.available", then press Ctrl-C
+# Any MCP client can now call analyze_text at http://127.0.0.1:8000/mcp
 curl -N http://127.0.0.1:8001/events   # keep open to watch results
 # In another terminal:
 curl -s http://127.0.0.1:8001/tasks \

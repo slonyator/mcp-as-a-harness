@@ -51,7 +51,7 @@ RECEIVED: Final = "event received {event_type} {task_id}"
 EVENT_TASK: Final = "event agent task {task_id}"
 REJECTED: Final = "hand-back rejected {task_id}"
 SKIPPED: Final = "task skipped {task_id}"
-HAND_BACK: Final = "tools/call complete_task"
+HAND_BACK: Final = "tools/call submit_result"
 
 
 @final

@@ -14,7 +14,7 @@ Do not add anything else to the result.
 
 ## The tools beside this skill
 
-A client starts the work with `process_task`. The program that runs you hands your result back with
-`complete_task`, or the reason for a failure with `fail_task`. A worker can claim a waiting task with
-`claim_task`, so that no other worker takes it. You call none of them; you only return the
+A client starts the work with `analyze_text`. The program that runs you hands your result back with
+`submit_result`, or the reason for a failure with `report_failure`. A worker can claim a waiting task with
+`claim_work`, so that no other worker takes it. You call none of them; you only return the
 result.
