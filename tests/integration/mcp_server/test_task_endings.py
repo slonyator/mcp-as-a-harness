@@ -21,11 +21,11 @@ from pydantic import BaseModel
 
 from mcp_harness import telemetry
 from mcp_harness.contract import (
-    PROCESS_TASK,
-    TASK_CANCELLED,
-    TASK_COMPLETED,
-    TASK_CREATED,
-    TASK_FAILED,
+    ANALYZE_TEXT,
+    WORK_AVAILABLE,
+    WORK_CANCELLED,
+    WORK_COMPLETED,
+    WORK_FAILED,
     Feed,
     Session,
     TaskCancelled,
@@ -61,9 +61,9 @@ TERMINAL: Final = frozenset(
 )
 ENDED_LOG: Final = "task ended {task_id}"
 PAYLOADS: Final = {
-    TASK_COMPLETED: TaskCompleted,
-    TASK_FAILED: TaskFailed,
-    TASK_CANCELLED: TaskCancelled,
+    WORK_COMPLETED: TaskCompleted,
+    WORK_FAILED: TaskFailed,
+    WORK_CANCELLED: TaskCancelled,
 }
 STREAM_ENDED: Final = telemetry.Outcome(
     method="events/stream", message="SSE stream ended without a response"
@@ -222,7 +222,7 @@ async def test_a_subscriber_over_http_is_told_after_the_end_is_saved(
     started: list[str] = []
 
     async def hand_back_two(scene: Scene) -> None:
-        created = await listen(scene.listener, TASK_CREATED, count=2)
+        created = await listen(scene.listener, WORK_AVAILABLE, count=2)
         task = await start_task(scene.client)
         sentinel = await start_task(scene.client)
         started.extend([task.task_id, sentinel.task_id])
@@ -238,9 +238,9 @@ async def test_a_subscriber_over_http_is_told_after_the_end_is_saved(
         [log] = ending_logs(capfire, task_id)
         assert [
             (r.event_type, r.status, r.structured) for r in receipts.of(task_id)
-        ] == [(TASK_COMPLETED, "completed", True)]
+        ] == [(WORK_COMPLETED, "completed", True)]
         assert [(r.event_type, r.status) for r in recorder.records[task_id]] == [
-            (TASK_COMPLETED, "completed")
+            (WORK_COMPLETED, "completed")
         ]
         assert attribute(log, "outcome") == "completed"
         assert descends_from(capfire, log, creating_call(capfire, task_id))
@@ -264,14 +264,14 @@ async def test_a_cancel_saved_before_a_hand_back_commits_is_announced_as_cancell
             await original(docket, task_scope, task_id, ttl_seconds)
             result = await hand_back(scene.client, task_id)
             accepted.append(not result.is_error)
-            [tool] = [t for t in [await server.get_tool(PROCESS_TASK)] if t is not None]
+            [tool] = [t for t in [await server.get_tool(ANALYZE_TEXT)] if t is not None]
             key = build_task_key(task_scope, task_id, "tool", tool.key)
             [execution] = [
                 e for e in [await docket.get_execution(key)] if e is not None
             ]
             docket_states.append(await terminal_state(execution))
 
-        created = await listen(scene.listener, TASK_CREATED)
+        created = await listen(scene.listener, WORK_AVAILABLE)
         task = await start_task(scene.client)
         started.append(task.task_id)
         await settled(created)
@@ -292,7 +292,7 @@ async def test_a_cancel_saved_before_a_hand_back_commits_is_announced_as_cancell
     assert reads == ["cancelled"]
     assert recorder.records[task_id] == [
         RecordedEnding(
-            event_type=TASK_CANCELLED,
+            event_type=WORK_CANCELLED,
             data={"task_id": task_id},
             event_id=f"{task_id}:ended",
             status="cancelled",
@@ -300,7 +300,7 @@ async def test_a_cancel_saved_before_a_hand_back_commits_is_announced_as_cancell
         )
     ]
     assert [(r.event_type, r.status) for r in receipts.of(task_id)] == [
-        (TASK_CANCELLED, "cancelled")
+        (WORK_CANCELLED, "cancelled")
     ]
     assert attribute(log, "outcome") == "cancelled"
     assert error_records(capfire) == []

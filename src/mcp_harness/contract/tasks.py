@@ -18,17 +18,17 @@ from pydantic import (
     StringConstraints,
 )
 
-TASK_CREATED: Final = "task.created"
-TASK_COMPLETED: Final = "task.completed"
-TASK_FAILED: Final = "task.failed"
-TASK_CANCELLED: Final = "task.cancelled"
+WORK_AVAILABLE: Final = "work.available"
+WORK_COMPLETED: Final = "work.completed"
+WORK_FAILED: Final = "work.failed"
+WORK_CANCELLED: Final = "work.cancelled"
 
-CLAIM_TASK: Final = "claim_task"
-COMPLETE_TASK: Final = "complete_task"
-PROCESS_TASK: Final = "process_task"
-FAIL_TASK: Final = "fail_task"
+CLAIM_WORK: Final = "claim_work"
+SUBMIT_RESULT: Final = "submit_result"
+ANALYZE_TEXT: Final = "analyze_text"
+REPORT_FAILURE: Final = "report_failure"
 
-WORKER_TOOLS: Final = frozenset({CLAIM_TASK, COMPLETE_TASK, FAIL_TASK})
+WORKER_TOOLS: Final = frozenset({CLAIM_WORK, SUBMIT_RESULT, REPORT_FAILURE})
 """The tools the server keeps for the sessions of workers."""
 
 WORKER_EXTENSION: Final = "io.github.mcp-harness/worker"
@@ -117,7 +117,7 @@ class TaskClaim(BaseModel):
         """
         request = CallToolRequest(
             params=CallToolRequestParams(
-                name=CLAIM_TASK, arguments=Payload.claim(task_id, claimant)
+                name=CLAIM_WORK, arguments=Payload.claim(task_id, claimant)
             )
         )
         answer = await client.session.send_request(
@@ -165,7 +165,7 @@ class TaskCreated(BaseModel):
 
     @classmethod
     def parse(cls, occurrence: EventOccurrence) -> Self:
-        """Validate a task.created occurrence's data as a TaskCreated payload."""
+        """Validate a work.available occurrence's data as a TaskCreated payload."""
         raw = occurrence.model_dump_json(include={"data"})
         data = _TaskCreatedOccurrence.model_validate_json(raw).data
         return cls.model_validate(data, from_attributes=True)
@@ -242,26 +242,26 @@ class Payload:
 
     @staticmethod
     def process(description: str) -> dict[str, JsonValue]:
-        """Build process_task arguments."""
+        """Build analyze_text arguments."""
         return {"description": description}
 
     @staticmethod
     def claim(task_id: str, claimant: str) -> dict[str, JsonValue]:
-        """Build claim_task arguments."""
+        """Build claim_work arguments."""
         return {"task_id": task_id, "claimant": claimant}
 
     @staticmethod
     def fail(
         task_id: str, message: str, claimant: str | None = None
     ) -> dict[str, JsonValue]:
-        """Build fail_task arguments."""
+        """Build report_failure arguments."""
         return {"task_id": task_id, "message": message, "claimant": claimant}
 
     @staticmethod
     def complete(
         task_id: str, result: TaskResult, claimant: str | None = None
     ) -> dict[str, JsonValue]:
-        """Build complete_task arguments with the result as a JSON object."""
+        """Build submit_result arguments with the result as a JSON object."""
         keywords: list[JsonValue] = [*result.keywords]
         return {
             "task_id": task_id,

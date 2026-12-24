@@ -14,14 +14,14 @@ from mcp.types import CallToolRequestParams, ListToolsRequest
 from pydantic import BaseModel, JsonValue, ValidationError
 
 from mcp_harness.contract import (
-    CLAIM_TASK,
-    COMPLETE_TASK,
-    FAIL_TASK,
-    PROCESS_TASK,
-    TASK_CANCELLED,
-    TASK_COMPLETED,
-    TASK_CREATED,
-    TASK_FAILED,
+    ANALYZE_TEXT,
+    CLAIM_WORK,
+    REPORT_FAILURE,
+    SUBMIT_RESULT,
+    WORK_AVAILABLE,
+    WORK_CANCELLED,
+    WORK_COMPLETED,
+    WORK_FAILED,
     Instructions,
     Payload,
     Refusal,
@@ -62,9 +62,9 @@ class Unrelated(BaseModel):
 
 Ending = TaskCompleted | TaskFailed | TaskCancelled
 ENDINGS = [
-    (TASK_COMPLETED, TaskCompleted),
-    (TASK_FAILED, TaskFailed),
-    (TASK_CANCELLED, TaskCancelled),
+    (WORK_COMPLETED, TaskCompleted),
+    (WORK_FAILED, TaskFailed),
+    (WORK_CANCELLED, TaskCancelled),
 ]
 
 
@@ -92,7 +92,7 @@ async def emit_and_receive(payload: BaseModel, event_type: str) -> EventOccurren
 
 async def started_tasks(client: InMemoryClient, count: int) -> list[ToolTask]:
     return [
-        await ToolCall.start(client, PROCESS_TASK, Payload.process(f"text {index}"))
+        await ToolCall.start(client, ANALYZE_TEXT, Payload.process(f"text {index}"))
         for index in range(count)
     ]
 
@@ -107,7 +107,7 @@ class TestOpen:
     @pytest.mark.asyncio
     async def test_resumes_after_the_given_cursor(self) -> None:
         async with connect(Instance.create()) as client:
-            first_subscription = Subscription.open(client, TASK_CREATED)
+            first_subscription = Subscription.open(client, WORK_AVAILABLE)
             first_received = asyncio.create_task(collect(first_subscription, 1))
             await wait_until_active(first_subscription)
             [first] = await started_tasks(client, 1)
@@ -115,7 +115,7 @@ class TestOpen:
             [second] = await started_tasks(client, 1)
 
             resumed = Subscription.open(
-                client, TASK_CREATED, cursor=first_subscription.cursor
+                client, WORK_AVAILABLE, cursor=first_subscription.cursor
             )
             occurrences = await asyncio.wait_for(collect(resumed, 1), EVENT_TIMEOUT)
             await handed_back(client, [first, second])
@@ -126,13 +126,13 @@ class TestOpen:
 
 class TestProcess:
     @pytest.mark.asyncio
-    async def test_are_accepted_by_the_process_task_tool(self) -> None:
+    async def test_are_accepted_by_the_analyze_text_tool(self) -> None:
         async with connect(
             Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
         ) as client:
-            received = await listen(client, TASK_CREATED)
+            received = await listen(client, WORK_AVAILABLE)
             task = await ToolCall.start(
-                client, PROCESS_TASK, Payload.process("Some text.")
+                client, ANALYZE_TEXT, Payload.process("Some text.")
             )
             [occurrence] = await asyncio.wait_for(received, EVENT_TIMEOUT)
             _ = await hand_back(client, task.task_id)
@@ -145,17 +145,17 @@ class TestProcess:
 
 class TestFail:
     @pytest.mark.asyncio
-    async def test_are_accepted_by_the_fail_task_tool(self) -> None:
+    async def test_are_accepted_by_the_report_failure_tool(self) -> None:
         async with connect(
             Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
         ) as client:
-            received = await listen(client, TASK_CREATED)
+            received = await listen(client, WORK_AVAILABLE)
             task = await ToolCall.start(
-                client, PROCESS_TASK, Payload.process("Some text.")
+                client, ANALYZE_TEXT, Payload.process("Some text.")
             )
             [occurrence] = await asyncio.wait_for(received, EVENT_TIMEOUT)
             accepted = await client.call_tool(
-                FAIL_TASK, Payload.fail(task.task_id, "no way")
+                REPORT_FAILURE, Payload.fail(task.task_id, "no way")
             )
             final = await ended(task)
 
@@ -171,11 +171,11 @@ class TestComplete:
         async with connect(
             Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
         ) as client:
-            received = await listen(client, TASK_CREATED)
+            received = await listen(client, WORK_AVAILABLE)
             [task] = await started_tasks(client, 1)
             [occurrence] = await asyncio.wait_for(received, EVENT_TIMEOUT)
             accepted = await client.call_tool(
-                COMPLETE_TASK, Payload.complete(task.task_id, RESULT, "worker-a")
+                SUBMIT_RESULT, Payload.complete(task.task_id, RESULT, "worker-a")
             )
             final = await ended(task)
 
@@ -195,7 +195,7 @@ class AnswerClaims(Middleware):
         context: MiddlewareContext[CallToolRequestParams],
         call_next: CallNext[CallToolRequestParams, ToolResult],
     ) -> ToolResult:
-        if context.message.name == CLAIM_TASK:
+        if context.message.name == CLAIM_WORK:
             return self._answer
         return await call_next(context)
 
@@ -225,7 +225,7 @@ class TestAsk:
         listings = StallListings()
         instance.add_middleware(listings)
         async with connect(instance) as client:
-            received = await listen(client, TASK_CREATED)
+            received = await listen(client, WORK_AVAILABLE)
             [task] = await started_tasks(client, 1)
             [occurrence] = await asyncio.wait_for(received, EVENT_TIMEOUT)
             async with connect(instance) as claimer:
@@ -279,7 +279,7 @@ class TestRecognises:
     @pytest.mark.parametrize(
         "text",
         [
-            "Unknown tool: fail_task",
+            "Unknown tool: report_failure",
             "task a2 is not waiting",
             "task a1 is not waiting yet",
         ],
@@ -296,7 +296,7 @@ class TestPattern:
 
     @pytest.mark.parametrize(
         "text",
-        ["Unknown tool: fail_task", "task a1 is not waiting yet"],
+        ["Unknown tool: report_failure", "task a1 is not waiting yet"],
         ids=["unrelated", "longer"],
     )
     def test_does_not_match_another_text(self, text: str) -> None:
@@ -304,7 +304,7 @@ class TestPattern:
 
 
 class TestClaim:
-    def test_builds_the_claim_task_arguments(self) -> None:
+    def test_builds_the_claim_work_arguments(self) -> None:
         assert Payload.claim("t1", "worker-a") == {
             "task_id": "t1",
             "claimant": "worker-a",
@@ -315,7 +315,7 @@ class TestParse:
     @pytest.mark.asyncio
     async def test_a_created_task_carries_its_id_and_description(self) -> None:
         occurrence = await emit_and_receive(
-            TaskCreated(task_id="t", description="Some text."), TASK_CREATED
+            TaskCreated(task_id="t", description="Some text."), WORK_AVAILABLE
         )
 
         assert occurrence.model_dump_json(include={"data"}) == (
@@ -324,7 +324,9 @@ class TestParse:
 
     @pytest.mark.asyncio
     async def test_rejects_an_empty_description(self) -> None:
-        occurrence = await emit_and_receive(EmptyDescription(task_id="t"), TASK_CREATED)
+        occurrence = await emit_and_receive(
+            EmptyDescription(task_id="t"), WORK_AVAILABLE
+        )
 
         with pytest.raises(ValidationError):
             _ = TaskCreated.parse(occurrence)

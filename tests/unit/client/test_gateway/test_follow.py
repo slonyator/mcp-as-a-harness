@@ -24,9 +24,9 @@ from mcp_harness.client.gateway import (
 )
 from mcp_harness.contract import (
     PROTOCOL_ERROR,
-    TASK_CANCELLED,
-    TASK_COMPLETED,
-    TASK_FAILED,
+    WORK_CANCELLED,
+    WORK_COMPLETED,
+    WORK_FAILED,
     Session,
     Subscription,
     TaskCompleted,
@@ -62,7 +62,7 @@ UNREADABLE: Final = "task ending unreadable {event_type}"
 SETTLE: Final = 0.3
 SEND_GET: Final = "MCP send tasks/get"
 ENDINGS_SPAN: Final = "task endings {event_type}"
-ENDING_TYPES: Final = (TASK_COMPLETED, TASK_FAILED, TASK_CANCELLED)
+ENDING_TYPES: Final = (WORK_COMPLETED, WORK_FAILED, WORK_CANCELLED)
 READ_PAUSE: Final = 0.01
 
 
@@ -226,7 +226,7 @@ class TestFollow:
                 polls.release()
 
         assert snapshot == Snapshot(task_id=task_id, status="completed", result=RESULT)
-        assert woken_types(capfire) == ["task.completed"]
+        assert woken_types(capfire) == ["work.completed"]
         assert logged_task_ids(capfire, WOKEN) == [task_id]
 
     @pytest.mark.asyncio
@@ -236,7 +236,7 @@ class TestFollow:
         polls = FastPolls()
         endings = Endings()
         endings.patch(monkeypatch)
-        relays: list[Relayed[FastMCPTransport]] = relaying(monkeypatch, TASK_COMPLETED)
+        relays: list[Relayed[FastMCPTransport]] = relaying(monkeypatch, WORK_COMPLETED)
         mcp = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
         with tolerate_unclosed_push_stream():
             async with (
@@ -263,7 +263,7 @@ class TestFollow:
         assert woken_before == []
         assert reads_before == 1
         assert snapshot == Snapshot(task_id=task_id, status="completed", result=RESULT)
-        assert woken_types(capfire) == ["task.completed"]
+        assert woken_types(capfire) == ["work.completed"]
 
     @pytest.mark.asyncio
     async def test_a_wake_during_a_read_ends_the_next_pause(
@@ -272,7 +272,7 @@ class TestFollow:
         polls = FastPolls()
         endings = Endings()
         endings.patch(monkeypatch)
-        relays: list[Relayed[FastMCPTransport]] = relaying(monkeypatch, TASK_COMPLETED)
+        relays: list[Relayed[FastMCPTransport]] = relaying(monkeypatch, WORK_COMPLETED)
         mcp = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
         holding = HoldRead()
         mcp.add_middleware(holding)
@@ -307,7 +307,7 @@ class TestFollow:
                         snapshot = await following
                     polls.release()
 
-        assert woken_during_the_read == ["task.completed"]
+        assert woken_during_the_read == ["work.completed"]
         assert snapshot == Snapshot(task_id=task_id, status="completed", result=RESULT)
 
     @pytest.mark.asyncio
@@ -412,8 +412,8 @@ class TestListening:
 
         unreadable = logs(capfire, UNREADABLE)
         assert snapshot == Snapshot(task_id=task_id, status="completed", result=RESULT)
-        assert woken_types(capfire) == ["task.completed"]
-        assert [attribute(log, "event_type") for log in unreadable] == [TASK_COMPLETED]
+        assert woken_types(capfire) == ["work.completed"]
+        assert [attribute(log, "event_type") for log in unreadable] == [WORK_COMPLETED]
         assert [attribute(log, "logfire.level_num") for log in unreadable] == [
             str(WARN)
         ]

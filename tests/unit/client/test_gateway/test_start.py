@@ -50,15 +50,15 @@ CALL: Final = "tools/call"
 
 
 def docket_failing_server() -> FastMCP[None]:
-    """A server whose process_task fails in Docket instead of handing back."""
+    """A server whose analyze_text fails in Docket instead of handing back."""
     server: FastMCP[None] = FastMCP("docket-failing")
     suffix = secrets.token_hex(16)
     server.add_extension(TasksExtension(url=f"memory://{suffix}", name=suffix))
 
-    async def process_task(description: str) -> str:
+    async def analyze_text(description: str) -> str:
         raise MCPError(INTERNAL_ERROR, f"docket level failure for {description}")
 
-    _ = server.tool(process_task, task=TaskConfig(mode="required"))
+    _ = server.tool(analyze_text, task=TaskConfig(mode="required"))
     return server
 
 
@@ -83,7 +83,7 @@ def task_reads(capfire: CaptureLogfire) -> list[str]:
 
 class TestStart:
     @pytest.mark.asyncio
-    async def test_starts_process_task_and_returns_its_id(
+    async def test_starts_analyze_text_and_returns_its_id(
         self, capfire: CaptureLogfire
     ) -> None:
         mcp = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)

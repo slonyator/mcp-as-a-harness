@@ -12,7 +12,7 @@ from mcp import MCPError
 from mcp.types import INTERNAL_ERROR
 
 from mcp_harness.contract import (
-    COMPLETE_TASK,
+    SUBMIT_RESULT,
     Payload,
     connection,
 )
@@ -93,7 +93,7 @@ class TestCall:
         self, capfire: CaptureLogfire
     ) -> None:
         async def unknown(client: HttpClient) -> str:
-            _ = await client.call_tool(COMPLETE_TASK, Payload.complete("nope", RESULT))
+            _ = await client.call_tool(SUBMIT_RESULT, Payload.complete("nope", RESULT))
             return "found"
 
         async with RestartableMcpServer() as mcp, session_on(mcp) as session:

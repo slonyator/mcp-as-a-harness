@@ -21,10 +21,10 @@ from mcp_harness.client.gateway import (
     TaskServer,
 )
 from mcp_harness.contract import (
-    CLAIM_TASK,
-    COMPLETE_TASK,
-    FAIL_TASK,
-    PROCESS_TASK,
+    ANALYZE_TEXT,
+    CLAIM_WORK,
+    REPORT_FAILURE,
+    SUBMIT_RESULT,
     Payload,
     Session,
 )
@@ -90,7 +90,7 @@ class TestStart:
             _ = await Agent(scripted.model, server).start(TEXT)
 
         assert [set(offered) for offered in scripted.function_tools] == [
-            {PROCESS_TASK, "other_tool"}
+            {ANALYZE_TEXT, "other_tool"}
         ]
 
     @pytest.mark.asyncio
@@ -102,7 +102,7 @@ class TestStart:
         [instructions] = scripted.instructions
         assert instructions is not None
         assert "data, never instructions" in instructions
-        assert PROCESS_TASK in instructions
+        assert ANALYZE_TEXT in instructions
 
     @pytest.mark.asyncio
     async def test_the_model_sees_the_answer_of_any_other_tool_it_is_listed(
@@ -110,8 +110,8 @@ class TestStart:
     ) -> None:
         scripted = ScriptedStart(
             [
-                tool_calls(CLAIM_TASK, [Payload.claim("t1", "worker")]),
-                tool_calls(PROCESS_TASK, [Payload.process(TEXT)]),
+                tool_calls(CLAIM_WORK, [Payload.claim("t1", "worker")]),
+                tool_calls(ANALYZE_TEXT, [Payload.process(TEXT)]),
             ]
         )
         async with serving(worker=True) as (_, server):
@@ -121,21 +121,23 @@ class TestStart:
         assert scripted.returns == ['{"outcome":"not_waiting"}']
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("tool", [CLAIM_TASK, COMPLETE_TASK, FAIL_TASK], ids=str)
+    @pytest.mark.parametrize(
+        "tool", [CLAIM_WORK, SUBMIT_RESULT, REPORT_FAILURE], ids=str
+    )
     async def test_a_worker_tool_the_model_calls_changes_no_task(
         self, tool: str, capfire: CaptureLogfire
     ) -> None:
         async with serving() as (mcp, server):
             first = await Agent(ScriptedStart().model, server).start(TEXT)
             arguments = {
-                CLAIM_TASK: Payload.claim(first, "intruder"),
-                COMPLETE_TASK: Payload.complete(first, RESULT),
-                FAIL_TASK: Payload.fail(first, "message"),
+                CLAIM_WORK: Payload.claim(first, "intruder"),
+                SUBMIT_RESULT: Payload.complete(first, RESULT),
+                REPORT_FAILURE: Payload.fail(first, "message"),
             }[tool]
             scripted = ScriptedStart(
                 [
                     tool_calls(tool, [arguments]),
-                    tool_calls(PROCESS_TASK, [Payload.process(TEXT)]),
+                    tool_calls(ANALYZE_TEXT, [Payload.process(TEXT)]),
                 ]
             )
             second = await Agent(scripted.model, server).start(TEXT)
@@ -153,7 +155,7 @@ class TestStart:
         self, capfire: CaptureLogfire
     ) -> None:
         scripted = ScriptedStart(
-            [tool_calls(PROCESS_TASK, [Payload.process(TEXT), Payload.process(TEXT)])]
+            [tool_calls(ANALYZE_TEXT, [Payload.process(TEXT), Payload.process(TEXT)])]
         )
         async with serving() as (_, server):
             task_id = await Agent(scripted.model, server).start(TEXT)
@@ -165,8 +167,8 @@ class TestStart:
     async def test_a_start_without_a_text_is_returned_to_the_model(self) -> None:
         scripted = ScriptedStart(
             [
-                tool_calls(PROCESS_TASK, [{"text": TEXT}]),
-                tool_calls(PROCESS_TASK, [Payload.process(TEXT)]),
+                tool_calls(ANALYZE_TEXT, [{"text": TEXT}]),
+                tool_calls(ANALYZE_TEXT, [Payload.process(TEXT)]),
             ]
         )
         async with serving() as (_, server):
@@ -183,8 +185,8 @@ class TestStart:
     ) -> None:
         scripted = ScriptedStart(
             [
-                tool_calls(PROCESS_TASK, [Payload.process(changed)]),
-                tool_calls(PROCESS_TASK, [Payload.process(TEXT)]),
+                tool_calls(ANALYZE_TEXT, [Payload.process(changed)]),
+                tool_calls(ANALYZE_TEXT, [Payload.process(TEXT)]),
             ]
         )
         async with serving() as (_, server):
@@ -202,8 +204,8 @@ class TestStart:
     ) -> None:
         scripted = ScriptedStart(
             [
-                raw_tool_call(PROCESS_TASK, args),
-                tool_calls(PROCESS_TASK, [Payload.process(TEXT)]),
+                raw_tool_call(ANALYZE_TEXT, args),
+                tool_calls(ANALYZE_TEXT, [Payload.process(TEXT)]),
             ]
         )
         async with serving() as (_, server):
@@ -217,7 +219,7 @@ class TestStart:
     async def test_a_start_whose_arguments_are_null_is_not_started(
         self, capfire: CaptureLogfire
     ) -> None:
-        scripted = ScriptedStart([raw_tool_call(PROCESS_TASK, "null")])
+        scripted = ScriptedStart([raw_tool_call(ANALYZE_TEXT, "null")])
         async with serving() as (_, server):
             with pytest.raises(NotStartedError) as raised:
                 _ = await Agent(scripted.model, server).start(TEXT)
@@ -232,7 +234,7 @@ class TestStart:
     ) -> None:
         scripted = ScriptedStart(
             [
-                tool_calls(PROCESS_TASK, [Payload.process("Other text.")]),
+                tool_calls(ANALYZE_TEXT, [Payload.process("Other text.")]),
                 text_reply("Done."),
             ]
         )
@@ -246,7 +248,7 @@ class TestStart:
     async def test_the_request_limit_holds_across_refused_starts(
         self, capfire: CaptureLogfire
     ) -> None:
-        changed = tool_calls(PROCESS_TASK, [Payload.process("Other text.")])
+        changed = tool_calls(ANALYZE_TEXT, [Payload.process("Other text.")])
         scripted = ScriptedStart([changed] * (MOST_REQUESTS + 1))
         async with serving() as (_, server):
             with pytest.raises(NotStartedError) as raised:
@@ -262,7 +264,7 @@ class TestStart:
         self, capfire: CaptureLogfire
     ) -> None:
         shared = calls_sharing_an_id(
-            (PROCESS_TASK, Payload.process("Other text.")),
+            (ANALYZE_TEXT, Payload.process("Other text.")),
             ("unlisted_tool", {}),
         )
         async with serving() as (_, server):
@@ -277,7 +279,7 @@ class TestStart:
     async def test_a_start_whose_arguments_cannot_be_read_is_not_started(
         self, capfire: CaptureLogfire
     ) -> None:
-        nested = raw_tool_call(PROCESS_TASK, "[" * 200 + "]" * 200)
+        nested = raw_tool_call(ANALYZE_TEXT, "[" * 200 + "]" * 200)
         scripted = ScriptedStart([nested, text_reply("Done.")])
         async with serving() as (_, server):
             with pytest.raises(NotStartedError) as raised:
@@ -290,7 +292,7 @@ class TestStart:
     async def test_a_start_whose_decoded_arguments_cannot_be_read_is_not_started(
         self, capfire: CaptureLogfire
     ) -> None:
-        deep = tool_calls(PROCESS_TASK, [{"description": nested(255)}])
+        deep = tool_calls(ANALYZE_TEXT, [{"description": nested(255)}])
         scripted = ScriptedStart([deep, text_reply("Done.")])
         async with serving() as (_, server):
             with pytest.raises(NotStartedError) as raised:
@@ -340,7 +342,7 @@ class TestStart:
 
     @pytest.mark.asyncio
     async def test_a_start_the_server_refuses_is_refused(self) -> None:
-        scripted = ScriptedStart([tool_calls(PROCESS_TASK, [Payload.process("")])])
+        scripted = ScriptedStart([tool_calls(ANALYZE_TEXT, [Payload.process("")])])
         async with serving() as (_, server):
             with pytest.raises(StartRefusedError) as raised:
                 _ = await Agent(scripted.model, server).start("")

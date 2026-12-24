@@ -8,7 +8,7 @@ import pytest
 from fastmcp.client.transports import StreamableHttpTransport
 
 from mcp_harness.contract import (
-    TASK_CREATED,
+    WORK_AVAILABLE,
     Subscription,
 )
 from tests.conftest import EVENT_TIMEOUT, tolerate_unclosed_push_stream
@@ -31,7 +31,7 @@ class TestWaitActive:
     async def test_returns_once_the_server_has_activated_the_stream(self) -> None:
         with tolerate_unclosed_push_stream():
             async with RestartableMcpServer() as mcp, session_on(mcp) as session:
-                feed = await session.follow(TASK_CREATED)
+                feed = await session.follow(WORK_AVAILABLE)
                 occurrences = aiter(feed)
                 waiting = asyncio.create_task(next_id(occurrences))
                 async with asyncio.timeout(EVENT_TIMEOUT):
@@ -67,7 +67,7 @@ class TestWaitActive:
             RestartableMcpServer() as mcp,
             session_on(mcp, sleep=pause) as session,
         ):
-            feed = await session.follow(TASK_CREATED)
+            feed = await session.follow(WORK_AVAILABLE)
             draining = asyncio.create_task(drain(aiter(feed)))
             async with asyncio.timeout(EVENT_TIMEOUT):
                 first = await streams.get()
@@ -94,7 +94,7 @@ class TestWaitActive:
     @pytest.mark.asyncio
     async def test_waits_while_the_stream_is_not_iterated(self) -> None:
         async with RestartableMcpServer() as mcp, session_on(mcp) as session:
-            feed = await session.follow(TASK_CREATED)
+            feed = await session.follow(WORK_AVAILABLE)
             with pytest.raises(TimeoutError):
                 async with asyncio.timeout(POLL_SECONDS):
                     await feed.wait_active()

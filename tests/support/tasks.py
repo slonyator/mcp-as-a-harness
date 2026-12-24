@@ -1,4 +1,4 @@
-"""Helpers that run process_task as an MCP Task and read how it ended."""
+"""Helpers that run analyze_text as an MCP Task and read how it ended."""
 
 import asyncio
 import json
@@ -29,14 +29,14 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter
 from mcp_harness import telemetry
 from mcp_harness.client.gateway import TaskServer
 from mcp_harness.contract import (
-    CLAIM_TASK,
-    COMPLETE_TASK,
-    FAIL_TASK,
-    PROCESS_TASK,
-    TASK_CANCELLED,
-    TASK_COMPLETED,
-    TASK_CREATED,
-    TASK_FAILED,
+    ANALYZE_TEXT,
+    CLAIM_WORK,
+    REPORT_FAILURE,
+    SUBMIT_RESULT,
+    WORK_AVAILABLE,
+    WORK_CANCELLED,
+    WORK_COMPLETED,
+    WORK_FAILED,
     Feed,
     Payload,
     Session,
@@ -61,7 +61,9 @@ from tests.support.http_server import RestartableMcpServer
 
 RESULT = TaskResult(summary="One sentence.", keywords=["a", "b", "c"])
 TEXT = "Some text."
-TOOL_NAMES: Final = frozenset({CLAIM_TASK, COMPLETE_TASK, FAIL_TASK, PROCESS_TASK})
+TOOL_NAMES: Final = frozenset(
+    {"analyze_text", "claim_work", "submit_result", "report_failure"}
+)
 
 
 class Block(BaseModel):
@@ -108,8 +110,8 @@ _TOOL_RESULT: Final = TypeAdapter(CallToolResult)
 async def start_task[TransportT: ClientTransport](
     client: Client[TransportT], description: str = TEXT
 ) -> ToolTask:
-    """Start process_task as an MCP Task and return its handle."""
-    return await ToolCall.start(client, PROCESS_TASK, Payload.process(description))
+    """Start analyze_text as an MCP Task and return its handle."""
+    return await ToolCall.start(client, ANALYZE_TEXT, Payload.process(description))
 
 
 SENTINEL: Final = "Sentinel."
@@ -148,7 +150,7 @@ class Heard:
 
 @asynccontextmanager
 async def served(server: FastMCP[None]) -> AsyncGenerator[tuple[HttpClient, Heard]]:
-    """Serve `server` over HTTP with a listener on task.created kept open.
+    """Serve `server` over HTTP with a listener on work.available kept open.
 
     The test body runs against a worker client of the server. On exit the server stops,
     which ends the listener's stream the way a shutdown does, and the reader of
@@ -170,7 +172,7 @@ async def served(server: FastMCP[None]) -> AsyncGenerator[tuple[HttpClient, Hear
                             attempts=1,
                         )
                     )
-                    feed = await hearing.follow(TASK_CREATED)
+                    feed = await hearing.follow(WORK_AVAILABLE)
                 reader = asyncio.create_task(heard.read(feed))
                 activation = asyncio.create_task(feed.wait_active())
                 try:
@@ -237,9 +239,9 @@ async def hand_back[TransportT: ClientTransport](
     *,
     claimant: str | None = None,
 ) -> CallToolResult:
-    """Call complete_task, returning a tool error result instead of raising."""
+    """Call submit_result, returning a tool error result instead of raising."""
     return await client.call_tool(
-        COMPLETE_TASK,
+        SUBMIT_RESULT,
         Payload.complete(task_id, result, claimant),
         raise_on_error=False,
     )
@@ -293,9 +295,9 @@ async def hand_back_failure[TransportT: ClientTransport](
     *,
     claimant: str | None = None,
 ) -> CallToolResult:
-    """Call fail_task, returning a tool error result instead of raising."""
+    """Call report_failure, returning a tool error result instead of raising."""
     return await client.call_tool(
-        FAIL_TASK, Payload.fail(task_id, message, claimant), raise_on_error=False
+        REPORT_FAILURE, Payload.fail(task_id, message, claimant), raise_on_error=False
     )
 
 
@@ -325,7 +327,7 @@ def text_of(result: CallToolResult) -> str:
 
 
 def result_of(called: CallToolResult) -> TaskResult:
-    """The TaskResult a plain process_task call returned."""
+    """The TaskResult a plain analyze_text call returned."""
     raw = _TOOL_RESULT.dump_json(called, include={"structured_content"})
     return _Processed.model_validate_json(raw).structured_content
 
@@ -333,8 +335,8 @@ def result_of(called: CallToolResult) -> TaskResult:
 async def claim[TransportT: ClientTransport](
     client: Client[TransportT], task_id: str, claimant: str
 ) -> str:
-    """Call claim_task and return the outcome it answers."""
-    result = await client.call_tool(CLAIM_TASK, Payload.claim(task_id, claimant))
+    """Call claim_work and return the outcome it answers."""
+    result = await client.call_tool(CLAIM_WORK, Payload.claim(task_id, claimant))
     raw = _TOOL_RESULT.dump_json(result, include={"structured_content"})
     return _Claimed.model_validate_json(raw).structured_content.outcome
 
@@ -342,7 +344,7 @@ async def claim[TransportT: ClientTransport](
 def known_by_id[TransportT: ClientTransport](
     client: Client[TransportT], task_id: str
 ) -> ToolTask:
-    """A handle on a process_task Task by its id alone, as another client has it."""
+    """A handle on an analyze_text Task by its id alone, as another client has it."""
     fields = {
         "taskId": task_id,
         "status": "working",
@@ -351,13 +353,13 @@ def known_by_id[TransportT: ClientTransport](
         "resultType": "task",
     }
     created = ClientCreateTaskResult.model_validate_json(json.dumps(fields))
-    return ToolTask(client, PROCESS_TASK, created)
+    return ToolTask(client, ANALYZE_TEXT, created)
 
 
 async def cancel_task[TransportT: ClientTransport](
     client: Client[TransportT], task_id: str
 ) -> None:
-    """Cancel a process_task Task by its id alone, as another client would."""
+    """Cancel an analyze_text Task by its id alone, as another client would."""
     await known_by_id(client, task_id).cancel()
 
 
@@ -422,9 +424,9 @@ class RejectTaskReads(Middleware):
 
 
 ENDING_TYPES: Final[dict[type[TaskCompleted | TaskFailed | TaskCancelled], str]] = {
-    TaskCompleted: TASK_COMPLETED,
-    TaskFailed: TASK_FAILED,
-    TaskCancelled: TASK_CANCELLED,
+    TaskCompleted: WORK_COMPLETED,
+    TaskFailed: WORK_FAILED,
+    TaskCancelled: WORK_CANCELLED,
 }
 
 

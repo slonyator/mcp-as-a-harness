@@ -13,9 +13,9 @@ from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.trace import SpanKind
 
 from mcp_harness.contract import (
-    CLAIM_TASK,
-    COMPLETE_TASK,
-    FAIL_TASK,
+    CLAIM_WORK,
+    REPORT_FAILURE,
+    SUBMIT_RESULT,
     Payload,
     Session,
     WorkerRole,
@@ -49,7 +49,7 @@ _HAND_BACK_REFUSED: Final = "hand-back refused {task_id}"
 
 @final
 class Paired(Middleware):
-    """Hold each claim_task call until two have entered."""
+    """Hold each claim_work call until two have entered."""
 
     def __init__(self) -> None:
         self._entered = 0
@@ -61,7 +61,7 @@ class Paired(Middleware):
         context: MiddlewareContext[CallToolRequestParams],
         call_next: CallNext[CallToolRequestParams, ToolResult],
     ) -> ToolResult:
-        if context.message.name == CLAIM_TASK:
+        if context.message.name == CLAIM_WORK:
             self._entered += 1
             if self._entered == 2:
                 self._both.set()
@@ -99,7 +99,7 @@ async def test_two_racing_claimants_get_one_grant(capfire: CaptureLogfire) -> No
     calls = [
         span
         for span in capfire.exporter.exported_spans
-        if span.name == f"tools/call {CLAIM_TASK}"
+        if span.name == f"tools/call {CLAIM_WORK}"
         and span.kind is SpanKind.SERVER
         and attributes_of(span, "logfire.span_type") != ("pending_span",)
     ]
@@ -175,7 +175,7 @@ async def test_a_claimed_task_takes_a_hand_back_only_from_its_claimant(
         late = await hand_back_as("worker-b")
 
     rejected = error_records(capfire)
-    tool = FAIL_TASK if failing else COMPLETE_TASK
+    tool = REPORT_FAILURE if failing else SUBMIT_RESULT
     handed_back_log = (
         "task errored {task_id}" if failing else "task completed {task_id}"
     )
@@ -229,7 +229,7 @@ async def test_a_claim_ends_with_its_task_at_the_bound(
     )
 
 
-@pytest.mark.parametrize("tool", [CLAIM_TASK, COMPLETE_TASK, FAIL_TASK], ids=str)
+@pytest.mark.parametrize("tool", [CLAIM_WORK, SUBMIT_RESULT, REPORT_FAILURE], ids=str)
 async def test_a_session_that_is_no_worker_is_refused_a_worker_tool_over_http(
     tool: str, capfire: CaptureLogfire
 ) -> None:
@@ -241,9 +241,9 @@ async def test_a_session_that_is_no_worker_is_refused_a_worker_tool_over_http(
         task = await start_task(requester)
         await wait_created(capfire, task.task_id)
         arguments = {
-            CLAIM_TASK: Payload.claim(task.task_id, "intruder"),
-            COMPLETE_TASK: Payload.complete(task.task_id, RESULT),
-            FAIL_TASK: Payload.fail(task.task_id, "intruded"),
+            CLAIM_WORK: Payload.claim(task.task_id, "intruder"),
+            SUBMIT_RESULT: Payload.complete(task.task_id, RESULT),
+            REPORT_FAILURE: Payload.fail(task.task_id, "intruded"),
         }[tool]
         listed = await requester.list_tools()
         refusal = await requester.call_tool(tool, arguments, raise_on_error=False)

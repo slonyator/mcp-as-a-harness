@@ -1,4 +1,4 @@
-"""Task processing against in-memory servers running process_task as MCP Tasks."""
+"""Task processing against in-memory servers running analyze_text as MCP Tasks."""
 
 import asyncio
 from collections.abc import AsyncGenerator
@@ -21,8 +21,8 @@ from pydantic_ai.models.function import FunctionModel
 from pytest_mock import MockerFixture
 
 from mcp_harness.contract import (
-    CLAIM_TASK,
-    COMPLETE_TASK,
+    CLAIM_WORK,
+    SUBMIT_RESULT,
     Session,
     UnavailableError,
 )
@@ -87,7 +87,7 @@ class Answer(Middleware):
 
 @final
 class HoldClaims(Middleware):
-    """Hold every claim_task until the event timeout, counting entries."""
+    """Hold every claim_work until the event timeout, counting entries."""
 
     def __init__(self) -> None:
         self.entered = 0
@@ -98,7 +98,7 @@ class HoldClaims(Middleware):
         context: MiddlewareContext[CallToolRequestParams],
         call_next: CallNext[CallToolRequestParams, ToolResult],
     ) -> ToolResult:
-        if context.message.name == CLAIM_TASK:
+        if context.message.name == CLAIM_WORK:
             self.entered += 1
             await asyncio.sleep(EVENT_TIMEOUT)
         return await call_next(context)
@@ -107,7 +107,7 @@ class HoldClaims(Middleware):
 def refusing_server() -> FastMCP[None]:
     mcp = server()
     mcp.add_middleware(
-        Answer(COMPLETE_TASK, ToolResult(content="refused for test", is_error=True))
+        Answer(SUBMIT_RESULT, ToolResult(content="refused for test", is_error=True))
     )
     return mcp
 
@@ -160,7 +160,7 @@ class TestProcess:
             await session.call(lose_read)
             await model.worker().process(session, occurrence)
             outcome = outcome_of(await ended(task))
-        assert len(finished(capfire, "MCP send tools/call claim_task")) == 1
+        assert len(finished(capfire, "MCP send tools/call claim_work")) == 1
         assert model.selection_prompts == [description]
         assert model.prompts == [description]
         assert outcome.structured_content == RESULT
@@ -192,7 +192,7 @@ class TestProcess:
             await session.call(lose)
             await model.worker().process(session, occurrence)
             outcome = outcome_of(await ended(task))
-        assert finished(capfire, "MCP send tools/call fail_task") == []
+        assert finished(capfire, "MCP send tools/call report_failure") == []
         assert logs(capfire, "task failed {task_id}") == []
         assert model.prompts == [description]
         assert not outcome.is_error
@@ -204,7 +204,7 @@ class TestProcess:
     ) -> None:
         model = RecordingModel()
         mcp = server()
-        mcp.add_middleware(Answer(CLAIM_TASK, ToolResult(structured_content=MAYBE)))
+        mcp.add_middleware(Answer(CLAIM_WORK, ToolResult(structured_content=MAYBE)))
         async with ending_tasks(mcp), connected(mcp) as (client, session):
             [(occurrence, _)] = await created_occurrences(client, ["Unreadable."])
             await model.worker().process(session, occurrence)
@@ -214,8 +214,8 @@ class TestProcess:
         assert model.selection_prompts == []
         assert model.prompts == []
         assert logs(capfire, "event received {event_type} {task_id}") == []
-        assert finished(capfire, "MCP send tools/call complete_task") == []
-        assert finished(capfire, "MCP send tools/call fail_task") == []
+        assert finished(capfire, "MCP send tools/call submit_result") == []
+        assert finished(capfire, "MCP send tools/call report_failure") == []
 
     @pytest.mark.asyncio
     async def test_a_claim_that_stalls_twice_gives_up_before_the_model(
@@ -234,8 +234,8 @@ class TestProcess:
         assert stall.entered == 2
         assert model.selection_prompts == []
         assert model.prompts == []
-        assert finished(capfire, "MCP send tools/call complete_task") == []
-        assert finished(capfire, "MCP send tools/call fail_task") == []
+        assert finished(capfire, "MCP send tools/call submit_result") == []
+        assert finished(capfire, "MCP send tools/call report_failure") == []
 
     @pytest.mark.asyncio
     async def test_hands_the_result_back_with_the_skill_body(

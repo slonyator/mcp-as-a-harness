@@ -28,8 +28,8 @@ from mcp_harness.client.api import App
 from mcp_harness.client.gateway import Snapshot
 from mcp_harness.client.routes import Receipt
 from mcp_harness.contract import (
-    PROCESS_TASK,
-    TASK_CREATED,
+    ANALYZE_TEXT,
+    WORK_AVAILABLE,
     Payload,
     Session,
     TaskCreated,
@@ -149,7 +149,7 @@ async def test_overlapping_posts_start_their_own_tasks(
         with instrumentation_undone(monkeypatch):
             _ = logfire.instrument_fastapi(client)
             async with serving(client) as served:
-                received = await listen(subscriber, TASK_CREATED, count=2)
+                received = await listen(subscriber, WORK_AVAILABLE, count=2)
                 try:
                     async with asyncio.timeout(EVENT_TIMEOUT):
                         blocked = asyncio.create_task(
@@ -181,7 +181,7 @@ async def test_overlapping_posts_start_their_own_tasks(
     for request in requests:
         names = descendant_names(capfire, request)
         assert names.count("MCP send server/discover") == 0
-        assert names.count(f"MCP send tools/call {PROCESS_TASK}") == 1
+        assert names.count(f"MCP send tools/call {ANALYZE_TEXT}") == 1
 
 
 async def failing_run(
@@ -324,7 +324,7 @@ async def test_a_dropped_acknowledgement_gets_503_and_the_task_still_completes(
     app = ToolFault(
         Instance.create(result_timeout_seconds=EVENT_TIMEOUT).http_app(path="/mcp"),
         Fault.CUT,
-        frozenset({PROCESS_TASK}),
+        frozenset({ANALYZE_TEXT}),
     )
     async with (
         started(app, ScriptedStart().model, monkeypatch) as (mcp, served),
@@ -422,7 +422,7 @@ async def test_a_start_with_another_text_gets_502_and_starts_no_task(
     app = server.http_app(path="/mcp")
     scripted = ScriptedStart(
         [
-            tool_calls(PROCESS_TASK, [Payload.process(changed)]),
+            tool_calls(ANALYZE_TEXT, [Payload.process(changed)]),
             text_reply("Done."),
         ]
     )
@@ -441,7 +441,7 @@ async def test_a_model_that_keeps_changing_the_text_gets_502_within_the_request_
 ) -> None:
     server = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
     app = server.http_app(path="/mcp")
-    changed = tool_calls(PROCESS_TASK, [Payload.process("Other text.")])
+    changed = tool_calls(ANALYZE_TEXT, [Payload.process("Other text.")])
     scripted = ScriptedStart([changed] * (MOST_REQUESTS + 1))
     async with started(app, scripted.model, monkeypatch) as (_, served):
         response, _ = await timed_post(served)
@@ -459,7 +459,7 @@ async def test_a_refused_start_that_shares_its_id_with_another_call_gets_502(
     server = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
     app = server.http_app(path="/mcp")
     shared = calls_sharing_an_id(
-        (PROCESS_TASK, Payload.process("Other text.")),
+        (ANALYZE_TEXT, Payload.process("Other text.")),
         ("unlisted_tool", {}),
     )
     async with started(app, ScriptedStart([shared]).model, monkeypatch) as (_, served):
@@ -476,7 +476,7 @@ async def test_a_start_whose_arguments_cannot_be_read_gets_502_and_starts_no_tas
 ) -> None:
     server = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
     app = server.http_app(path="/mcp")
-    nested = raw_tool_call(PROCESS_TASK, "[" * 200 + "]" * 200)
+    nested = raw_tool_call(ANALYZE_TEXT, "[" * 200 + "]" * 200)
     scripted = ScriptedStart([nested, text_reply("Done.")])
     async with started(app, scripted.model, monkeypatch) as (_, served):
         response, _ = await timed_post(served)
@@ -492,7 +492,7 @@ async def test_a_start_whose_decoded_arguments_cannot_be_read_gets_502(
 ) -> None:
     server = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
     app = server.http_app(path="/mcp")
-    deep = tool_calls(PROCESS_TASK, [{"description": nested(255)}])
+    deep = tool_calls(ANALYZE_TEXT, [{"description": nested(255)}])
     scripted = ScriptedStart([deep, text_reply("Done.")])
     async with started(app, scripted.model, monkeypatch) as (_, served):
         response, _ = await timed_post(served)
@@ -510,7 +510,7 @@ async def test_a_start_whose_arguments_are_no_object_gets_502_and_starts_no_task
     app = server.http_app(path="/mcp")
     scripted = ScriptedStart(
         [
-            raw_tool_call(PROCESS_TASK, "[]"),
+            raw_tool_call(ANALYZE_TEXT, "[]"),
             text_reply("Done."),
         ]
     )
@@ -528,7 +528,7 @@ async def test_a_start_whose_arguments_are_null_gets_502_and_starts_no_task(
 ) -> None:
     server = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
     app = server.http_app(path="/mcp")
-    scripted = ScriptedStart([raw_tool_call(PROCESS_TASK, "null")])
+    scripted = ScriptedStart([raw_tool_call(ANALYZE_TEXT, "null")])
     async with started(app, scripted.model, monkeypatch) as (_, served):
         response, _ = await timed_post(served)
     assert response.status_code == 502

@@ -1,4 +1,4 @@
-"""Listen to task.created and process each created task."""
+"""Listen to work.available and process each created task."""
 
 import asyncio
 from collections import deque
@@ -12,8 +12,8 @@ from fastmcp_events import EventOccurrence
 from opentelemetry.context import Context, attach, detach
 
 from mcp_harness.contract import (
-    TASK_CANCELLED,
-    TASK_CREATED,
+    WORK_AVAILABLE,
+    WORK_CANCELLED,
     Feed,
     Session,
     TaskCancelled,
@@ -30,9 +30,9 @@ reaches no further back, and this follows that size.
 
 @final
 class Listener[TransportT: ClientTransport]:
-    """The single sequential reader of task.created, resuming from its cursor.
+    """The single sequential reader of work.available, resuming from its cursor.
 
-    A second reader follows task.cancelled on the same session. A task it names
+    A second reader follows work.cancelled on the same session. A task it names
     that is still queued is never started, and one being processed is
     interrupted; the stop is best effort and is no failure.
     """
@@ -47,13 +47,13 @@ class Listener[TransportT: ClientTransport]:
         self._stopped = False
 
     async def run(self) -> NoReturn:
-        """Process task.created occurrences one at a time, each once, forever.
+        """Process work.available occurrences one at a time, each once, forever.
 
         Raises:
             UnavailableError: The session is gone for good.
         """
-        cancellations = await self._session.follow(TASK_CANCELLED)
-        created = await self._session.follow(TASK_CREATED)
+        cancellations = await self._session.follow(WORK_CANCELLED)
+        created = await self._session.follow(WORK_AVAILABLE)
         try:
             async with asyncio.TaskGroup() as group:
                 _: list[asyncio.Task[None]] = [
@@ -73,7 +73,7 @@ class Listener[TransportT: ClientTransport]:
                 if task_id in self._seen:
                     logfire.info(
                         "event repeated {event_type} {task_id}",
-                        event_type=TASK_CREATED,
+                        event_type=WORK_AVAILABLE,
                         task_id=task_id,
                     )
                     continue
@@ -123,5 +123,5 @@ class Listener[TransportT: ClientTransport]:
     ) -> None:
         await created.wait_active()
         await cancellations.wait_active()
-        logfire.info("subscribed to {event_type}", event_type=TASK_CREATED)
-        logfire.info("subscribed to {event_type}", event_type=TASK_CANCELLED)
+        logfire.info("subscribed to {event_type}", event_type=WORK_AVAILABLE)
+        logfire.info("subscribed to {event_type}", event_type=WORK_CANCELLED)

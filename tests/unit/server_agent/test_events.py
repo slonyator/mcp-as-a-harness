@@ -20,8 +20,8 @@ from pydantic_ai.messages import ModelMessage, ModelResponse
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from mcp_harness.contract import (
-    TASK_CANCELLED,
-    TASK_CREATED,
+    WORK_AVAILABLE,
+    WORK_CANCELLED,
     Session,
     Subscription,
     Unconfirmed,
@@ -236,7 +236,7 @@ class TestRun:
         received = logs(capfire, "event received {event_type} {task_id}")
         assert [attribute(span, "task_id") for span in runs] == ids
         assert [attribute(span, "event_type") for span in received] == [
-            "task.created"
+            "work.available"
         ] * 2
         first_end = runs[0].end_time
         second_start = received[1].start_time
@@ -261,13 +261,13 @@ class TestRun:
         assert attribute(failed, "logfire.level_num") == 17
         assert [event.name for event in failed.events] == ["exception"]
 
-    @pytest.mark.parametrize("first", [TASK_CREATED, TASK_CANCELLED])
+    @pytest.mark.parametrize("first", [WORK_AVAILABLE, WORK_CANCELLED])
     @pytest.mark.asyncio
     async def test_the_announcement_waits_for_both_streams(
         self, capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch, first: str
     ) -> None:
-        second = TASK_CANCELLED if first == TASK_CREATED else TASK_CREATED
-        opened = relayed(monkeypatch, TASK_CREATED, TASK_CANCELLED, start=False)
+        second = WORK_CANCELLED if first == WORK_AVAILABLE else WORK_AVAILABLE
+        opened = relayed(monkeypatch, WORK_AVAILABLE, WORK_CANCELLED, start=False)
         polls = Polls()
         server = Instance.create()
         server.add_middleware(polls)
@@ -292,20 +292,20 @@ class TestRun:
                 with pytest.raises(asyncio.CancelledError):
                     await task
         subscribed = logs(capfire, SUBSCRIBED)
-        assert polls.names == [TASK_CANCELLED, TASK_CREATED]
+        assert polls.names == [WORK_CANCELLED, WORK_AVAILABLE]
         assert before == 0
         assert [attribute(log, "event_type") for log in subscribed] == [
-            TASK_CREATED,
-            TASK_CANCELLED,
+            WORK_AVAILABLE,
+            WORK_CANCELLED,
         ]
         assert [attribute(log, "logfire.msg") for log in subscribed] == [
-            "subscribed to task.created",
-            "subscribed to task.cancelled",
+            "subscribed to work.available",
+            "subscribed to work.cancelled",
         ]
         assert [attribute(log, "logfire.level_num") for log in subscribed] == [9, 9]
         assert [attribute(log, "task_id") for log in subscribed] == [None, None]
 
-    @pytest.mark.parametrize("rejected", [TASK_CREATED, TASK_CANCELLED])
+    @pytest.mark.parametrize("rejected", [WORK_AVAILABLE, WORK_CANCELLED])
     @pytest.mark.asyncio
     async def test_a_rejected_stream_is_never_announced_and_ends_the_listener(
         self, capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch, rejected: str
@@ -327,7 +327,7 @@ class TestRun:
     async def test_a_cancelled_listener_has_released_its_stream_when_it_exits(
         self, capfire: CaptureLogfire, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        tracked = relayed(monkeypatch, TASK_CREATED, TASK_CANCELLED)
+        tracked = relayed(monkeypatch, WORK_AVAILABLE, WORK_CANCELLED)
         processing = asyncio.Event()
 
         async def hang(
@@ -354,8 +354,8 @@ class TestRun:
                     await task
                 await held.cancel()
                 released = [
-                    (await tracked.nth(TASK_CREATED)).released,
-                    (await tracked.nth(TASK_CANCELLED)).released,
+                    (await tracked.nth(WORK_AVAILABLE)).released,
+                    (await tracked.nth(WORK_CANCELLED)).released,
                 ]
         assert released == [True, True]
         assert logs(capfire, STOPPED) == []
@@ -369,7 +369,7 @@ class TestRun:
         def drop_first(
             client: InMemoryClient, event_type: str, *, cursor: str | None
         ) -> EventSubscription | Ending[FastMCPTransport]:
-            if dropped or event_type != TASK_CREATED:
+            if dropped or event_type != WORK_AVAILABLE:
                 return OPEN_SUBSCRIPTION(client, event_type, cursor=cursor)
             dropped.append(Ending(client, event_type, cursor=cursor))
             return dropped[0]
@@ -393,7 +393,7 @@ class TestRun:
         def interrupt_first(
             client: InMemoryClient, event_type: str, *, cursor: str | None
         ) -> EventSubscription | Interrupted[FastMCPTransport]:
-            if interrupted or event_type != TASK_CREATED:
+            if interrupted or event_type != WORK_AVAILABLE:
                 return OPEN_SUBSCRIPTION(client, event_type, cursor=cursor)
             interrupted.append(Interrupted(client, event_type, cursor=cursor))
             opened.set()
@@ -425,7 +425,9 @@ class TestRun:
         runs = logs(capfire, "event agent task {task_id}")
         assert model.prompts == ["One.", "Two.", "Three."]
         assert [attribute(log, "task_id") for log in repeats] == ids[:2]
-        assert [attribute(log, "event_type") for log in repeats] == ["task.created"] * 2
+        assert [attribute(log, "event_type") for log in repeats] == [
+            "work.available"
+        ] * 2
         assert [attribute(log, "logfire.level_num") for log in repeats] == [9, 9]
         assert [attribute(span, "task_id") for span in runs] == ids
         assert logs(capfire, "hand-back rejected {task_id}") == []
@@ -458,14 +460,14 @@ class TestRun:
     ) -> None:
         model = HeldModel()
         recorder = HandBackRecorder()
-        opened = relayed(monkeypatch, TASK_CANCELLED)
+        opened = relayed(monkeypatch, WORK_CANCELLED)
         async with running(capfire, model, [recorder]) as client:
             first = await start_task(client, "First.")
             await settle(model.entered.wait())
             second = await start_task(client, "Second.")
             await wait_for_logs(capfire, "task created {task_id}", 2)
             ending = f"{second.task_id}:ended"
-            relay = await opened.nth(TASK_CANCELLED)
+            relay = await opened.nth(WORK_CANCELLED)
             relay.repeat(ending)
             await second.cancel()
             await settle(relay.delivered(ending, times=2))
@@ -486,7 +488,7 @@ class TestRun:
         received = logs(capfire, "event received {event_type} {task_id}")
         assert [attribute(log, "task_id") for log in received] == [first.task_id]
         assert recorder.for_task(second.task_id) == []
-        assert recorder.for_task(first.task_id) == ["complete_task"]
+        assert recorder.for_task(first.task_id) == ["submit_result"]
 
     @pytest.mark.parametrize(
         "stage", ["skill listing", "selection", "skill read", "run"]
@@ -538,7 +540,7 @@ class TestRun:
         assert logs(capfire, "task failed {task_id}") == []
         assert unanswered.seen["skills/list"] == listings + 1
         assert unanswered.seen["skills/get"] == reads + 1
-        assert recorder.for_task(second.task_id) == ["complete_task"]
+        assert recorder.for_task(second.task_id) == ["submit_result"]
 
     @pytest.mark.asyncio
     async def test_a_late_cancellation_leaves_the_refused_hand_back(
@@ -546,9 +548,9 @@ class TestRun:
     ) -> None:
         model = HeldModel()
         recorder = HandBackRecorder()
-        opened = relayed(monkeypatch, TASK_CANCELLED)
+        opened = relayed(monkeypatch, WORK_CANCELLED)
         async with running(capfire, model, [recorder]) as client:
-            relay = await opened.nth(TASK_CANCELLED)
+            relay = await opened.nth(WORK_CANCELLED)
             relay.release.clear()
             first = await start_task(client, "First.")
             await settle(model.entered.wait())
@@ -566,7 +568,7 @@ class TestRun:
         [rejected] = logs(capfire, REJECTED)
         assert attribute(rejected, "task_id") == first.task_id
         assert attribute(rejected, "logfire.level_num") == 13
-        assert recorder.for_task(first.task_id) == ["complete_task"]
+        assert recorder.for_task(first.task_id) == ["submit_result"]
         assert logs(capfire, STOPPED) == []
 
     @pytest.mark.asyncio
@@ -578,10 +580,10 @@ class TestRun:
         def relay_cancelled(
             client: InMemoryClient, event_type: str, *, cursor: str | None
         ) -> EventSubscription | Relayed[FastMCPTransport]:
-            if event_type != TASK_CANCELLED:
+            if event_type != WORK_CANCELLED:
                 return OPEN_SUBSCRIPTION(client, event_type, cursor=cursor)
             stream = Relayed(client, event_type, cursor=cursor)
-            if TASK_CANCELLED in opened.opened:
+            if WORK_CANCELLED in opened.opened:
                 stream.start.clear()
             opened.add(stream)
             return stream
@@ -590,11 +592,11 @@ class TestRun:
         monkeypatch.setattr(connection, "RETRY_INTERVAL_SECONDS", 0)
         model = HeldModel()
         async with running(capfire, model) as client:
-            independent = await listen(client, TASK_CANCELLED)
+            independent = await listen(client, WORK_CANCELLED)
             first = await start_task(client, "First.")
             await settle(model.entered.wait())
-            (await opened.nth(TASK_CANCELLED)).end()
-            replacement = await opened.nth(TASK_CANCELLED, 1)
+            (await opened.nth(WORK_CANCELLED)).end()
+            replacement = await opened.nth(WORK_CANCELLED, 1)
             async with asyncio.timeout(EVENT_TIMEOUT):
                 _ = await replacement.started.wait()
             await first.cancel()
@@ -607,7 +609,7 @@ class TestRun:
         assert attribute(stopped, "stage") == "running"
         resubscribed = logs(capfire, "resubscribing to {event_type} from {cursor}")
         assert [attribute(log, "event_type") for log in resubscribed] == [
-            TASK_CANCELLED
+            WORK_CANCELLED
         ]
         assert logs(capfire, "event stream has a gap {event_type}") == []
 
@@ -619,7 +621,7 @@ class TestRun:
         recorder = HandBackRecorder()
         server = Instance.create()
         server.add_middleware(recorder)
-        opened = relayed(monkeypatch, TASK_CREATED, TASK_CANCELLED)
+        opened = relayed(monkeypatch, WORK_AVAILABLE, WORK_CANCELLED)
         error = connection.MCP_ERROR(INVALID_REQUEST, "cancellations rejected")
         with tolerate_unclosed_push_stream():
             async with (
@@ -631,11 +633,11 @@ class TestRun:
                 await wait_for_logs(capfire, SUBSCRIBED, 2)
                 first = await start_task(client, "First.")
                 await settle(model.entered.wait())
-                (await opened.nth(TASK_CANCELLED)).fail(error)
+                (await opened.nth(WORK_CANCELLED)).fail(error)
                 with pytest.raises(connection.PROTOCOL_ERROR, match="rejected"):
                     await asyncio.wait_for(listening, EVENT_TIMEOUT)
-        assert (await opened.nth(TASK_CANCELLED)).released
-        assert (await opened.nth(TASK_CREATED)).released
+        assert (await opened.nth(WORK_CANCELLED)).released
+        assert (await opened.nth(WORK_AVAILABLE)).released
         assert logs(capfire, STOPPED) == []
         assert recorder.for_task(first.task_id) == []
 
@@ -645,7 +647,7 @@ class TestRun:
     ) -> None:
         entered = asyncio.Event()
         cleaning = asyncio.Event()
-        opened = relayed(monkeypatch, TASK_CREATED, TASK_CANCELLED)
+        opened = relayed(monkeypatch, WORK_AVAILABLE, WORK_CANCELLED)
         server = Instance.create()
         with tolerate_unclosed_push_stream():
             async with (
@@ -663,8 +665,8 @@ class TestRun:
                 _ = listening.cancel()
                 with pytest.raises(asyncio.CancelledError):
                     await asyncio.wait_for(listening, EVENT_TIMEOUT)
-        assert (await opened.nth(TASK_CANCELLED)).released
-        assert (await opened.nth(TASK_CREATED)).released
+        assert (await opened.nth(WORK_CANCELLED)).released
+        assert (await opened.nth(WORK_AVAILABLE)).released
         assert logs(capfire, STOPPED) == []
 
     @pytest.mark.asyncio
@@ -673,7 +675,7 @@ class TestRun:
     ) -> None:
         entered = asyncio.Event()
         cleaning = asyncio.Event()
-        opened = relayed(monkeypatch, TASK_CREATED, TASK_CANCELLED)
+        opened = relayed(monkeypatch, WORK_AVAILABLE, WORK_CANCELLED)
         server = Instance.create()
         error = connection.MCP_ERROR(INVALID_REQUEST, "cancellations rejected")
         with tolerate_unclosed_push_stream():
@@ -689,7 +691,7 @@ class TestRun:
                 await settle(entered.wait())
                 await first.cancel()
                 await settle(cleaning.wait())
-                (await opened.nth(TASK_CANCELLED)).fail(error)
+                (await opened.nth(WORK_CANCELLED)).fail(error)
                 try:
                     with pytest.raises(connection.PROTOCOL_ERROR, match="rejected"):
                         await asyncio.wait_for(asyncio.shield(listening), EVENT_TIMEOUT)
@@ -697,6 +699,6 @@ class TestRun:
                     _ = listening.cancel()
                     with suppress(asyncio.CancelledError, connection.PROTOCOL_ERROR):
                         await asyncio.wait_for(listening, EVENT_TIMEOUT)
-        assert (await opened.nth(TASK_CANCELLED)).released
-        assert (await opened.nth(TASK_CREATED)).released
+        assert (await opened.nth(WORK_CANCELLED)).released
+        assert (await opened.nth(WORK_AVAILABLE)).released
         assert logs(capfire, STOPPED) == []

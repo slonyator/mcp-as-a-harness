@@ -14,7 +14,7 @@ from fastmcp_events import EventSubscription
 from logfire.testing import CaptureLogfire
 
 from mcp_harness.client.gateway import Snapshot
-from mcp_harness.contract import TASK_CANCELLED, Subscription
+from mcp_harness.contract import WORK_CANCELLED, Subscription
 from tests.conftest import EVENT_TIMEOUT
 from tests.spans import error_records, finished, is_error, logs
 from tests.support.client import (
@@ -42,7 +42,7 @@ FOLLOWED = "task endings followed {event_type}"
 WOKEN = "task woken {task_id}"
 GAP = "event stream has a gap {event_type}"
 READ = "MCP send tasks/get"
-CANCEL_STREAM = "MCP send events/stream task.cancelled"
+CANCEL_STREAM = "MCP send events/stream work.cancelled"
 
 
 async def ready(capfire: CaptureLogfire) -> None:
@@ -96,7 +96,7 @@ async def test_a_cancelled_task_ends_cancelled_and_the_event_agent_stops(
             model.release.set()
             r.polls.release()
     assert await stream.rest() == ""
-    assert woken_types(capfire, task_id) == [TASK_CANCELLED]
+    assert woken_types(capfire, task_id) == [WORK_CANCELLED]
     assert reads == 2
     assert event["event"] == "task.cancelled"
     assert Snapshot.model_validate_json(event["data"]) == Snapshot(
@@ -107,8 +107,8 @@ async def test_a_cancelled_task_ends_cancelled_and_the_event_agent_stops(
     [stopped] = logs(capfire, STOPPED)
     assert (stopped.attributes or {}).get("task_id") == task_id
     assert (stopped.attributes or {}).get("stage") == "running"
-    assert hand_back_spans(capfire, "complete_task") == []
-    assert hand_back_spans(capfire, "fail_task") == []
+    assert hand_back_spans(capfire, "submit_result") == []
+    assert hand_back_spans(capfire, "report_failure") == []
     assert logs(capfire, "hand-back rejected {task_id}") == []
     assert error_records(capfire) == []
 
@@ -125,7 +125,7 @@ async def test_a_cancelled_task_ends_cancelled_and_its_late_hand_back_is_rejecte
         *,
         cursor: str | None,
     ) -> EventSubscription | Relayed[StreamableHttpTransport]:
-        if event_type != TASK_CANCELLED or client not in connections.clients:
+        if event_type != WORK_CANCELLED or client not in connections.clients:
             return OPEN_SUBSCRIPTION(client, event_type, cursor=cursor)
         relay = Relayed(client, event_type, cursor=cursor)
         relay.release.clear()
@@ -159,7 +159,7 @@ async def test_a_cancelled_task_ends_cancelled_and_its_late_hand_back_is_rejecte
             r.gate.set()
             r.polls.release()
     assert await stream.rest() == ""
-    assert woken_types(capfire, task_id) == [TASK_CANCELLED]
+    assert woken_types(capfire, task_id) == [WORK_CANCELLED]
     assert reads == 2
     assert logged_task_ids(capfire, CANCELLED_LOG) == [task_id]
     assert read.status_code == 200
@@ -176,12 +176,12 @@ async def test_a_cancelled_task_ends_cancelled_and_its_late_hand_back_is_rejecte
         (log.attributes or {}).get("logfire.level_num")
         for log in logs(capfire, REJECTED)
     ] == [WARN]
-    assert len(hand_back_spans(capfire, "complete_task")) >= 3
+    assert len(hand_back_spans(capfire, "submit_result")) >= 3
     assert not [
         span
         for span in finished(capfire, "")
         if span.name
-        in {"tools/call complete_task", "MCP send tools/call complete_task"}
+        in {"tools/call submit_result", "MCP send tools/call submit_result"}
         and is_error(span)
     ]
     assert logs(capfire, STOPPED) == []
@@ -217,7 +217,7 @@ async def test_both_cancellation_readers_recover_after_a_server_restart(
             r.polls.release()
     assert await stream.rest() == ""
     assert event["event"] == "task.cancelled"
-    assert woken_types(capfire, task_id) == [TASK_CANCELLED]
+    assert woken_types(capfire, task_id) == [WORK_CANCELLED]
     [stopped] = logs(capfire, STOPPED)
     assert (stopped.attributes or {}).get("task_id") == task_id
     assert (stopped.attributes or {}).get("stage") == "running"

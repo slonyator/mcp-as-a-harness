@@ -11,9 +11,9 @@ from mcp.types import INVALID_PARAMS
 
 from mcp_harness import telemetry
 from mcp_harness.contract import (
-    TASK_COMPLETED,
-    TASK_CREATED,
-    TASK_FAILED,
+    WORK_AVAILABLE,
+    WORK_COMPLETED,
+    WORK_FAILED,
     Session,
     UnavailableError,
 )
@@ -59,7 +59,7 @@ async def test_mcp_server_ends_open_event_streams_within_its_grace_and_flushes(
                 _ = await known_by_id(client, "unknown-on-stop").status()
             feeds = [
                 await session.follow(event_type)
-                for event_type in (TASK_CREATED, TASK_COMPLETED, TASK_FAILED)
+                for event_type in (WORK_AVAILABLE, WORK_COMPLETED, WORK_FAILED)
             ]
             following = [asyncio.create_task(drain(aiter(feed))) for feed in feeds]
             for feed in feeds:

@@ -18,9 +18,9 @@ from pydantic import JsonValue, TypeAdapter
 
 from mcp_harness import telemetry
 from mcp_harness.contract import (
-    PROCESS_TASK,
+    ANALYZE_TEXT,
     PROTOCOL_ERROR,
-    TASK_CREATED,
+    WORK_AVAILABLE,
     Payload,
     Refusal,
     Session,
@@ -77,7 +77,7 @@ type Request = tuple[dict[str, str], dict[str, JsonValue]]
 
 def call(text: str, meta: dict[str, JsonValue] | None = None) -> dict[str, JsonValue]:
     params: dict[str, JsonValue] = {
-        "name": PROCESS_TASK,
+        "name": ANALYZE_TEXT,
         "arguments": Payload.process(text),
     }
     if meta is not None:
@@ -100,7 +100,7 @@ async def modern(http: httpx2.AsyncClient, url: str) -> Request:
         **ACCEPT,
         "mcp-protocol-version": MODERN,
         "mcp-method": "tools/call",
-        "mcp-name": PROCESS_TASK,
+        "mcp-name": ANALYZE_TEXT,
     }
     return headers, call(TEXT, MODERN_META)
 
@@ -124,7 +124,7 @@ async def test_a_plain_call_over_http_returns_the_result_a_task_call_gets(
         async with plain:
             listed = await plain.list_tools()
             calling = asyncio.create_task(
-                plain.call_tool(PROCESS_TASK, Payload.process(plain_text))
+                plain.call_tool(ANALYZE_TEXT, Payload.process(plain_text))
             )
             _ = await heard.wait_for(1)
             task = await start_task(worker, task_text)
@@ -138,7 +138,7 @@ async def test_a_plain_call_over_http_returns_the_result_a_task_call_gets(
             called = await asyncio.wait_for(calling, EVENT_TIMEOUT)
             final_state = await ended(task)
 
-    assert [tool.name for tool in listed] == [PROCESS_TASK]
+    assert [tool.name for tool in listed] == [ANALYZE_TEXT]
     assert [TaskCreated.parse(each).description for each in occurrences] == [
         plain_text,
         task_text,
@@ -158,7 +158,7 @@ async def test_the_tasks_extension_cannot_read_or_cancel_a_pending_plain_call() 
         plain = Client(StreamableHttpTransport(worker.transport.url), mode="legacy")
         async with plain:
             calling = asyncio.create_task(
-                plain.call_tool(PROCESS_TASK, Payload.process(TEXT))
+                plain.call_tool(ANALYZE_TEXT, Payload.process(TEXT))
             )
             [occurrence] = await heard.wait_for(1)
             handle = known_by_id(worker, occurrence.event_id)
@@ -187,7 +187,7 @@ async def test_a_plain_call_over_http_nobody_answers_records_no_server_error(
         async with plain:
             timed_out = await asyncio.wait_for(
                 plain.call_tool(
-                    PROCESS_TASK, Payload.process(TEXT), raise_on_error=False
+                    ANALYZE_TEXT, Payload.process(TEXT), raise_on_error=False
                 ),
                 EVENT_TIMEOUT,
             )
@@ -210,7 +210,7 @@ async def test_a_plain_call_over_http_a_worker_fails_records_no_server_error(
         async with plain:
             calling = asyncio.create_task(
                 plain.call_tool(
-                    PROCESS_TASK, Payload.process(TEXT), raise_on_error=False
+                    ANALYZE_TEXT, Payload.process(TEXT), raise_on_error=False
                 )
             )
             [occurrence] = await heard.wait_for(1)
@@ -296,7 +296,7 @@ async def test_a_stop_ends_a_pending_plain_call_with_an_orderly_answer(
             ) as session,
             httpx2.AsyncClient(headers=ACCEPT) as http,
         ):
-            feed = await session.follow(TASK_CREATED)
+            feed = await session.follow(WORK_AVAILABLE)
             following = asyncio.create_task(drain(aiter(feed)))
             await feed.wait_active()
             headers, body = await opening(http, mcp.url)

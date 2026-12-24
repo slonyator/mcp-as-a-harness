@@ -36,7 +36,7 @@ pytestmark = [
 ]
 
 EVENT_TASK: Final = "event agent task {task_id}"
-STREAM: Final = "MCP send events/stream task.created"
+STREAM: Final = "MCP send events/stream work.available"
 GAP: Final = "event stream has a gap {event_type}"
 
 
@@ -78,8 +78,8 @@ async def test_a_server_restart_under_the_event_agent_is_a_warning(
     ]
     gaps = logs(capfire, GAP)
     assert sorted(str((g.attributes or {}).get("event_type")) for g in gaps) == [
-        "task.cancelled",
-        "task.created",
+        "work.available",
+        "work.cancelled",
     ]
     assert [(g.attributes or {}).get("logfire.level_num") for g in gaps] == [
         WARN,

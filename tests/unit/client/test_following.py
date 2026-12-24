@@ -5,7 +5,7 @@ from typing import Final
 import pytest
 
 from mcp_harness.client.following import Registry, Running, Wait
-from mcp_harness.contract import TASK_COMPLETED, TASK_FAILED
+from mcp_harness.contract import WORK_COMPLETED, WORK_FAILED
 from tests.conftest import EVENT_TIMEOUT
 from tests.support.pauses import StubbornTimer
 
@@ -42,11 +42,11 @@ class TestPause:
         async with registry.waiting(TASK) as wait:
             pausing = asyncio.create_task(wait.pause(LONG_PAUSE))
             await asyncio.sleep(0)
-            registry.woken(TASK, TASK_COMPLETED)
+            registry.woken(TASK, WORK_COMPLETED)
             async with asyncio.timeout(EVENT_TIMEOUT):
                 ending = await pausing
 
-        assert ending == TASK_COMPLETED
+        assert ending == WORK_COMPLETED
 
     @pytest.mark.asyncio
     async def test_a_woken_pause_is_consumed_so_the_next_pause_waits_again(
@@ -55,7 +55,7 @@ class TestPause:
         registry = Registry(sleep=endless, bound=EVENT_TIMEOUT)
 
         async with registry.waiting(TASK) as wait:
-            registry.woken(TASK, TASK_FAILED)
+            registry.woken(TASK, WORK_FAILED)
             async with asyncio.timeout(EVENT_TIMEOUT):
                 first = await wait.pause(LONG_PAUSE)
             second = asyncio.create_task(wait.pause(LONG_PAUSE))
@@ -63,7 +63,7 @@ class TestPause:
             still_waiting = not second.done()
             _ = second.cancel()
 
-        assert first == TASK_FAILED
+        assert first == WORK_FAILED
         assert still_waiting
 
     @pytest.mark.asyncio
@@ -112,7 +112,7 @@ class TestPause:
             pausing = asyncio.create_task(wait.pause(LONG_PAUSE))
             async with asyncio.timeout(EVENT_TIMEOUT):
                 _ = await entered.wait()
-            registry.woken(TASK, TASK_COMPLETED)
+            registry.woken(TASK, WORK_COMPLETED)
             async with asyncio.timeout(EVENT_TIMEOUT):
                 _ = await cleaning.wait()
             _ = pausing.cancel()
@@ -137,7 +137,7 @@ class TestPause:
                 pausing = asyncio.create_task(wait.pause(LONG_PAUSE))
                 async with asyncio.timeout(EVENT_TIMEOUT):
                     _ = await stubborn.entered.wait()
-                registry.woken(TASK, TASK_COMPLETED)
+                registry.woken(TASK, WORK_COMPLETED)
                 started = time.monotonic()
                 with pytest.raises(TimeoutError):
                     async with asyncio.timeout(EVENT_TIMEOUT):
@@ -154,22 +154,22 @@ class TestWake:
     async def test_a_wake_before_the_pause_ends_it_at_once_with_its_type(self) -> None:
         wait = Wait(sleep=endless, bound=EVENT_TIMEOUT)
 
-        wait.wake(TASK_FAILED)
+        wait.wake(WORK_FAILED)
         async with asyncio.timeout(EVENT_TIMEOUT):
             ending = await wait.pause(LONG_PAUSE)
 
-        assert ending == TASK_FAILED
+        assert ending == WORK_FAILED
 
     @pytest.mark.asyncio
     async def test_the_last_wake_names_the_ending(self) -> None:
         wait = Wait(sleep=endless, bound=EVENT_TIMEOUT)
 
-        wait.wake(TASK_FAILED)
-        wait.wake(TASK_COMPLETED)
+        wait.wake(WORK_FAILED)
+        wait.wake(WORK_COMPLETED)
         async with asyncio.timeout(EVENT_TIMEOUT):
             ending = await wait.pause(LONG_PAUSE)
 
-        assert ending == TASK_COMPLETED
+        assert ending == WORK_COMPLETED
 
 
 class TestWoken:
@@ -177,7 +177,7 @@ class TestWoken:
     async def test_an_ending_before_the_wait_is_dropped(self) -> None:
         registry = Registry(sleep=elapsed, bound=EVENT_TIMEOUT)
 
-        registry.woken(TASK, TASK_COMPLETED)
+        registry.woken(TASK, WORK_COMPLETED)
         async with registry.waiting(TASK) as wait:
             ending = await wait.pause(LONG_PAUSE)
 
@@ -188,7 +188,7 @@ class TestWoken:
         registry = Registry(sleep=elapsed, bound=EVENT_TIMEOUT)
 
         async with registry.waiting(TASK) as wait:
-            registry.woken("other", TASK_COMPLETED)
+            registry.woken("other", WORK_COMPLETED)
             ending = await wait.pause(LONG_PAUSE)
 
         assert ending is None
@@ -203,7 +203,7 @@ class TestWaiting:
 
         async with registry.waiting(TASK):
             pass
-        registry.woken(TASK, TASK_COMPLETED)
+        registry.woken(TASK, WORK_COMPLETED)
         async with registry.waiting(TASK) as wait:
             ending = await wait.pause(LONG_PAUSE)
 

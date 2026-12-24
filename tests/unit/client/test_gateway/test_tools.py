@@ -4,10 +4,10 @@ from mcp.types import INVALID_PARAMS
 
 from mcp_harness.client.gateway import START_REFUSED, StartRefusedError, TaskServer
 from mcp_harness.contract import (
-    CLAIM_TASK,
-    COMPLETE_TASK,
-    FAIL_TASK,
-    PROCESS_TASK,
+    ANALYZE_TEXT,
+    CLAIM_WORK,
+    REPORT_FAILURE,
+    SUBMIT_RESULT,
     Payload,
     Session,
     UnavailableError,
@@ -34,10 +34,10 @@ class TestTools:
 
         [process, *_] = tools
         assert {tool.name for tool in tools} == {
-            PROCESS_TASK,
-            CLAIM_TASK,
-            COMPLETE_TASK,
-            FAIL_TASK,
+            ANALYZE_TEXT,
+            CLAIM_WORK,
+            SUBMIT_RESULT,
+            REPORT_FAILURE,
         }
         assert (process.description or "").startswith("Summarize a text")
         assert process.input_schema["required"] == ["description"]
@@ -75,7 +75,7 @@ class TestCall:
         mcp = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
         async with Session(lambda: connect(mcp), attempts=1) as session:
             answer = await TaskServer(session).call(
-                CLAIM_TASK, Payload.claim("t1", "worker")
+                CLAIM_WORK, Payload.claim("t1", "worker")
             )
 
         assert answer == '{"outcome":"not_waiting"}'
@@ -84,15 +84,19 @@ class TestCall:
     async def test_returns_the_refusal_of_a_worker_tool(self) -> None:
         mcp = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
         async with Session(lambda: requester(mcp), attempts=1) as session:
-            answer = await TaskServer(session).call(FAIL_TASK, Payload.fail("t1", "no"))
+            answer = await TaskServer(session).call(
+                REPORT_FAILURE, Payload.fail("t1", "no")
+            )
 
-        assert answer == "fail_task is for workers only"
+        assert answer == "report_failure is for workers only"
 
     @pytest.mark.asyncio
     async def test_returns_the_text_of_a_tool_error(self) -> None:
         mcp = Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
         async with Session(lambda: connect(mcp), attempts=1) as session:
-            answer = await TaskServer(session).call(FAIL_TASK, Payload.fail("t1", "no"))
+            answer = await TaskServer(session).call(
+                REPORT_FAILURE, Payload.fail("t1", "no")
+            )
 
         assert answer == "task t1 is not waiting"
 
@@ -102,7 +106,7 @@ class TestCall:
         mcp.add_middleware(Rejecting(CALL))
         async with Session(lambda: connect(mcp), attempts=1) as session:
             answer = await TaskServer(session).call(
-                CLAIM_TASK, Payload.claim("t1", "worker")
+                CLAIM_WORK, Payload.claim("t1", "worker")
             )
 
         assert answer == REJECTED

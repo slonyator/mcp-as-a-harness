@@ -26,7 +26,7 @@ from pydantic_ai.messages import ModelMessage, ModelResponse
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from mcp_harness import telemetry
-from mcp_harness.contract import CLAIM_TASK, Session, TaskResult, WorkerRole, connection
+from mcp_harness.contract import CLAIM_WORK, Session, TaskResult, WorkerRole, connection
 from mcp_harness.mcp_server import Instance
 from mcp_harness.server_agent.running import EXPECTED_OUTCOMES
 from mcp_harness.server_agent.tasks import Worker
@@ -76,8 +76,8 @@ INTRUDER: Final = "intruder"
 GRANTED: Final[dict[str, JsonValue]] = {"outcome": "granted"}
 EARLIER: Final = TaskResult(summary="Done earlier.", keywords=["x", "y", "z"])
 RUN_SPANS: Final = ("agent run {task_id}", "invoke_agent agent", "chat function:")
-COMPLETE: Final = "tools/call complete_task"
-SEND_COMPLETE: Final = "MCP send tools/call complete_task"
+COMPLETE: Final = "tools/call submit_result"
+SEND_COMPLETE: Final = "MCP send tools/call submit_result"
 
 
 def run_spans(capfire: CaptureLogfire) -> list[ReadableSpan]:
@@ -191,7 +191,7 @@ async def test_a_failed_run_is_handed_back_and_exports_one_error(
         outcome = outcome_of(await ended(task))
         await wait_for_logs(capfire, "event agent task {task_id}", 1)
     [root] = logs(capfire, "event agent task {task_id}")
-    [hand_back] = client_spans(capfire, "tools/call fail_task")
+    [hand_back] = client_spans(capfire, "tools/call report_failure")
     assert root.parent is None
     assert (root.attributes or {}).get("task_id") == task.task_id
     assert descends_from(capfire, hand_back, root)
@@ -307,7 +307,7 @@ async def test_an_unreachable_server_is_a_warning_and_the_agent_continues(
                 await wait_for_logs(capfire, "hand-back failed {task_id}", 1)
                 await mcp.start()
                 await wait_for_pending(
-                    capfire, "MCP send events/stream task.created", 2
+                    capfire, "MCP send events/stream work.available", 2
                 )
                 second = await started(mcp, "Second.")
                 await wait_for_completed(capfire, second)
@@ -367,7 +367,7 @@ async def test_a_lost_hand_back_is_a_warning_and_the_task_keeps_its_result(
 
 
 class GrantUnlessIntruder(Middleware):
-    """Answer every claim_task as granted, unless the claimant is the intruder."""
+    """Answer every claim_work as granted, unless the claimant is the intruder."""
 
     @override
     async def on_call_tool(
@@ -375,7 +375,7 @@ class GrantUnlessIntruder(Middleware):
         context: MiddlewareContext[CallToolRequestParams],
         call_next: CallNext[CallToolRequestParams, ToolResult],
     ) -> ToolResult:
-        if context.message.name == CLAIM_TASK:
+        if context.message.name == CLAIM_WORK:
             raw = context.message.model_dump_json(include={"arguments"})
             if _Claiming.model_validate_json(raw).arguments.claimant != INTRUDER:
                 return ToolResult(structured_content=GRANTED)
@@ -479,7 +479,7 @@ async def test_another_tool_error_on_a_hand_back_stays_an_error(
         refused = await hand_back_failure(client, "no-such-task", "")
     assert refused.is_error
     assert "not waiting" not in text_of(refused)
-    [span] = client_spans(capfire, "tools/call fail_task")
+    [span] = client_spans(capfire, "tools/call report_failure")
     assert is_error(span)
 
 

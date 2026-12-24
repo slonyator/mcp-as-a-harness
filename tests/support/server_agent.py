@@ -23,7 +23,7 @@ from pydantic_ai.messages import (
 )
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
-from mcp_harness.contract import TASK_CREATED, Session, TaskResult, WorkerRole
+from mcp_harness.contract import WORK_AVAILABLE, Session, TaskResult, WorkerRole
 from mcp_harness.server_agent.running import Connect, Loop
 from mcp_harness.server_agent.tasks import Worker
 from tests.conftest import EVENT_TIMEOUT, InMemoryClient, listen
@@ -222,8 +222,8 @@ def user_prompts(messages: Sequence[ModelMessage]) -> list[str]:
 async def created_occurrences(
     client: InMemoryClient, descriptions: Sequence[str]
 ) -> list[tuple[EventOccurrence, ToolTask]]:
-    """Start MCP Tasks in order; return each task.created occurrence and handle."""
-    received = await listen(client, TASK_CREATED, count=len(descriptions))
+    """Start MCP Tasks in order; return each work.available occurrence and handle."""
+    received = await listen(client, WORK_AVAILABLE, count=len(descriptions))
     tasks = [await start_task(client, description) for description in descriptions]
     occurrences = await asyncio.wait_for(received, EVENT_TIMEOUT)
     return list(zip(occurrences, tasks, strict=True))
@@ -303,10 +303,10 @@ def stop_on_first_prompt(
 
 
 def lost_streams(capfire: CaptureLogfire) -> list[ReadableSpan]:
-    """The finished task.created streams the server ended, in export order."""
+    """The finished work.available streams the server ended, in export order."""
     return [
         span
-        for span in finished(capfire, "MCP send events/stream task.created")
+        for span in finished(capfire, "MCP send events/stream work.available")
         if (span.attributes or {}).get("rpc.response.status_code") == "-32000"
     ]
 
@@ -317,7 +317,7 @@ async def wait_for_lost_stream(capfire: CaptureLogfire, known: int) -> None:
         if len(lost_streams(capfire)) > known:
             return
         await asyncio.sleep(POLL_SECONDS)
-    msg = "the server's shutdown never ended the task.created stream"
+    msg = "the server's shutdown never ended the work.available stream"
     raise AssertionError(msg)
 
 

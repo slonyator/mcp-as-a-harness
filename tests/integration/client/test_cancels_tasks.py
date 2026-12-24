@@ -40,7 +40,7 @@ def hand_back_spans(capfire: CaptureLogfire) -> list[ReadableSpan]:
         span
         for span in capfire.exporter.exported_spans
         if span.name
-        in {"tools/call complete_task", "MCP send tools/call complete_task"}
+        in {"tools/call submit_result", "MCP send tools/call submit_result"}
         and (span.attributes or {}).get("logfire.span_type") != "pending_span"
     ]
 

@@ -8,7 +8,7 @@ from fastmcp_events import EventsClientExtension
 from logfire.testing import CaptureLogfire
 
 from mcp_harness import telemetry
-from mcp_harness.contract import TASK_CREATED, Session
+from mcp_harness.contract import WORK_AVAILABLE, Session
 from tests.spans import error_records
 from tests.support.ports import free_port
 from tests.support.service_process import (
@@ -41,11 +41,11 @@ async def test_event_agent_cancels_a_held_model_and_flushes_clean_spans(
         with telemetry.ExpectedOutcomes(
             (
                 telemetry.Outcome(
-                    name=f"MCP send events/stream {TASK_CREATED}", code="-32000"
+                    name=f"MCP send events/stream {WORK_AVAILABLE}", code="-32000"
                 ),
             )
         ):
-            feed = await session.follow(TASK_CREATED)
+            feed = await session.follow(WORK_AVAILABLE)
             received = asyncio.create_task(anext(feed.__aiter__()))
             await feed.wait_active()
         task = await start_task(client, "Hold until SIGTERM.")
@@ -70,7 +70,7 @@ async def test_event_agent_cancels_a_held_model_and_flushes_clean_spans(
     assert not any(
         marker in line
         for line in lines
-        for marker in ("task failed", "fail_task", "complete_task")
+        for marker in ("task failed", "report_failure", "submit_result")
     )
     assert exported_before_flush(lines)
     assert status.status == "working"

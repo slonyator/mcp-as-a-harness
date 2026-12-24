@@ -22,12 +22,12 @@ from pydantic import BaseModel, Field, JsonValue, ValidationError
 
 from mcp_harness.client.following import Registry, Running
 from mcp_harness.contract import (
-    PROCESS_TASK,
+    ANALYZE_TEXT,
     PROTOCOL_ERROR,
     RETRY_INTERVAL_SECONDS,
-    TASK_CANCELLED,
-    TASK_COMPLETED,
-    TASK_FAILED,
+    WORK_CANCELLED,
+    WORK_COMPLETED,
+    WORK_FAILED,
     Payload,
     Session,
     Sleep,
@@ -81,9 +81,9 @@ _MCP_ERROR: Final[type[MCPError]] = MCPError
 type Ending = type[TaskCompleted | TaskFailed | TaskCancelled]
 
 ENDINGS: Final[tuple[tuple[str, Ending], ...]] = (
-    (TASK_COMPLETED, TaskCompleted),
-    (TASK_FAILED, TaskFailed),
-    (TASK_CANCELLED, TaskCancelled),
+    (WORK_COMPLETED, TaskCompleted),
+    (WORK_FAILED, TaskFailed),
+    (WORK_CANCELLED, TaskCancelled),
 )
 """The event types that announce a Task's end, each with its payload model."""
 
@@ -203,7 +203,7 @@ class TaskServer:
         ] = partial(self._poll_on, session)
 
     async def start(self, description: str) -> str:
-        """Start process_task as an MCP Task within `TIMEOUT_SECONDS`; return its id.
+        """Start analyze_text as an MCP Task within `TIMEOUT_SECONDS`; return its id.
 
         The start is never retried: after a lost answer the Task may exist and
         is not followed.
@@ -519,13 +519,13 @@ class TaskServer:
     async def _status[TransportT: ClientTransport](
         created: ClientCreateTaskResult, client: Client[TransportT]
     ) -> ClientGetTaskResult:
-        return await ToolTask(client, PROCESS_TASK, created).status()
+        return await ToolTask(client, ANALYZE_TEXT, created).status()
 
     @staticmethod
     async def _started_task[TransportT: ClientTransport](
         description: str, client: Client[TransportT]
     ) -> ClientCreateTaskResult:
-        task = await ToolCall.start(client, PROCESS_TASK, Payload.process(description))
+        task = await ToolCall.start(client, ANALYZE_TEXT, Payload.process(description))
         return task.create_result
 
     @staticmethod
@@ -549,4 +549,4 @@ class TaskServer:
     async def _cancelled[TransportT: ClientTransport](
         created: ClientCreateTaskResult, client: Client[TransportT]
     ) -> None:
-        await ToolTask(client, PROCESS_TASK, created).cancel()
+        await ToolTask(client, ANALYZE_TEXT, created).cancel()

@@ -1,6 +1,6 @@
 # server_agent
 
-The event agent. It subscribes to `task.created` and `task.cancelled`, claims
+The event agent. It subscribes to `work.available` and `work.cancelled`, claims
 each task, selects a skill and loads it over MCP for each task it was granted,
 runs a Pydantic AI agent on the event's description and hands the outcome back
 through the server's tools. It is an MCP client only.
