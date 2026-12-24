@@ -124,3 +124,43 @@ The requesting agent has been waiting on the task ID since step 2. It checked on
 ![The requesting agent waits on the task, checks it once with tasks/get, is woken by the ending event and reads the result with a second tasks/get.](logfire-6-result.png)
 
 The two agents never appear in the same call. Every row that crosses a service boundary goes through `mcp-server`.
+
+### A second run: two workers, one after the other
+
+So far one call meant one piece of work for one worker. It doesn’t have to. For this run I added a second tool to the server, `translate_text`, and started both workers. I sent: *“Translate into German: MCP lets agents share tools, events and skills.”*
+
+Behind that one tool the server runs two steps. One worker translates. When it has handed its translation back, a different worker proofreads it. Only then does the call return.
+
+The requesting agent knows none of this. It calls one tool, gets one task ID and waits for one result. How many workers there are, and in which order they run, is the server’s business.
+
+#### One call, two pieces of work
+
+The server now lists two tools to the requesting agent, and its model picks `translate_text`. As before, the call becomes a task. Look at the three `mcp-server` rows at the bottom. The task is announced at 22:46:30. Two seconds later, the server announces a second piece of work under the same ID with `:proofreading` appended. The task ends another two seconds after that.
+
+![The requesting agent lists two tools and calls translate_text. On the MCP server the task is created, two seconds later a second piece of work is created under the same ID with the suffix proofreading, and two seconds after that the task ends.](logfire-7-one-call.png)
+
+#### The first worker translates
+
+Both workers receive the event, and one of them wins the claim. The event names the step, so there’s nothing for the model to choose: the worker loads the skill called `translation` straight away. Its model translates, and the worker hands the draft back with `submit_result`. The task isn’t finished at this point. The server only logs that this step is completed.
+
+![The first worker claims the work, lists the skills, fetches and reads the translation skill, runs its model and calls submit_result. The MCP server logs the step as completed.](logfire-8-translation.png)
+
+#### The translator isn’t allowed to proofread
+
+Now the server publishes the second event, and again both workers try to claim it. This is the claim of the worker that just translated. The server refuses it, and the details on the right say why: the outcome is `excluded`. The server remembers who handed back the translation and keeps that worker out of the next step. The worker logs `task skipped` and moves on.
+
+![Logfire live view. On the left, a worker calls claim_work for the proofreading and the MCP server logs task claim refused. On the right, the details of that log show the outcome excluded.](logfire-9-excluded.png)
+
+#### The second worker proofreads
+
+The other worker gets the claim. Its event carries the draft along with the original text, and it loads the `proofreading` skill. The rest looks the same as for the first worker, down to `submit_result`. The two workers never talked to each other. The draft travelled from one to the other through the server.
+
+![The second worker claims the proofreading, fetches and reads the proofreading skill, runs its model and calls submit_result. The MCP server logs the proofreading as completed.](logfire-10-proofreading.png)
+
+#### The requesting agent gets one result
+
+On the requesting agent’s side, nothing is different from the first run. It checks the task once at 22:46:30, is woken once at 22:46:34 and reads the result: *“MCP ermöglicht es Agenten, Werkzeuge, Ereignisse und Fähigkeiten miteinander zu teilen.”* It waited four seconds, and it never learned that two workers were involved.
+
+![The requesting agent waits on the task, checks it once with tasks/get, is woken four seconds later and reads the result with a second tasks/get.](logfire-11-result.png)
+
+That’s the point of putting the harness behind an MCP server. The pipeline changed from one worker to two in sequence, and the client’s side of the protocol stayed the same.
