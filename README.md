@@ -51,7 +51,9 @@ integration tier proves the race between two.
 - The MCP event `work.available` carries `{task_id, description}`. Its `event_id`
   equals `task_id`, which is the MCP Task ID, or for a plain call an id of its
   own that the Tasks extension cannot read or cancel. Work of a translation
-  also carries `step` and `language`, and proofreading the `draft`.
+  also carries `step` and `language`, and proofreading the `draft`. The
+  `event_id` of proofreading is the step id `{task_id}:proofreading`, while
+  status and cancellation use the id of the parent Task.
 - A Task gets at most one ending event, once its final state is saved:
   `work.completed`, `work.failed` or `work.cancelled`, with payload `{task_id}`
   and `event_id` `{task_id}:ended`. A Task still running when the server stops
