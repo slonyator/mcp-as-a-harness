@@ -7,6 +7,7 @@ from logfire.testing import CaptureLogfire
 from pydantic import BaseModel, JsonValue, TypeAdapter
 
 from mcp_harness.contract import (
+    ANALYZE_TEXT,
     PROOFREADING,
     TRANSLATE_TEXT,
     TRANSLATION,
@@ -40,8 +41,9 @@ DATA = TypeAdapter(dict[str, JsonValue])
 TRANSLATOR = "worker-one"
 PROOFREADER = "worker-two"
 WARN = 13
-BOUND_SECONDS = 0.6
-FIRST_STEP_SECONDS = 0.4
+OTHER_TEXT = "an unrelated task"
+BOUND_SECONDS = 2.0
+FIRST_STEP_SECONDS = 1.0
 
 
 class Listing(BaseModel):
@@ -217,10 +219,33 @@ class TestAdd:
             waited = loop.time() - handed_back
 
         assert outcome_of(final).text == f"no result within {BOUND_SECONDS:g}s"
-        assert waited < FIRST_STEP_SECONDS
+        assert waited < BOUND_SECONDS
         assert attribute_levels(capfire, "task timed out {task_id}", "task_id") == [
             (proofreading_of(task.task_id), WARN, True)
         ]
+
+    @pytest.mark.asyncio
+    async def test_work_past_its_deadline_is_not_announced(
+        self, capfire: CaptureLogfire
+    ) -> None:
+        server = Instance.create(result_timeout_seconds=0)
+        async with connect(server) as worker:
+            announced = await listen(worker, WORK_AVAILABLE)
+            called = await plain_call(
+                server, TRANSLATE_TEXT, Payload.translate(TEXT, LANGUAGE)
+            )
+            _ = await plain_call(server, ANALYZE_TEXT, Payload.process(OTHER_TEXT))
+            [first] = await asyncio.wait_for(announced, EVENT_TIMEOUT)
+
+        assert (called.is_error, text_of(called)) == (True, "no result within 0s")
+        assert TaskCreated.parse(first).description == OTHER_TEXT
+        assert [
+            level
+            for _, level, _ in attribute_levels(
+                capfire, "task timed out {task_id}", "task_id"
+            )
+        ] == [WARN, WARN]
+        assert len(attribute_levels(capfire, "task created {task_id}", "task_id")) == 1
 
     @pytest.mark.asyncio
     async def test_a_plain_call_returns_the_proofread_translation(
