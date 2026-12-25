@@ -24,16 +24,17 @@ flowchart LR
   store with 10 processing slots. It emits `work.available`, serves the skills
   and takes results back through `submit_result` or `report_failure`.
 - **`server-agent`** subscribes to `work.available`, claims each Task through
-  `claim_work`, lists the skills over MCP, has its model select one, reads it,
-  runs a PydanticAI agent on the event's description and hands the outcome
-  back. It also follows `work.cancelled` and stops a cancelled task. Compose
-  runs two; each Task is processed by the one the server grants it to, and the
-  other skips it.
+  `claim_work`, lists the skills over MCP, has its model select one (a
+  translation step takes the skill named after the step, without a selection),
+  reads it, runs a PydanticAI agent on the event's description and hands the
+  outcome back. It also follows `work.cancelled` and stops a cancelled task.
+  Compose runs two; the server grants each Task, or each step of a translation,
+  to one of them, and a translation's two steps go to different workers.
 
 Both agents are MCP clients only. There are no direct agent-to-agent calls and
 no `invoke_agent` tool. `tach` enforces that the three service modules import
-only `contract` and `telemetry`. The paid e2e tier runs one event agent; the
-integration tier proves the race between two.
+only `contract` and `telemetry`. The paid e2e tier runs one event agent, and
+two for the translation; the integration tier proves the race between two.
 
 ## MCP contract
 
