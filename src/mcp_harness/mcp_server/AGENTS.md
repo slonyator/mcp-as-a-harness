@@ -44,7 +44,7 @@ HTTP; waiting tasks live in memory. The tool, event and skill contract is in
   and records no error.
 - **The skill is a directory the server serves as it is.** Its text is the
   contract with the event agent: a one-sentence summary and exactly three
-  keywords.
+  keywords, or for the skill of a translation step the translation.
 - **The skill of a step is named after the step.**
 - **Every skill names the tools it sits beside.**
 - **The server listens on loopback unless Compose says otherwise.**

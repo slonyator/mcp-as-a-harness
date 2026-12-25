@@ -42,7 +42,6 @@ PROOFREADING: Final = "proofreading"
 type Step = Literal["translation", "proofreading"]
 STEPS: Final[tuple[Step, ...]] = (TRANSLATION, PROOFREADING)
 """The steps of a translation, in the order the server announces them."""
-"""The steps of a translation, each done by a worker of its own."""
 
 SKILL_FILE: Final = "SKILL.md"
 
