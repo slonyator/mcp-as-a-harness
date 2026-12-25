@@ -85,15 +85,15 @@ The screenshots below are cut from Logfire’s live view of that run, one per st
 
 ### 1. The requesting agent discovers the tools
 
-The request starts with `tools/list`. The server logs what it answered in the `tools listed` row. I selected that row on the left, and its details on the right show the arguments of the log: one tool, `analyze_text`, and nothing else, because this session never declared itself a worker. Then the model decides what to do with the text.
+The request starts with `tools/list`. The server logs what it answered in the `tools listed` row. I selected that row on the left, and its details on the right show the arguments of the log: two tools, `analyze_text` and `translate_text`, and nothing else, because this session never declared itself a worker. Then the model decides what to do with the text. It asks for a summary, so `analyze_text` is the one that fits.
 
-![Logfire live view. On the left, the requesting agent sends tools/list and the MCP server logs the tools it listed. On the right, the details of that log show a single tool, analyze_text.](logfire-1-discover.png)
+![Logfire live view. On the left, the requesting agent sends tools/list and the MCP server logs the tools it listed. On the right, the details of that log show two tools, analyze_text and translate_text.](logfire-1-discover.png)
 
 ### 2. The tool call becomes a task
 
-The model calls `analyze_text`. The server queues it as a task and logs `task created`. That’s the moment it publishes `work.available`. The call itself returns within milliseconds, while the task keeps running on the server for about five seconds.
+The model calls `analyze_text`. The server queues it as a task and logs `task created`. That’s the moment it publishes `work.available`. The call itself returns within milliseconds, while the task keeps running on the server for six seconds.
 
-![The requesting agent calls analyze_text. On the MCP server the call is queued, the task is created, and five seconds later it ends.](logfire-2-start-task.png)
+![The requesting agent calls analyze_text. On the MCP server the call is queued, the task is created, and six seconds later it ends.](logfire-2-start-task.png)
 
 ### 3. The worker claims the task
 
@@ -103,31 +103,31 @@ The worker receives the **event** and calls `claim_work` with the task ID from t
 
 ### 4. The worker picks a skill
 
-The worker asks the server for its **skills**, and its model picks `task-processing` from the list. It then fetches the skill and reads its instructions. Each of those three requests shows up as an `mcp-server` row.
+The worker asks the server for its **skills**. Its agent, `worker-agent`, runs a first time to pick one, and the model chooses `task-processing` from the list. The worker then fetches the skill and reads its instructions. Each of those three requests shows up as an `mcp-server` row.
 
-![The worker lists the skills on the MCP server, its model selects task-processing, and the worker fetches and reads that skill.](logfire-4-skill.png)
+![The worker lists the skills on the MCP server, worker-agent runs and its model selects task-processing, and the worker fetches and reads that skill.](logfire-4-skill.png)
 
 ### 5. The worker submits the result
 
-With the skill loaded, the worker’s model writes the summary and the keywords. The worker hands them back through `submit_result`, and the server logs `task completed`.
+With the skill loaded, `worker-agent` runs a second time. It’s the same agent as in step 4, now with the skill’s instructions, and its model writes the summary and the keywords. The worker hands them back through `submit_result`, and the server logs `task completed`.
 
-![The worker’s model runs, then the worker calls submit_result and the MCP server marks the task completed.](logfire-5-submit.png)
+![worker-agent runs again, then the worker calls submit_result and the MCP server marks the task completed.](logfire-5-submit.png)
 
-Right after submitting, the worker’s MCP client lists the tools again. Compare the details of its `tools listed` row with the ones from step 1. Same server, same request, but this session declared itself a worker, so it gets four tools instead of one.
+Right after submitting, the worker’s MCP client lists the tools again. Compare the details of its `tools listed` row with the ones from step 1. Same server, same request, but this session declared itself a worker, so it gets five tools instead of two.
 
-![Logfire live view. On the left, the worker’s trace with the tools listed row selected. On the right, the details of that log show four tools: analyze_text, claim_work, submit_result and report_failure.](logfire-5-worker-tools.png)
+![Logfire live view. On the left, the worker’s trace with the tools listed row selected. On the right, the details of that log show five tools: analyze_text, translate_text, claim_work, submit_result and report_failure.](logfire-5-worker-tools.png)
 
 ### 6. The requesting agent fetches the result
 
-The requesting agent has been waiting on the task ID since step 2. It checked once with `tasks/get` right after the start. Five seconds later the ending event wakes it up, it calls `tasks/get` again and reads the result.
+The requesting agent has been waiting on the task ID since step 2. It checked once with `tasks/get` right after the start, and a second time after five seconds without news. One second later the ending event wakes it up, it calls `tasks/get` again and reads the result.
 
-![The requesting agent waits on the task, checks it once with tasks/get, is woken by the ending event and reads the result with a second tasks/get.](logfire-6-result.png)
+![The requesting agent waits on the task, checks it with tasks/get right after the start and again five seconds later, is woken by the ending event and reads the result with a third tasks/get.](logfire-6-result.png)
 
 The two agents never appear in the same call. Every row that crosses a service boundary goes through `mcp-server`.
 
 ### A second run: two workers, one after the other
 
-So far one call meant one piece of work for one worker. It doesn’t have to. For this run I added a second tool to the server, `translate_text`, and started both workers. I sent: *“Translate into German: MCP lets agents share tools, events and skills.”*
+So far one call meant one piece of work for one worker. It doesn’t have to. The server has a second tool, `translate_text`, which you already saw in the tool lists above. For this run I started both workers. I sent: *“Translate into German: MCP lets agents share tools, events and skills.”*
 
 Behind that one tool the server runs two steps. One worker translates. When it has handed its translation back, a different worker proofreads it. Only then does the call return.
 
@@ -135,13 +135,13 @@ The requesting agent knows none of this. It calls one tool, gets one task ID and
 
 #### One call, two pieces of work
 
-The server now lists two tools to the requesting agent, and its model picks `translate_text`. As before, the call becomes a task. Look at the three `mcp-server` rows at the bottom. The task is announced at 22:46:30. Two seconds later, the server announces a second piece of work under the same ID with `:proofreading` appended. The task ends another two seconds after that.
+The server lists the same two tools to the requesting agent, and this time its model picks `translate_text`. As before, the call becomes a task. Look at the three `mcp-server` rows at the bottom. The task is announced at 14:12:18. Two seconds later, the server announces a second piece of work under the same ID with `:proofreading` appended. The task ends another two seconds after that.
 
-![The requesting agent lists two tools and calls translate_text. On the MCP server the task is created, two seconds later a second piece of work is created under the same ID with the suffix proofreading, and two seconds after that the task ends.](logfire-7-one-call.png)
+![The requesting agent is listed two tools and calls translate_text. On the MCP server the task is created, two seconds later a second piece of work is created under the same ID with the suffix proofreading, and two seconds after that the task ends.](logfire-7-one-call.png)
 
 #### The first worker translates
 
-Both workers receive the event, and one of them wins the claim. The event names the step, so there’s nothing for the model to choose: the worker loads the skill called `translation` straight away. Its model translates, and the worker hands the draft back with `submit_result`. The task isn’t finished at this point. The server only logs that this step is completed.
+Both workers receive the event, and one of them wins the claim. The event names the step, so there’s nothing for the model to choose: the worker loads the skill called `translation` straight away. That’s why `worker-agent` runs only once here, not twice as in the first run. Its model translates, and the worker hands the draft back with `submit_result`. The task isn’t finished at this point. The server only logs that this step is completed.
 
 ![The first worker claims the work, lists the skills, fetches and reads the translation skill, runs its model and calls submit_result. The MCP server logs the step as completed.](logfire-8-translation.png)
 
@@ -159,7 +159,7 @@ The other worker gets the claim. Its event carries the draft along with the orig
 
 #### The requesting agent gets one result
 
-On the requesting agent’s side, nothing is different from the first run. It checks the task once at 22:46:30, is woken once at 22:46:34 and reads the result: *“MCP ermöglicht es Agenten, Werkzeuge, Ereignisse und Fähigkeiten miteinander zu teilen.”* It waited four seconds, and it never learned that two workers were involved.
+On the requesting agent’s side, nothing is different from the first run. It checks the task once at 14:12:18, is woken once at 14:12:22 and reads the result: *“MCP ermöglicht es Agenten, Tools, Ereignisse und Fähigkeiten gemeinsam zu nutzen.”* It waited four seconds, and it never learned that two workers were involved.
 
 ![The requesting agent waits on the task, checks it once with tasks/get, is woken four seconds later and reads the result with a second tasks/get.](logfire-11-result.png)
 
