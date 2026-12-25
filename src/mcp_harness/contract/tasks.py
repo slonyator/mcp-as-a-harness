@@ -16,7 +16,6 @@ from pydantic import (
     Field,
     JsonValue,
     StringConstraints,
-    model_serializer,
     model_validator,
 )
 
@@ -176,6 +175,12 @@ class Refusal(StrEnum):
         return f"task {task_id} is {reason}"
 
 
+class _Absent:
+    @staticmethod
+    def check(value: str | None) -> bool:
+        return value is None
+
+
 class TaskCreated(BaseModel):
     """A task was created; it carries what the event agent needs to process it.
 
@@ -186,9 +191,9 @@ class TaskCreated(BaseModel):
 
     task_id: str
     description: NonEmptyStr
-    step: Step | None = None
-    language: NonEmptyStr | None = None
-    draft: NonEmptyStr | None = None
+    step: Annotated[Step | None, Field(exclude_if=_Absent.check)] = None
+    language: Annotated[NonEmptyStr | None, Field(exclude_if=_Absent.check)] = None
+    draft: Annotated[NonEmptyStr | None, Field(exclude_if=_Absent.check)] = None
 
     @model_validator(mode="after")
     def _a_step_carries_its_input(self) -> Self:
@@ -199,17 +204,6 @@ class TaskCreated(BaseModel):
             msg = "proofreading carries the draft"
             raise ValueError(msg)
         return self
-
-    @model_serializer(mode="plain")
-    def _without_absent_fields(self) -> dict[str, JsonValue]:
-        fields: dict[str, JsonValue] = {
-            "task_id": self.task_id,
-            "description": self.description,
-            "step": self.step,
-            "language": self.language,
-            "draft": self.draft,
-        }
-        return {name: value for name, value in fields.items() if value is not None}
 
     @classmethod
     def parse(cls, occurrence: EventOccurrence) -> Self:
@@ -322,6 +316,21 @@ class Payload:
             keywords: list[JsonValue] = [*result.keywords]
             handed = {"summary": result.summary, "keywords": keywords}
         return {"task_id": task_id, "result": handed, "claimant": claimant}
+
+
+@final
+class StepId:
+    """The ids of the work of a translation's steps."""
+
+    @staticmethod
+    def proofreading(task_id: str) -> str:
+        """The id of the proofreading of the translation `task_id`."""
+        return f"{task_id}:{PROOFREADING}"
+
+    @staticmethod
+    def parent(work_id: str) -> str:
+        """The id of the translation that `work_id` belongs to, or `work_id`."""
+        return work_id.removesuffix(f":{PROOFREADING}")
 
 
 @final

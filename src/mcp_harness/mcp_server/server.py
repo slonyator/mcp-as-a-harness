@@ -156,7 +156,8 @@ class Waiters:
         """
         task_id = created.task_id
         if until is not None and self._remaining(until) <= 0:
-            raise self._timed_out(task_id)
+            logfire.warning("work past its deadline {task_id}", task_id=task_id)
+            raise self._no_result()
         future = asyncio.Future[TaskResult | Translation | str]()
         waiter = Waiter(future, result, excluded)
         self._waiting[task_id] = waiter
@@ -171,7 +172,8 @@ class Waiters:
             async with asyncio.timeout(self._remaining(until)):
                 outcome = await future
         except TimeoutError:
-            raise self._timed_out(task_id) from None
+            logfire.warning("task timed out {task_id}", task_id=task_id)
+            raise self._no_result() from None
         finally:
             del self._waiting[task_id]
             if watcher is not None:
@@ -180,8 +182,7 @@ class Waiters:
             raise ToolError(outcome)
         return result.model_validate(outcome), waiter.claimant
 
-    def _timed_out(self, task_id: str) -> ToolError:
-        logfire.warning("task timed out {task_id}", task_id=task_id)
+    def _no_result(self) -> ToolError:
         return ToolError(f"no result within {self._timeout_seconds:g}s")
 
     def _remaining(self, until: float | None) -> float:

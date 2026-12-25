@@ -15,6 +15,7 @@ from mcp_harness.contract import (
     PROOFREADING,
     TRANSLATION,
     NonEmptyStr,
+    StepId,
     TaskCreated,
     TaskResult,
     Translation,
@@ -92,7 +93,7 @@ class Steps:
                 )
                 proofread, _ = await waiting.wait(
                     TaskCreated(
-                        task_id=f"{task_id}:{PROOFREADING}",
+                        task_id=StepId.proofreading(task_id),
                         description=text,
                         step=PROOFREADING,
                         language=language,

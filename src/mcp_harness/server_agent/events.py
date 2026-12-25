@@ -12,11 +12,11 @@ from fastmcp_events import EventOccurrence
 from opentelemetry.context import Context, attach, detach
 
 from mcp_harness.contract import (
-    PROOFREADING,
     WORK_AVAILABLE,
     WORK_CANCELLED,
     Feed,
     Session,
+    StepId,
     TaskCancelled,
 )
 from mcp_harness.server_agent.tasks import Worker
@@ -79,7 +79,7 @@ class Listener[TransportT: ClientTransport]:
                     )
                     continue
                 self._seen.append(task_id)
-                parent_id = task_id.removesuffix(f":{PROOFREADING}")
+                parent_id = StepId.parent(task_id)
                 if parent_id in self._cancelled:
                     logfire.info(
                         "task stopped {task_id}", task_id=task_id, stage="queued"

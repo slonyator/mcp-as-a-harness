@@ -239,13 +239,15 @@ class TestAdd:
 
         assert (called.is_error, text_of(called)) == (True, "no result within 0s")
         assert TaskCreated.parse(first).description == OTHER_TEXT
-        assert [
-            level
-            for _, level, _ in attribute_levels(
-                capfire, "task timed out {task_id}", "task_id"
-            )
-        ] == [WARN, WARN]
-        assert len(attribute_levels(capfire, "task created {task_id}", "task_id")) == 1
+        created = attribute_levels(capfire, "task created {task_id}", "task_id")
+        timed_out = attribute_levels(capfire, "task timed out {task_id}", "task_id")
+        past = attribute_levels(capfire, "work past its deadline {task_id}", "task_id")
+        assert [(level, ended) for _, level, ended in timed_out] == [(WARN, True)]
+        assert [task_id for task_id, _, _ in timed_out] == [
+            task_id for task_id, _, _ in created
+        ]
+        assert [level for _, level, _ in past] == [WARN]
+        assert past[0][0] not in [task_id for task_id, _, _ in created]
 
     @pytest.mark.asyncio
     async def test_a_plain_call_returns_the_proofread_translation(
