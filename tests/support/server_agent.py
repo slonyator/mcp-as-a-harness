@@ -224,6 +224,11 @@ class HeldModel:
         return Worker(FunctionModel(self), server=SERVER)
 
 
+def fields_of(prompt: str) -> dict[str, str]:
+    """The fields of a step's prompt, a JSON object of strings."""
+    return TypeAdapter(dict[str, str]).validate_json(prompt)
+
+
 def user_prompts(messages: Sequence[ModelMessage]) -> list[str]:
     return [
         part.content

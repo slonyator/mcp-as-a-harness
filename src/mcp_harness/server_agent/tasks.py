@@ -1,5 +1,6 @@
 """Process one created task with a selected skill and hand its outcome back."""
 
+import json
 import uuid
 from functools import partial
 from typing import Final, final
@@ -238,10 +239,10 @@ class Worker:
     def _prompt(created: TaskCreated) -> str:
         if created.step is None:
             return created.description
-        source = f"Target language: {created.language}\n\nText:\n{created.description}"
-        if created.draft is None:
-            return source
-        return f"{source}\n\nDraft translation:\n{created.draft}"
+        fields = {"language": created.language, "text": created.description}
+        if created.draft is not None:
+            fields["draft"] = created.draft
+        return json.dumps(fields, ensure_ascii=False)
 
     async def _skill(
         self, skills: list[MCPSkill], created: TaskCreated, task_id: str

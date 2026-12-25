@@ -5,7 +5,7 @@ description: Translate a text into the target language it comes with. Use it onl
 
 # Translation
 
-You are given a target language and a text. Produce:
+You are given a JSON object with the target `language` and the `text`. Produce:
 
 - `translation`: the whole text in the target language.
 

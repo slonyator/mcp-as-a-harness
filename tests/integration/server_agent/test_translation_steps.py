@@ -11,7 +11,12 @@ from tests.conftest import EVENT_TIMEOUT, tolerate_unclosed_push_stream
 from tests.spans import error_records, logs
 from tests.support.client import wait_for_logs
 from tests.support.http_server import RestartableMcpServer
-from tests.support.server_agent import HeldModel, RecordingModel, event_agent
+from tests.support.server_agent import (
+    HeldModel,
+    RecordingModel,
+    event_agent,
+    fields_of,
+)
 from tests.support.tasks import (
     DRAFT,
     LANGUAGE,
@@ -31,7 +36,7 @@ SUBSCRIBED: Final = "subscribed to {event_type}"
 CLAIMED: Final = "task claimed {task_id}"
 SELECTION: Final = "skill selection {task_id}"
 EVENT_TASK: Final = "event agent task {task_id}"
-SOURCE: Final = f"Target language: {LANGUAGE}\n\nText:\n{TEXT}"
+SOURCE: Final = {"language": LANGUAGE, "text": TEXT}
 FLOW: Final = (
     "task created {task_id}",
     CLAIMED,
@@ -82,10 +87,16 @@ async def test_a_translation_is_proofread_by_another_worker_before_it_returns(
             outcome = outcome_of(await ended(task))
             await wait_for_logs(capfire, EVENT_TASK, 4)
     second_id = f"{task.task_id}:{PROOFREADING}"
-    [translator] = [model for model in models if model.prompts == [SOURCE]]
+    [translator] = [
+        model
+        for model in models
+        if [fields_of(each) for each in model.prompts] == [SOURCE]
+    ]
     [proofreader] = [model for model in models if model is not translator]
     draft = results[models.index(translator)].translation
-    assert proofreader.prompts == [f"{SOURCE}\n\nDraft translation:\n{draft}"]
+    assert [fields_of(each) for each in proofreader.prompts] == [
+        {**SOURCE, "draft": draft}
+    ]
     assert outcome.structured_content == proofreader.result
     assert [model.offered for model in models] == [[], []]
     assert flow_of(capfire, task.task_id) == list(FLOW)
