@@ -99,7 +99,7 @@ class TestAdd:
             task = await start_translation(client)
             second_id = proofreading_of(task.task_id)
             [translation] = await asyncio.wait_for(first, EVENT_TIMEOUT)
-            early = await hand_back(client, second_id, PROOFREAD)
+            early = await hand_back(client, second_id, PROOFREAD, claimant=PROOFREADER)
             second = await listen(client, WORK_AVAILABLE)
             drafted = await hand_back(client, task.task_id, DRAFT, claimant=TRANSLATOR)
             [proofreading] = await asyncio.wait_for(second, EVENT_TIMEOUT)
@@ -108,7 +108,10 @@ class TestAdd:
             )
             final = await ended(task)
 
-        assert early.is_error is True
+        assert (early.is_error, text_of(early)) == (
+            True,
+            Refusal.NOT_WAITING.text(second_id),
+        )
         assert (drafted.is_error, checked.is_error) == (False, False)
         assert translation.event_id == task.task_id
         assert DATA.validate_json(translation.model_dump_json(include={"data"})) == {
@@ -200,14 +203,19 @@ class TestAdd:
                 client, step_id, "no such language", claimant=PROOFREADER
             )
             final = await ended(task)
-            later = await hand_back(client, proofreading_of(task.task_id), PROOFREAD)
+            later = await hand_back(
+                client, proofreading_of(task.task_id), PROOFREAD, claimant=PROOFREADER
+            )
 
         assert final.status == "completed"
         assert (outcome_of(final).is_error, outcome_of(final).text) == (
             True,
             "no such language",
         )
-        assert later.is_error is True
+        assert (later.is_error, text_of(later)) == (
+            True,
+            Refusal.NOT_WAITING.text(proofreading_of(task.task_id)),
+        )
 
     @pytest.mark.asyncio
     async def test_both_steps_share_one_bound(self, capfire: CaptureLogfire) -> None:
