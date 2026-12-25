@@ -6,7 +6,7 @@ import re
 
 import pytest
 
-from mcp_harness.contract import PROOFREADING, Translation
+from mcp_harness.contract import StepId, Translation
 from tests.e2e.client_api import following, read_task
 from tests.e2e.stack import (
     LLM_TIMEOUT,
@@ -50,7 +50,7 @@ async def test_a_translation_is_proofread_by_another_event_agent(
     async with following(stack.client_url, LLM_TIMEOUT) as client:
         streamed = await client.post(REQUEST)
     task_id = streamed.task_id
-    step_id = f"{task_id}:{PROOFREADING}"
+    step_id = StepId.proofreading(task_id)
     LOGGER.info("translation task %s event=%s", task_id, streamed.event)
     task = await read_task(stack.client_url, task_id)
     server_logs = await asyncio.to_thread(logs, stack, "mcp-server")
