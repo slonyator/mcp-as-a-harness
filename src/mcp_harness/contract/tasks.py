@@ -175,8 +175,10 @@ class Refusal(StrEnum):
         return f"task {task_id} is {reason}"
 
 
-def _is_absent(value: str | None) -> bool:
-    return value is None
+class _Absent:
+    @staticmethod
+    def check(value: str | None) -> bool:
+        return value is None
 
 
 class TaskCreated(BaseModel):
@@ -189,9 +191,9 @@ class TaskCreated(BaseModel):
 
     task_id: str
     description: NonEmptyStr
-    step: Annotated[Step | None, Field(exclude_if=_is_absent)] = None
-    language: Annotated[NonEmptyStr | None, Field(exclude_if=_is_absent)] = None
-    draft: Annotated[NonEmptyStr | None, Field(exclude_if=_is_absent)] = None
+    step: Annotated[Step | None, Field(exclude_if=_Absent.check)] = None
+    language: Annotated[NonEmptyStr | None, Field(exclude_if=_Absent.check)] = None
+    draft: Annotated[NonEmptyStr | None, Field(exclude_if=_Absent.check)] = None
 
     @model_validator(mode="after")
     def _a_step_carries_its_input(self) -> Self:
