@@ -1,7 +1,7 @@
 # End-to-end test standards
 
-Real Docker tests cover completion, restart and cancellation. They use the
-real client API and a real model in a throwaway Compose project.
+Real Docker tests cover completion, translation, restart and cancellation.
+They use the real client API and a real model in a throwaway Compose project.
 
 **They are opt-in and paid.** `make check` never runs them.
 
