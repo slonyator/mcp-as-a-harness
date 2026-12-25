@@ -288,19 +288,20 @@ async def test_translation_steps_require_a_worker_id(capfire: CaptureLogfire) ->
     ):
         task = await start_translation(worker)
         second = f"{task.task_id}:{PROOFREADING}"
+        answers: list[tuple[bool, bool, bool]] = []
         for step, result, claimant in (
             (task.task_id, DRAFT, "translator"),
             (second, PROOFREAD, "proofreader"),
         ):
             await wait_created(capfire, step)
             anonymous = await hand_back(worker, step, result)
-            assert anonymous.is_error
             failure = await hand_back_failure(worker, step, "stop")
-            assert failure.is_error
             accepted = await hand_back(worker, step, result, claimant=claimant)
-            assert not accepted.is_error
-        assert outcome_of(await ended(task)).structured_content == PROOFREAD
+            answers.append((anonymous.is_error, failure.is_error, accepted.is_error))
+        final = outcome_of(await ended(task))
 
+    assert answers == [(True, True, False)] * 2
+    assert final.structured_content == PROOFREAD
     assert [
         attributes_of(log, "task_id", "tool", "outcome")
         for log in logs(capfire, _HAND_BACK_REFUSED)

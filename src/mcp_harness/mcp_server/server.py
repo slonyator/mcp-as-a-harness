@@ -307,7 +307,7 @@ class Waiters:
             "not_waiting": Refusal.NOT_WAITING.text(task_id),
             "anonymous": Refusal.ANONYMOUS.text(task_id),
             "excluded": Refusal.EXCLUDED.text(task_id),
-            "mismatched": f"task {task_id} takes another kind of result",
+            "mismatched": Refusal.MISMATCHED.text(task_id),
         }
         return ToolResult(content=reasons[outcome], is_error=True)
 

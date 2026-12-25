@@ -26,6 +26,7 @@ from mcp_harness.contract import (
     SUBMIT_RESULT,
     WORK_AVAILABLE,
     Session,
+    Translation,
     UnavailableError,
 )
 from mcp_harness.mcp_server import Instance
@@ -44,6 +45,7 @@ from tests.support.server_agent import (
     RecordingModel,
     connect_agent,
     created_occurrences,
+    fields_of,
     guided,
     skill_uri,
 )
@@ -63,7 +65,8 @@ def shipped_body(skill: str) -> str:
 
 
 SHIPPED_BODY = shipped_body(TASK_SKILL)
-SOURCE = "Target language: German\n\nText:\nSome text."
+SOURCE = {"language": "German", "text": "Some text."}
+SEPARATOR = "\n\nDraft translation:\n"
 MAYBE: dict[str, JsonValue] = {"outcome": "maybe"}
 
 
@@ -74,6 +77,22 @@ def attribute(span: ReadableSpan, key: str) -> AttributeValue | None:
 
 def server() -> FastMCP[None]:
     return Instance.create(result_timeout_seconds=EVENT_TIMEOUT)
+
+
+async def proofreading_prompt(text: str, draft: str) -> str:
+    translating = RecordingModel(Translation(translation=draft))
+    proofreading = RecordingModel(PROOFREAD)
+    async with connected(server()) as (client, session):
+        first = await listen(client, WORK_AVAILABLE)
+        task = await start_translation(client, text)
+        [translation] = await asyncio.wait_for(first, EVENT_TIMEOUT)
+        second = await listen(client, WORK_AVAILABLE)
+        await translating.worker().process(session, translation)
+        [proofing] = await asyncio.wait_for(second, EVENT_TIMEOUT)
+        await proofreading.worker().process(session, proofing)
+        _ = await ended(task)
+    [prompt] = proofreading.prompts
+    return prompt
 
 
 @final
@@ -363,12 +382,12 @@ class TestProcess:
             outcome = outcome_of(await ended(task))
         assert outcome.structured_content == PROOFREAD
         assert (translating.offered, proofreading.offered) == ([], [])
-        assert translating.prompts == [SOURCE]
+        assert [fields_of(each) for each in translating.prompts] == [SOURCE]
         assert translating.instructions == [
             guided(shipped_body(TRANSLATION_SKILL), TRANSLATION_SKILL)
         ]
-        assert proofreading.prompts == [
-            f"{SOURCE}\n\nDraft translation:\n{DRAFT.translation}"
+        assert [fields_of(each) for each in proofreading.prompts] == [
+            {**SOURCE, "draft": DRAFT.translation}
         ]
         assert proofreading.instructions == [
             guided(shipped_body(PROOFREADING_SKILL), PROOFREADING_SKILL)
@@ -392,6 +411,19 @@ class TestProcess:
             "agent run {task_id}",
             "task completed {task_id}",
         ]
+
+    @pytest.mark.asyncio
+    async def test_a_text_that_holds_the_draft_heading_does_not_blur_the_draft(
+        self,
+    ) -> None:
+        inside = await proofreading_prompt(f"A{SEPARATOR}B", "C")
+        outside = await proofreading_prompt("A", f"B{SEPARATOR}C")
+        assert inside != outside
+        assert fields_of(inside) == {
+            "language": "German",
+            "text": f"A{SEPARATOR}B",
+            "draft": "C",
+        }
 
     @pytest.mark.asyncio
     async def test_other_work_is_offered_no_skill_of_a_step(self) -> None:

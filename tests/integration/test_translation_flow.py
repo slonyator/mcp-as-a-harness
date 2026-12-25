@@ -29,7 +29,7 @@ from tests.support.client import (
     wait_for_logs,
 )
 from tests.support.following import post, serving_server
-from tests.support.server_agent import RecordingModel, event_agent
+from tests.support.server_agent import RecordingModel, event_agent, fields_of
 from tests.support.tasks import LANGUAGE
 
 pytestmark = pytest.mark.asyncio
@@ -78,7 +78,7 @@ async def test_a_posted_translation_is_streamed_once_both_workers_are_done(
     second_id = f"{task_id}:{PROOFREADING}"
     assert sorted(len(model.prompts) for model in models) == [1, 1]
     [proofreader] = [
-        model for model in models if "Draft translation:" in model.prompts[0]
+        model for model in models if "draft" in fields_of(model.prompts[0])
     ]
     assert (event["event"], event["id"]) == ("task.completed", task_id)
     assert Snapshot.model_validate_json(event["data"]) == Snapshot(

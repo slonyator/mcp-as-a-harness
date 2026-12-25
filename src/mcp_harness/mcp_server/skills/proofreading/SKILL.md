@@ -5,8 +5,8 @@ description: Check a draft translation against its source text and return the co
 
 # Proofreading
 
-You are given a target language, a text and a draft translation of that text, written by another worker.
-Produce:
+You are given a JSON object with the target `language`, the `text` and the `draft` translation of that text,
+written by another worker. Produce:
 
 - `translation`: the draft, corrected where it needs it.
 
