@@ -1,4 +1,4 @@
-# Test-only: one event agent, and the client agent and the MCP server on free loopback ports chosen per run.
+# Test-only: one event agent unless a module asks for a second, and the client agent and the MCP server on free loopback ports chosen per run.
 services:
   mcp-server:
     environment:
@@ -14,6 +14,16 @@ services:
     ports: !override
       - "127.0.0.1:${E2E_CLIENT_PORT}:8001"
   server-agent:
+    deploy:
+      replicas: 1
+    environment:
+      OTEL_RESOURCE_ATTRIBUTES: "test.run_id=${TELEMETRY_RUN_ID:?run make e2e}"
+  # A second event agent, started only by a module that activates its profile.
+  second-server-agent:
+    extends:
+      file: compose.yaml
+      service: server-agent
+    profiles: [second-server-agent]
     deploy:
       replicas: 1
     environment:
