@@ -10,7 +10,7 @@ and its rules. Read it before you edit the package.
 | `telemetry.py` | Logfire configuration and the expected-outcome span processor shared by every service entry point | this file |
 | `client/` | HTTP service: turns posted text into MCP Tasks, follows them to their end and streams their outcomes | `src/mcp_harness/client/AGENTS.md` |
 | `mcp_server/` | The MCP server: task tools, events and the skills | `src/mcp_harness/mcp_server/AGENTS.md` |
-| `server_agent/` | The event agent: processes each created task with a skill it selects | `src/mcp_harness/server_agent/AGENTS.md` |
+| `server_agent/` | The event agent: processes each created task with a skill it selects, or with the skill of the step the work names | `src/mcp_harness/server_agent/AGENTS.md` |
 
 ## Dependency rule
 
@@ -31,7 +31,8 @@ and its rules. Read it before you edit the package.
   sides build arguments and validate results through it, so a wire change is
   one change.
 - **A skill is named by the frontmatter the server publishes it with**, under
-  `src/mcp_harness/mcp_server/skills/`; no package names one.
+  `src/mcp_harness/mcp_server/skills/`; no package names one, except that the
+  contract names the skill of a translation step by the name of the step.
 - **Task and event payload schemas live in the contract**, strictly typed.
 - **Every entry point configures telemetry first**, through `telemetry.py`, and
   sends to Logfire only when a token is present.

@@ -25,6 +25,7 @@ from mcp_harness.contract import (
     ANALYZE_TEXT,
     PROTOCOL_ERROR,
     RETRY_INTERVAL_SECONDS,
+    TRANSLATE_TEXT,
     WORK_CANCELLED,
     WORK_COMPLETED,
     WORK_FAILED,
@@ -37,6 +38,7 @@ from mcp_harness.contract import (
     TaskOutput,
     TaskResult,
     TaskStatus,
+    Translation,
     UnavailableError,
 )
 from mcp_harness.contract.upstream.tasks import ToolCall
@@ -59,7 +61,7 @@ class Snapshot(BaseModel):
 
     task_id: str
     status: Literal["working", "completed", "failed", "cancelled"]
-    result: TaskResult | None = None
+    result: TaskResult | Translation | None = None
     error: str | None = None
 
 
@@ -194,9 +196,9 @@ class TaskServer:
         self._call: Callable[[str, dict[str, JsonValue]], Awaitable[str]] = partial(
             self._call_on, session
         )
-        self._start: Callable[[str], Awaitable[ClientCreateTaskResult]] = partial(
-            self._start_on, session
-        )
+        self._start: Callable[
+            [str, dict[str, JsonValue]], Awaitable[ClientCreateTaskResult]
+        ] = partial(self._start_on, session)
         self._poll: Callable[
             [ClientCreateTaskResult, Callable[[Exception], None]],
             Awaitable[ClientGetTaskResult],
@@ -214,8 +216,22 @@ class TaskServer:
             UnavailableError: The submission was lost or never answered, so
                 whether the Task exists is unknown and no handle is stored.
         """
+        return await self._begin(ANALYZE_TEXT, Payload.process(description))
+
+    async def translate(self, text: str, language: str) -> str:
+        """Start translate_text as an MCP Task, as `start` does; return its id.
+
+        Raises:
+            StartRefusedError: The server refused the start or answered it with
+                a protocol error, so no Task exists.
+            UnavailableError: The submission was lost or never answered, so
+                whether the Task exists is unknown and no handle is stored.
+        """
+        return await self._begin(TRANSLATE_TEXT, Payload.translate(text, language))
+
+    async def _begin(self, tool: str, arguments: dict[str, JsonValue]) -> str:
         try:
-            created = await self._start(description)
+            created = await self._start(tool, arguments)
         except (ToolError, PROTOCOL_ERROR) as error:
             raise self._refused(error) from error
         self._started[created.task_id] = created
@@ -500,10 +516,13 @@ class TaskServer:
 
     @classmethod
     async def _start_on[TransportT: ClientTransport](
-        cls, session: Session[TransportT], description: str
+        cls,
+        session: Session[TransportT],
+        tool: str,
+        arguments: dict[str, JsonValue],
     ) -> ClientCreateTaskResult:
         return await session.once(
-            partial(cls._started_task, description), deadline=TIMEOUT_SECONDS
+            partial(cls._started_task, tool, arguments), deadline=TIMEOUT_SECONDS
         )
 
     @classmethod
@@ -523,10 +542,9 @@ class TaskServer:
 
     @staticmethod
     async def _started_task[TransportT: ClientTransport](
-        description: str, client: Client[TransportT]
+        tool: str, arguments: dict[str, JsonValue], client: Client[TransportT]
     ) -> ClientCreateTaskResult:
-        task = await ToolCall.start(client, ANALYZE_TEXT, Payload.process(description))
-        return task.create_result
+        return (await ToolCall.start(client, tool, arguments)).create_result
 
     @staticmethod
     async def _tools[TransportT: ClientTransport](

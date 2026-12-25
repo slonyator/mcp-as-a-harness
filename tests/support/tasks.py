@@ -13,7 +13,11 @@ from typing import ClassVar, Final, final, override
 import pytest
 from fastmcp import Client, FastMCP
 from fastmcp.client.client import CallToolResult
-from fastmcp.client.transports import ClientTransport, StreamableHttpTransport
+from fastmcp.client.transports import (
+    ClientTransport,
+    FastMCPTransport,
+    StreamableHttpTransport,
+)
 from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
 from fastmcp.tools import ToolResult
 from fastmcp_events import EventOccurrence, EventsClientExtension, EventsExtension
@@ -33,6 +37,7 @@ from mcp_harness.contract import (
     CLAIM_WORK,
     REPORT_FAILURE,
     SUBMIT_RESULT,
+    TRANSLATE_TEXT,
     WORK_AVAILABLE,
     WORK_CANCELLED,
     WORK_COMPLETED,
@@ -46,6 +51,7 @@ from mcp_harness.contract import (
     TaskCreated,
     TaskFailed,
     TaskResult,
+    Translation,
     UnavailableError,
     WorkerRole,
 )
@@ -61,9 +67,16 @@ from tests.support.http_server import RestartableMcpServer
 
 RESULT = TaskResult(summary="One sentence.", keywords=["a", "b", "c"])
 TEXT = "Some text."
-TOOL_NAMES: Final = frozenset(
-    {"analyze_text", "claim_work", "submit_result", "report_failure"}
-)
+REQUESTER_TOOLS: Final = ["analyze_text", "translate_text"]
+"""The tools the server lists to a session that declares no worker, in order."""
+LISTED_TOOLS: Final = [
+    *REQUESTER_TOOLS,
+    "claim_work",
+    "submit_result",
+    "report_failure",
+]
+"""The tools the server lists to a worker session, in order."""
+TOOL_NAMES: Final = frozenset(LISTED_TOOLS)
 
 
 class Block(BaseModel):
@@ -77,7 +90,7 @@ class Outcome(BaseModel):
 
     content: list[Block]
     is_error: bool = Field(default=False, alias="isError")
-    structured_content: TaskResult | None = Field(
+    structured_content: TaskResult | Translation | None = Field(
         default=None, alias="structuredContent"
     )
 
@@ -104,6 +117,10 @@ class _Processed(BaseModel):
     structured_content: TaskResult
 
 
+class _Translated(BaseModel):
+    structured_content: Translation
+
+
 _TOOL_RESULT: Final = TypeAdapter(CallToolResult)
 
 
@@ -112,6 +129,31 @@ async def start_task[TransportT: ClientTransport](
 ) -> ToolTask:
     """Start analyze_text as an MCP Task and return its handle."""
     return await ToolCall.start(client, ANALYZE_TEXT, Payload.process(description))
+
+
+LANGUAGE: Final = "German"
+DRAFT: Final = Translation(translation="Etwas Text")
+PROOFREAD: Final = Translation(translation="Ein Text.")
+
+
+async def start_translation[TransportT: ClientTransport](
+    client: Client[TransportT], text: str = TEXT, language: str = LANGUAGE
+) -> ToolTask:
+    """Start translate_text as an MCP Task and return its handle."""
+    return await ToolCall.start(
+        client, TRANSLATE_TEXT, Payload.translate(text, language)
+    )
+
+
+async def plain_call(
+    server: FastMCP[None], tool: str, arguments: dict[str, JsonValue]
+) -> CallToolResult:
+    """Call `tool` without a Task on a client of its own; an error is a result."""
+    plain = Client(FastMCPTransport(server), mode="legacy")
+    async with plain:
+        return await asyncio.wait_for(
+            plain.call_tool(tool, arguments, raise_on_error=False), EVENT_TIMEOUT
+        )
 
 
 SENTINEL: Final = "Sentinel."
@@ -235,7 +277,7 @@ async def drain_with_sentinel(
 async def hand_back[TransportT: ClientTransport](
     client: Client[TransportT],
     task_id: str,
-    result: TaskResult = RESULT,
+    result: TaskResult | Translation = RESULT,
     *,
     claimant: str | None = None,
 ) -> CallToolResult:
@@ -251,11 +293,13 @@ async def hand_back_when_waiting[TransportT: ClientTransport](
     client: Client[TransportT],
     capfire: CaptureLogfire,
     task_id: str,
-    result: TaskResult = RESULT,
+    result: TaskResult | Translation = RESULT,
+    *,
+    claimant: str | None = None,
 ) -> None:
     """Hand a result back once the Task is created; it must be accepted."""
     await wait_created(capfire, task_id)
-    accepted = await hand_back(client, task_id, result)
+    accepted = await hand_back(client, task_id, result, claimant=claimant)
     assert not accepted.is_error
 
 
@@ -330,6 +374,12 @@ def result_of(called: CallToolResult) -> TaskResult:
     """The TaskResult a plain analyze_text call returned."""
     raw = _TOOL_RESULT.dump_json(called, include={"structured_content"})
     return _Processed.model_validate_json(raw).structured_content
+
+
+def translation_of(called: CallToolResult) -> Translation:
+    """The Translation a plain translate_text call returned."""
+    raw = _TOOL_RESULT.dump_json(called, include={"structured_content"})
+    return _Translated.model_validate_json(raw).structured_content
 
 
 async def claim[TransportT: ClientTransport](

@@ -17,6 +17,7 @@ ROOT: Final = Path(__file__).resolve().parents[2]
 OVERRIDE: Final = Path(__file__).with_name("compose.override.yaml")
 LOGGER = logging.getLogger(__name__)
 SERVICES: Final = ("mcp-server", "server-agent", "client-agent")
+SECOND_EVENT_AGENT: Final = "second-server-agent"
 SUBSCRIBED: Final = r"subscribed to work\.available"
 POLL_SECONDS: Final = 1.0
 STOP_GRACE_SECONDS: Final = "10"
@@ -35,6 +36,7 @@ class Stack:
     project: str
     client_port: int
     mcp_port: int
+    profiles: tuple[str, ...] = ()
 
     @property
     def client_url(self) -> str:
@@ -72,6 +74,7 @@ def _docker() -> str:
 
 def _command(stack: Stack, *args: str) -> list[str]:
     base = ["-p", stack.project, "-f", "compose.yaml", "-f", str(OVERRIDE)]
+    base += [flag for profile in stack.profiles for flag in ("--profile", profile)]
     return [_docker(), "compose", *base, *args]
 
 

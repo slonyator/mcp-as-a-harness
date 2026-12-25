@@ -51,6 +51,7 @@ from tests.support.client import (
 from tests.support.following import post, serving_server
 from tests.support.server_agent import RESULT, RecordingModel, served
 from tests.support.server_agent import event_agent as served_agent
+from tests.support.tasks import REQUESTER_TOOLS
 
 pytestmark = pytest.mark.asyncio
 TEXT: Final = "MCP lets agents share tools, events and skills through one server."
@@ -288,7 +289,7 @@ async def test_a_post_whose_model_calls_a_worker_tool_leaves_another_task_alone(
             gate.set()
             events = [await stream.next_event(), await stream.next_event()]
     assert posted.status_code == 201
-    assert scripted.function_tools == [[ANALYZE_TEXT]] * 3
+    assert scripted.function_tools == [REQUESTER_TOOLS] * 3
     assert [event["event"] for event in events] == ["task.completed"] * 2
     assert [Snapshot.model_validate_json(event["data"]) for event in events] == [
         completed(first),

@@ -30,6 +30,7 @@ from tests.support.server_agent import (
     HOST_POLICY,
     RESULT,
     SELECTION_POLICY,
+    SKILL_NAMES,
     TASK_SKILL,
     RecordingModel,
     event_agent,
@@ -141,8 +142,13 @@ async def test_the_selected_skill_guides_the_model(
             outcome = outcome_of(await ended(task))
             await wait_for_logs(capfire, EVENT_TASK, 1)
     assert model.offered == [
-        {entry.frontmatter.name: entry.frontmatter.description for entry in listed}
+        {
+            entry.frontmatter.name: entry.frontmatter.description
+            for entry in listed
+            if entry.frontmatter.name in {TASK_SKILL, CONVERSATION_SKILL}
+        }
     ]
+    assert len(listed) == len(SKILL_NAMES)
     assert model.selection_instructions == [SELECTION_POLICY]
     assert model.selection_prompts == ["Some text."]
     assert model.instructions == [guided(shipped_body(skill).strip(), skill)]

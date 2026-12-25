@@ -64,8 +64,10 @@ from mcp_harness.contract import (
     TaskFailed,
     TaskResult,
     TaskStatus,
+    Translation,
 )
 from mcp_harness.mcp_server.deployment import STOPPING_KEY, STOPPING_TEXT
+from mcp_harness.mcp_server.translation import Steps
 
 SKILLS_DIR: Final = Path(__file__).parent / "skills"
 DEFAULT_RESULT_TIMEOUT_SECONDS: Final = 300.0
@@ -81,18 +83,41 @@ CLAIMANT: Final = (
     "id that claimed the task."
 )
 OPTIONAL_CLAIMANT: Final = (
-    f"{CLAIMANT} It may be omitted only for a task nobody has claimed."
+    f"{CLAIMANT} It may be omitted only for an unclaimed analysis task."
 )
-RESULT_OUTPUT: Final = "The processed output: one summary sentence and three keywords."
+RESULT_OUTPUT: Final = (
+    "The processed output: one summary sentence and three keywords, or the "
+    "translation when the task's event names a step."
+)
 FAILURE_MESSAGE: Final = "Why the task failed."
 
 
 @dataclass(slots=True)
 class Waiter:
-    """A task body waiting for a hand-back, and the worker that claimed it."""
+    """A task body waiting for a hand-back, and the worker that claimed it.
 
-    future: asyncio.Future[TaskResult | str]
+    It takes only a result of the type it waits for, and nothing from the
+    worker it excludes.
+    """
+
+    future: asyncio.Future[TaskResult | Translation | str]
+    result: type[TaskResult | Translation]
+    excluded: str | None
     claimant: str | None = None
+
+    def refusal(
+        self, outcome: TaskResult | Translation | str, claimant: str | None
+    ) -> Literal["taken", "excluded", "anonymous", "mismatched"] | None:
+        """Why the hand-back of `outcome` from `claimant` is refused, if it is."""
+        if self.result is Translation and claimant is None:
+            return "anonymous"
+        if claimant is not None and claimant == self.excluded:
+            return "excluded"
+        if self.claimant not in (None, claimant):
+            return "taken"
+        if not isinstance(outcome, (str, self.result)):
+            return "mismatched"
+        return None
 
 
 @final
@@ -111,11 +136,31 @@ class Waiters:
         context = get_task_context()
         return secrets.token_urlsafe(32) if context is None else context.task_id
 
-    async def wait(self, created: TaskCreated) -> TaskResult:
-        """Announce the running MCP Task and wait for its hand-back."""
+    def bound(self) -> float:
+        """The time on the running loop at which a wait that starts now ends."""
+        return asyncio.get_running_loop().time() + self._timeout_seconds
+
+    async def wait[ResultT: (TaskResult, Translation)](
+        self,
+        created: TaskCreated,
+        *,
+        result: type[ResultT],
+        excluded: str | None = None,
+        until: float | None = None,
+    ) -> tuple[ResultT, str | None]:
+        """Announce the work and wait for its hand-back.
+
+        The wait ends at `until`, or after the bound when none is given. It
+        answers the result with the worker that handed it back, and takes
+        neither a claim nor a hand-back from the `excluded` worker.
+        """
         task_id = created.task_id
-        future = asyncio.Future[TaskResult | str]()
-        self._waiting[task_id] = Waiter(future)
+        if until is not None and self._remaining(until) <= 0:
+            logfire.warning("work past its deadline {task_id}", task_id=task_id)
+            raise self._no_result()
+        future = asyncio.Future[TaskResult | Translation | str]()
+        waiter = Waiter(future, result, excluded)
+        self._waiting[task_id] = waiter
         watcher = (
             None
             if get_task_context() is not None
@@ -124,22 +169,31 @@ class Waiters:
         try:
             logfire.info("task created {task_id}", task_id=task_id)
             await self._events.emit(created, event_id=task_id)
-            async with asyncio.timeout(self._timeout_seconds):
+            async with asyncio.timeout(self._remaining(until)):
                 outcome = await future
         except TimeoutError:
             logfire.warning("task timed out {task_id}", task_id=task_id)
-            msg = f"no result within {self._timeout_seconds:g}s"
-            raise ToolError(msg) from None
+            raise self._no_result() from None
         finally:
             del self._waiting[task_id]
             if watcher is not None:
                 _ = watcher.cancel()
         if isinstance(outcome, str):
             raise ToolError(outcome)
-        return outcome
+        return result.model_validate(outcome), waiter.claimant
+
+    def _no_result(self) -> ToolError:
+        return ToolError(f"no result within {self._timeout_seconds:g}s")
+
+    def _remaining(self, until: float | None) -> float:
+        if until is None:
+            return self._timeout_seconds
+        return until - asyncio.get_running_loop().time()
 
     @staticmethod
-    async def _end_with_caller(future: asyncio.Future[TaskResult | str]) -> None:
+    async def _end_with_caller(
+        future: asyncio.Future[TaskResult | Translation | str],
+    ) -> None:
         """End the wait when the caller's connection closes or the server stops.
 
         The request body is already read, so the only message the server can
@@ -176,7 +230,7 @@ class Waiters:
         self,
         task_id: str,
         tool: str,
-        outcome: TaskResult | str,
+        outcome: TaskResult | Translation | str,
         claimant: str | None,
     ) -> ToolResult:
         """Hand a result, or a failure message, to the waiting task.
@@ -187,8 +241,10 @@ class Waiters:
         waiter = self._find(task_id)
         if waiter is None:
             return self._refuse_hand_back(task_id, tool, claimant, "not_waiting")
-        if waiter.claimant not in (None, claimant):
-            return self._refuse_hand_back(task_id, tool, claimant, "taken")
+        refusal = waiter.refusal(outcome, claimant)
+        if refusal is not None:
+            return self._refuse_hand_back(task_id, tool, claimant, refusal)
+        waiter.claimant = claimant
         waiter.future.set_result(outcome)
         if isinstance(outcome, str):
             logfire.warning("task errored {task_id}", task_id=task_id)
@@ -205,6 +261,8 @@ class Waiters:
         waiter = self._find(task_id)
         if waiter is None:
             return self._refuse(task_id, claimant, "not_waiting")
+        if claimant == waiter.excluded:
+            return self._refuse(task_id, claimant, "excluded")
         if waiter.claimant is None:
             waiter.claimant = claimant
             logfire.info("task claimed {task_id}", task_id=task_id, claimant=claimant)
@@ -218,7 +276,9 @@ class Waiters:
 
     @staticmethod
     def _refuse(
-        task_id: str, claimant: str, outcome: Literal["taken", "not_waiting"]
+        task_id: str,
+        claimant: str,
+        outcome: Literal["taken", "not_waiting", "excluded"],
     ) -> TaskClaim:
         logfire.info(
             "task claim refused {task_id}",
@@ -233,7 +293,7 @@ class Waiters:
         task_id: str,
         tool: str,
         claimant: str | None,
-        outcome: Literal["taken", "not_waiting"],
+        outcome: Literal["taken", "not_waiting", "excluded", "anonymous", "mismatched"],
     ) -> ToolResult:
         logfire.info(
             "hand-back refused {task_id}",
@@ -242,10 +302,14 @@ class Waiters:
             claimant=claimant,
             outcome=outcome,
         )
-        refusal = (
-            Refusal.CLAIMED_BY_ANOTHER if outcome == "taken" else Refusal.NOT_WAITING
-        )
-        return ToolResult(content=refusal.text(task_id), is_error=True)
+        reasons = {
+            "taken": Refusal.CLAIMED_BY_ANOTHER.text(task_id),
+            "not_waiting": Refusal.NOT_WAITING.text(task_id),
+            "anonymous": Refusal.ANONYMOUS.text(task_id),
+            "excluded": Refusal.EXCLUDED.text(task_id),
+            "mismatched": Refusal.MISMATCHED.text(task_id),
+        }
+        return ToolResult(content=reasons[outcome], is_error=True)
 
 
 class Followed(NamedTuple):
@@ -447,6 +511,7 @@ class Instance:
         mcp.add_middleware(FollowTasks(endings))
         mcp.add_middleware(WorkersOnly())
         Instance._add_analyze_text(mcp, waiters)
+        Steps.add(mcp, waiters)
         Instance._add_claim_tool(mcp, waiters)
         Instance._add_complete_tool(mcp, waiters)
         Instance._add_fail_tool(mcp, waiters)
@@ -473,9 +538,9 @@ class Instance:
             task_id = waiters.task_id()
             created = TaskCreated(task_id=task_id, description=description)
             if get_task_context() is not None:
-                return await waiters.wait(created)
+                return (await waiters.wait(created, result=TaskResult))[0]
             try:
-                return await waiters.wait(created)
+                return (await waiters.wait(created, result=TaskResult))[0]
             except ToolError as error:
                 return ToolResult(content=str(error), is_error=True)
 
@@ -516,7 +581,9 @@ class Instance:
     def _add_complete_tool(mcp: FastMCP[None], waiters: Waiters) -> None:
         def submit_result(
             task_id: Annotated[str, Field(description=TASK_ID)],
-            result: Annotated[TaskResult, Field(description=RESULT_OUTPUT)],
+            result: Annotated[
+                TaskResult | Translation, Field(description=RESULT_OUTPUT)
+            ],
             claimant: Annotated[
                 NonEmptyStr | None, Field(description=OPTIONAL_CLAIMANT)
             ] = None,

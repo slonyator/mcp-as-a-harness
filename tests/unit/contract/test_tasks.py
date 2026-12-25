@@ -8,7 +8,7 @@ from fastmcp import FastMCP
 from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
 from fastmcp.skills import Skill
 from fastmcp.tools import Tool, ToolResult
-from fastmcp_events import EventOccurrence, EventsExtension
+from fastmcp_events import EventOccurrence, EventsExtension, models
 from fastmcp_tasks.client import ToolTask
 from mcp.types import CallToolRequestParams, ListToolsRequest
 from pydantic import BaseModel, JsonValue, ValidationError
@@ -16,8 +16,10 @@ from pydantic import BaseModel, JsonValue, ValidationError
 from mcp_harness.contract import (
     ANALYZE_TEXT,
     CLAIM_WORK,
+    PROOFREADING,
     REPORT_FAILURE,
     SUBMIT_RESULT,
+    TRANSLATION,
     WORK_AVAILABLE,
     WORK_CANCELLED,
     WORK_COMPLETED,
@@ -25,6 +27,8 @@ from mcp_harness.contract import (
     Instructions,
     Payload,
     Refusal,
+    Step,
+    StepId,
     Subscription,
     TaskCancelled,
     TaskClaim,
@@ -33,6 +37,7 @@ from mcp_harness.contract import (
     TaskFailed,
     TaskResult,
     TaskStatus,
+    Translation,
 )
 from mcp_harness.contract.upstream.tasks import ToolCall
 from mcp_harness.mcp_server import Instance
@@ -76,6 +81,15 @@ class EmptyDescription(BaseModel):
 class RawResult(BaseModel):
     summary: str
     keywords: list[str]
+
+
+class Schema(BaseModel):
+    properties: dict[str, dict[str, JsonValue]]
+    required: list[str]
+
+
+class Listed(BaseModel):
+    payload_schema: Schema
 
 
 async def emit_and_receive(payload: BaseModel, event_type: str) -> EventOccurrence:
@@ -183,6 +197,15 @@ class TestComplete:
         assert accepted.is_error is False
         assert outcome_of(final).structured_content == RESULT
 
+    def test_complete_a_step_with_its_translation(self) -> None:
+        payload = Payload.complete("id", Translation(translation="Ein Text."), "a")
+
+        assert payload == {
+            "task_id": "id",
+            "result": {"translation": "Ein Text."},
+            "claimant": "a",
+        }
+
 
 @final
 class AnswerClaims(Middleware):
@@ -265,6 +288,12 @@ class TestText:
         [
             (Refusal.NOT_WAITING, "task a1 is not waiting"),
             (Refusal.CLAIMED_BY_ANOTHER, "task a1 is claimed by another worker"),
+            (Refusal.ANONYMOUS, "task a1 is missing a worker id"),
+            (Refusal.EXCLUDED, "task a1 is not open to this worker"),
+            (
+                Refusal.MISMATCHED,
+                "task a1 is waiting for another kind of result",
+            ),
         ],
     )
     def test_names_the_task_and_the_reason(self, refusal: Refusal, text: str) -> None:
@@ -303,6 +332,14 @@ class TestPattern:
         assert not re.fullmatch(Refusal.pattern(), text)
 
 
+class TestTranslate:
+    def test_builds_the_translate_text_arguments(self) -> None:
+        assert Payload.translate("Some text.", "German") == {
+            "text": "Some text.",
+            "language": "German",
+        }
+
+
 class TestClaim:
     def test_builds_the_claim_work_arguments(self) -> None:
         assert Payload.claim("t1", "worker-a") == {
@@ -313,6 +350,33 @@ class TestClaim:
 
 class TestParse:
     @pytest.mark.asyncio
+    async def test_the_listed_payload_schema_names_its_fields(self) -> None:
+        server: FastMCP[None] = FastMCP("events")
+        events = EventsExtension()
+        server.add_extension(events)
+        _ = events.event(WORK_AVAILABLE)(TaskCreated)
+        async with connect(server) as client:
+            listed = await client.session.send_request(
+                models.ListEventsRequest(params=models.ListEventsParams()),
+                models.ListEventsResult,
+            )
+
+        [event] = [each for each in listed.events if each.name == WORK_AVAILABLE]
+        raw = event.model_dump_json(include={"payload_schema"})
+        schema = Listed.model_validate_json(raw).payload_schema
+        properties = schema.properties
+        assert sorted(properties) == [
+            "description",
+            "draft",
+            "language",
+            "step",
+            "task_id",
+        ]
+        assert schema.required == ["task_id", "description"]
+        assert properties["task_id"]["type"] == "string"
+        assert properties["description"]["type"] == "string"
+
+    @pytest.mark.asyncio
     async def test_a_created_task_carries_its_id_and_description(self) -> None:
         occurrence = await emit_and_receive(
             TaskCreated(task_id="t", description="Some text."), WORK_AVAILABLE
@@ -321,6 +385,37 @@ class TestParse:
         assert occurrence.model_dump_json(include={"data"}) == (
             '{"data":{"task_id":"t","description":"Some text."}}'
         )
+
+    @pytest.mark.asyncio
+    async def test_a_proofreading_step_carries_its_language_and_draft(self) -> None:
+        created = TaskCreated(
+            task_id="t:proofreading",
+            description="Some text.",
+            step=PROOFREADING,
+            language="German",
+            draft="Ein Text.",
+        )
+
+        occurrence = await emit_and_receive(created, WORK_AVAILABLE)
+
+        assert TaskCreated.parse(occurrence) == created
+        assert occurrence.model_dump_json(include={"data"}) == (
+            '{"data":{"task_id":"t:proofreading","description":"Some text.",'
+            '"step":"proofreading","language":"German","draft":"Ein Text."}}'
+        )
+
+    @pytest.mark.parametrize(
+        ("step", "language"),
+        [(TRANSLATION, None), (PROOFREADING, None), (PROOFREADING, "German")],
+        ids=["no language", "nothing", "no draft"],
+    )
+    def test_rejects_a_step_without_its_input(
+        self, step: Step, language: str | None
+    ) -> None:
+        with pytest.raises(ValidationError):
+            _ = TaskCreated(
+                task_id="t", description="Some text.", step=step, language=language
+            )
 
     @pytest.mark.asyncio
     async def test_rejects_an_empty_description(self) -> None:
@@ -357,6 +452,19 @@ class TestParse:
 
         with pytest.raises(ValidationError):
             _ = payload_type.parse(occurrence)
+
+
+class TestProofreading:
+    def test_names_the_proofreading_after_its_translation(self) -> None:
+        assert StepId.proofreading("abc") == "abc:proofreading"
+
+
+class TestParent:
+    def test_names_the_translation_of_a_proofreading(self) -> None:
+        assert StepId.parent("abc:proofreading") == "abc"
+
+    def test_leaves_the_id_of_a_translation_as_it_is(self) -> None:
+        assert StepId.parent("abc") == "abc"
 
 
 class TestRead:

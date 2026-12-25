@@ -16,31 +16,34 @@ flowchart LR
 
 - **`client-agent`** is a FastAPI app with one PydanticAI agent, wired to every
   tool the MCP server lists. Per `POST /tasks` its model starts one
-  `analyze_text` MCP Task for the posted text. The service follows every Task
+  `analyze_text` MCP Task for the posted text, or one `translate_text` Task
+  when the text asks for a translation. The service follows every Task
   it starts to its end, woken by the ending events and polling `tasks/get` as
   fallback. One outcome per text is streamed to `/events`.
 - **`mcp-server`** runs `analyze_text` as an MCP Task in an in-memory Docket
   store with 10 processing slots. It emits `work.available`, serves the skills
   and takes results back through `submit_result` or `report_failure`.
 - **`server-agent`** subscribes to `work.available`, claims each Task through
-  `claim_work`, lists the skills over MCP, has its model select one, reads it,
-  runs a PydanticAI agent on the event's description and hands the outcome
-  back. It also follows `work.cancelled` and stops a cancelled task. Compose
-  runs two; each Task is processed by the one the server grants it to, and the
-  other skips it.
+  `claim_work`, lists the skills over MCP, has its model select one (a
+  translation step takes the skill named after the step, without a selection),
+  reads it, runs a PydanticAI agent on the event's description and hands the
+  outcome back. It also follows `work.cancelled` and stops a cancelled task.
+  Compose runs two; the server grants each Task, or each step of a translation,
+  to one of them, and a translation's two steps go to different workers.
 
 Both agents are MCP clients only. There are no direct agent-to-agent calls and
 no `invoke_agent` tool. `tach` enforces that the three service modules import
-only `contract` and `telemetry`. The paid e2e tier runs one event agent; the
-integration tier proves the race between two.
+only `contract` and `telemetry`. The paid e2e tier runs one event agent, and
+two for the translation; the integration tier proves the race between two.
 
 ## MCP contract
 
 | Tool | Input | Behavior |
 |---|---|---|
 | `analyze_text` | `description` | Task mode is `optional`: a client without the Tasks extension makes a plain call that waits for the result, and gets no ending event. The result is a `TaskResult`. The body waits for a hand-back for at most `RESULT_TIMEOUT_SECONDS`. |
-| `claim_work` | `task_id`, `claimant` | Claims a waiting Task for one worker until the Task ends. Answers `granted`, `taken` or `not_waiting`. |
-| `submit_result` | `task_id`, `result`, optional `claimant` | A claimed Task takes a hand-back only from its `claimant`; anyone else gets the tool error `task {task_id} is claimed by another worker`. An unclaimed Task takes the first hand-back from anyone. Any hand-back without a waiter returns the tool error `task {task_id} is not waiting`. |
+| `translate_text` | `text`, `language` | Same task mode. Two steps, each announced as work of its own: `translation`, then `proofreading` under the id `{task_id}:proofreading`. The worker that handed back the translation is refused the proofreading. Cancelling the Task stops either step on a best-effort basis. The result is the proofread `Translation`, within one `RESULT_TIMEOUT_SECONDS` for both steps. |
+| `claim_work` | `task_id`, `claimant` | Claims a waiting Task for one worker until the Task ends. Answers `granted`, `taken`, `not_waiting` or `excluded`. |
+| `submit_result` | `task_id`, `result`, optional `claimant` | A claimed Task takes a hand-back only from its `claimant`; anyone else gets the tool error `task {task_id} is claimed by another worker`. An unclaimed analysis accepts an anonymous hand-back. Both translation steps require a worker ID, even without a prior claim. Any hand-back without a waiter returns the tool error `task {task_id} is not waiting`. |
 | `report_failure` | `task_id`, `message`, optional `claimant` | Acknowledges the hand-back and ends the waiting MCP Task as `completed` with an error result. The client reports `failed` with the message as `error`. The same hand-back rules apply. |
 
 - `claim_work`, `submit_result` and `report_failure` are listed to, and run for, only
@@ -48,14 +51,18 @@ integration tier proves the race between two.
   other session gets the tool error `{tool} is for workers only`.
 - The MCP event `work.available` carries `{task_id, description}`. Its `event_id`
   equals `task_id`, which is the MCP Task ID, or for a plain call an id of its
-  own that the Tasks extension cannot read or cancel.
+  own that the Tasks extension cannot read or cancel. Work of a translation
+  also carries `step` and `language`, and proofreading the `draft`. The
+  `event_id` of proofreading is the step id `{task_id}:proofreading`, while
+  status and cancellation use the id of the parent Task.
 - A Task gets at most one ending event, once its final state is saved:
   `work.completed`, `work.failed` or `work.cancelled`, with payload `{task_id}`
   and `event_id` `{task_id}:ended`. A Task still running when the server stops
   may get none. It is a wake-up only; `tasks/get` is authoritative.
 - Skills `task-processing` and `conversation-processing`, at
   `skill://{name}/SKILL.md`, each ask for a one-sentence summary and exactly
-  three keywords.
+  three keywords. Skills `translation` and `proofreading` are named after the
+  step they guide.
 - The server uses the Tasks extension (`fastmcp-tasks`,
   `io.modelcontextprotocol/tasks`) and Events extension (`fastmcp-events`),
   with event push delivery over Streamable HTTP at `:8000/mcp`.
@@ -77,7 +84,7 @@ integration tier proves the race between two.
 | Request | Response |
 |---|---|
 | `POST /tasks` with `{"text": "..."}` | `201` with `{"task_id": "..."}`. Blank text is `422`. A start the MCP server refuses or answers with an error, and a model run that starts no Task, is `502`, without a retry. An MCP server that cannot be reached or does not answer within the deadline is `503`. |
-| `GET /tasks/{task_id}` | `200` with a snapshot containing `task_id`, `status` (`working\|completed\|failed\|cancelled`) and, when available, `result` (a summary and three keywords) or `error` (the failure message). A text reads as working until its outcome is final. Unknown ID is `404` and an unavailable MCP server is `503`. |
+| `GET /tasks/{task_id}` | `200` with a snapshot containing `task_id`, `status` (`working\|completed\|failed\|cancelled`) and, when available, `result` (a summary and three keywords, or a translation) or `error` (the failure message). A text reads as working until its outcome is final. Unknown ID is `404` and an unavailable MCP server is `503`. |
 | `DELETE /tasks/{task_id}` | `204` for a known Task, including one that has already ended. It stops a text that is still working. Unknown ID is `404` and an unavailable MCP server is `503`. |
 | `GET /health` | `200` with `{"status":"ok"}` when the MCP server answers its own `GET /health` within a 2 s deadline with no retry. Otherwise `503` with `{"detail": "MCP server unavailable"}`. A health request leaves no span or log in Logfire. |
 | `GET /events` | Server-Sent Events with frames `task.completed\|task.failed\|task.cancelled`. Each `id` is the Task ID and `data` is the GET snapshot, so a failure carries `error`. The stream stays open through MCP outages, has no replay and ends when the client agent shuts down. Each posted text gets one frame, once its outcome is final. |

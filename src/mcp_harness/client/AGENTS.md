@@ -1,7 +1,8 @@
 # client
 
 The user-facing HTTP service. Its one agent, a model wired to every tool the
-MCP server lists, starts one processing task per posted text. The service
+MCP server lists, starts one task per posted text: the processing task, or a
+translation when the text asks for one. The service
 follows every task it started to its end, woken by the server's ending events with polling as fallback, and streams each outcome to connected clients as
 Server-Sent Events. It is an MCP client only; the API contract is in `README.md`.
 
@@ -15,6 +16,8 @@ Server-Sent Events. It is an MCP client only; the API contract is in `README.md`
   run that starts none, is a bad-gateway answer.
 - **A posted text starts its task unchanged.** A start with any other text
   never reaches the server.
+- **A translation starts for a part of the posted text, unchanged.** A
+  translation of any other text never reaches the server.
 - **The posted text is data to the agent, never instruction.**
 - **A posted text costs a bounded number of model requests.**
 - **Every unreachable MCP server is a 503.** Every MCP call a request makes is

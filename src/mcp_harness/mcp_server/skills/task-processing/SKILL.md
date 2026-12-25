@@ -14,7 +14,8 @@ Do not add anything else to the result.
 
 ## The tools beside this skill
 
-A client starts the work with `analyze_text`. The program that runs you hands your result back with
+A client starts the work with `analyze_text`; `translate_text` starts a translation, which other
+skills cover. The program that runs you hands your result back with
 `submit_result`, or the reason for a failure with `report_failure`. A worker can claim a waiting task with
 `claim_work`, so that no other worker takes it. You call none of them; you only return the
 result.

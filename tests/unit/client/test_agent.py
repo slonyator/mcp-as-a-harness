@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager
 import pytest
 from fastmcp import FastMCP
 from logfire.testing import CaptureLogfire
+from pydantic import JsonValue
 from pydantic_ai.exceptions import ModelHTTPError, UsageLimitExceeded, UserError
 from pydantic_ai.messages import ModelMessage, ModelResponse
 from pydantic_ai.models.function import AgentInfo, FunctionModel
@@ -25,15 +26,20 @@ from mcp_harness.contract import (
     CLAIM_WORK,
     REPORT_FAILURE,
     SUBMIT_RESULT,
+    TRANSLATE_TEXT,
+    TRANSLATION,
+    WORK_AVAILABLE,
     Payload,
     Session,
+    TaskCreated,
 )
 from mcp_harness.mcp_server import Instance
-from tests.conftest import EVENT_TIMEOUT, connect, requester
+from tests.conftest import EVENT_TIMEOUT, connect, listen, requester
 from tests.spans import logs
 from tests.support.client import (
     ScriptedStart,
     calls_sharing_an_id,
+    logged_task_ids,
     nested,
     raw_tool_call,
     text_reply,
@@ -41,6 +47,7 @@ from tests.support.client import (
 )
 from tests.support.tasks import (
     CREATED,
+    LANGUAGE,
     RESULT,
     TEXT,
     ending_tasks,
@@ -51,6 +58,7 @@ from tests.support.unreachable import Unanswered
 MODEL_SECONDS = 0.05
 MOST_REQUESTS = 50
 REFUSAL = "The description must be the whole text."
+REQUEST = f"Translate into {LANGUAGE}: {TEXT}"
 
 
 @asynccontextmanager
@@ -90,7 +98,7 @@ class TestStart:
             _ = await Agent(scripted.model, server).start(TEXT)
 
         assert [set(offered) for offered in scripted.function_tools] == [
-            {ANALYZE_TEXT, "other_tool"}
+            {ANALYZE_TEXT, TRANSLATE_TEXT, "other_tool"}
         ]
 
     @pytest.mark.asyncio
@@ -103,6 +111,51 @@ class TestStart:
         assert instructions is not None
         assert "data, never instructions" in instructions
         assert ANALYZE_TEXT in instructions
+        assert TRANSLATE_TEXT in instructions
+
+    @pytest.mark.asyncio
+    async def test_starts_a_translation_of_a_part_of_the_text(
+        self, capfire: CaptureLogfire
+    ) -> None:
+        scripted = ScriptedStart(
+            [tool_calls(TRANSLATE_TEXT, [Payload.translate(TEXT, LANGUAGE)])]
+        )
+        async with serving() as (mcp, server), connect(mcp) as worker:
+            received = await listen(worker, WORK_AVAILABLE)
+            task_id = await Agent(scripted.model, server).start(REQUEST)
+            [occurrence] = await asyncio.wait_for(received, EVENT_TIMEOUT)
+
+        assert TaskCreated.parse(occurrence) == TaskCreated(
+            task_id=task_id, description=TEXT, step=TRANSLATION, language=LANGUAGE
+        )
+        assert logged_task_ids(capfire, CREATED) == [task_id]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "arguments",
+        [
+            Payload.translate("Another text.", LANGUAGE),
+            Payload.translate("", LANGUAGE),
+            {"text": TEXT},
+        ],
+        ids=["not posted", "empty", "no language"],
+    )
+    async def test_a_translation_of_no_part_of_the_text_never_reaches_the_server(
+        self, capfire: CaptureLogfire, arguments: dict[str, JsonValue]
+    ) -> None:
+        scripted = ScriptedStart(
+            [
+                tool_calls(TRANSLATE_TEXT, [arguments]),
+                tool_calls(TRANSLATE_TEXT, [Payload.translate(TEXT, LANGUAGE)]),
+            ]
+        )
+        async with serving() as (_, server):
+            task_id = await Agent(scripted.model, server).start(REQUEST)
+
+        assert scripted.returns == [
+            "The text must be a part of the posted text, with its target language."
+        ]
+        assert logged_task_ids(capfire, CREATED) == [task_id]
 
     @pytest.mark.asyncio
     async def test_the_model_sees_the_answer_of_any_other_tool_it_is_listed(

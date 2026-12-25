@@ -25,6 +25,7 @@ from mcp_harness.contract import (
     REPORT_FAILURE,
     SKILL_FILE,
     SUBMIT_RESULT,
+    TRANSLATE_TEXT,
     WORK_AVAILABLE,
     WORK_CANCELLED,
     WORK_COMPLETED,
@@ -52,8 +53,15 @@ from tests.support.lookups import (
     InjectedLookupError,
     LookupFaults,
 )
-from tests.support.server_agent import CONVERSATION_SKILL, TASK_SKILL, skill_uri
+from tests.support.server_agent import (
+    CONVERSATION_SKILL,
+    SKILL_NAMES,
+    TASK_SKILL,
+    skill_uri,
+)
 from tests.support.tasks import (
+    LISTED_TOOLS,
+    REQUESTER_TOOLS,
     RESULT,
     TEXT,
     TOOL_NAMES,
@@ -66,6 +74,7 @@ from tests.support.tasks import (
     hand_back_failure,
     only_ending,
     outcome_of,
+    plain_call,
     recording_server,
     settled,
     start_task,
@@ -87,10 +96,12 @@ OUTCOME_LOGS = (
 )
 
 
+STARTS_WORK: Final = ToolAnnotations(
+    read_only_hint=False, destructive_hint=False, open_world_hint=False
+)
 TOOL_ANNOTATIONS: Final = {
-    ANALYZE_TEXT: ToolAnnotations(
-        read_only_hint=False, destructive_hint=False, open_world_hint=False
-    ),
+    ANALYZE_TEXT: STARTS_WORK,
+    TRANSLATE_TEXT: STARTS_WORK,
     CLAIM_WORK: ToolAnnotations(
         read_only_hint=False,
         destructive_hint=False,
@@ -194,15 +205,12 @@ class TestCreate:
         async with requester(Instance.create()) as client:
             tools = await client.list_tools()
 
-        assert [tool.name for tool in tools] == [ANALYZE_TEXT]
+        assert [tool.name for tool in tools] == REQUESTER_TOOLS
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
         ("worker", "tools"),
-        [
-            (False, [ANALYZE_TEXT]),
-            (True, [ANALYZE_TEXT, CLAIM_WORK, SUBMIT_RESULT, REPORT_FAILURE]),
-        ],
+        [(False, REQUESTER_TOOLS), (True, LISTED_TOOLS)],
         ids=["no worker", "worker"],
     )
     async def test_logs_the_tools_it_lists_to_a_session(
@@ -837,14 +845,7 @@ class TestCreate:
         self, capfire: CaptureLogfire
     ) -> None:
         server = Instance.create(result_timeout_seconds=0.05)
-        plain = Client(FastMCPTransport(server), mode="legacy")
-        async with plain:
-            called = await asyncio.wait_for(
-                plain.call_tool(
-                    ANALYZE_TEXT, Payload.process(TEXT), raise_on_error=False
-                ),
-                EVENT_TIMEOUT,
-            )
+        called = await plain_call(server, ANALYZE_TEXT, Payload.process(TEXT))
 
         assert (called.is_error, text_of(called)) == (
             True,
@@ -939,15 +940,14 @@ class TestCreate:
         assert error_logs(caplog) == ["Error calling tool 'submit_result'"]
 
     @pytest.mark.asyncio
-    async def test_lists_both_skills_with_distinct_metadata(self) -> None:
+    async def test_lists_every_skill_with_distinct_metadata(self) -> None:
         client = skills_client()
         async with client:
             skills = await client.list_skills()
 
         listed = {skill.uri: skill.frontmatter for skill in skills}
         assert {uri: frontmatter.name for uri, frontmatter in listed.items()} == {
-            skill_uri(TASK_SKILL): TASK_SKILL,
-            skill_uri(CONVERSATION_SKILL): CONVERSATION_SKILL,
+            skill_uri(name): name for name in SKILL_NAMES
         }
         descriptions = [frontmatter.description for frontmatter in listed.values()]
         assert all(descriptions)

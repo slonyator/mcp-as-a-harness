@@ -1,5 +1,6 @@
 """Process one created task with a selected skill and hand its outcome back."""
 
+import json
 import uuid
 from functools import partial
 from typing import Final, final
@@ -15,6 +16,7 @@ from pydantic_ai import Agent, AgentRunResult, ToolOutput
 from pydantic_ai.models import Model
 
 from mcp_harness.contract import (
+    STEPS,
     WORK_AVAILABLE,
     Delivery,
     Instructions,
@@ -22,6 +24,7 @@ from mcp_harness.contract import (
     TaskClaim,
     TaskCreated,
     TaskResult,
+    Translation,
 )
 
 TASK_ERRORS: Final = (RuntimeError, ValueError, FastMCPError)
@@ -65,8 +68,9 @@ _SELECTION_POLICY: Final = (
 class Worker:
     """Runs a model over a task under a fixed host policy.
 
-    One agent runs twice for a task: it selects the skill from the metadata the
-    server lists, then processes the task with that skill's guidance.
+    One agent selects a skill from the server's metadata and processes the
+    task with that skill's guidance. Translation steps use the skill named
+    by the step and skip selection.
     """
 
     def __init__(
@@ -119,7 +123,10 @@ class Worker:
         self._report(delivery, task_id)
 
     async def _hand_back[TransportT: ClientTransport](
-        self, client: Client[TransportT], task_id: str, outcome: TaskResult | str
+        self,
+        client: Client[TransportT],
+        task_id: str,
+        outcome: TaskResult | Translation | str,
     ) -> Delivery:
         if isinstance(outcome, str):
             return await Delivery.fail(
@@ -178,7 +185,7 @@ class Worker:
         session: Session[TransportT],
         occurrence: EventOccurrence,
         task_id: str,
-    ) -> TaskResult | str:
+    ) -> TaskResult | Translation | str:
         try:
             created = TaskCreated.parse(occurrence)
             logfire.info(
@@ -187,7 +194,7 @@ class Worker:
                 task_id=task_id,
             )
             skills = await session.call(self._listed)
-            uri = await self._select(skills, created.description, task_id)
+            uri = await self._skill(skills, created, task_id)
             body = Instructions.read(await session.call(partial(self._read, uri=uri)))
             logfire.info(
                 "skill loaded {skill_uri} for {task_id}",
@@ -195,19 +202,26 @@ class Worker:
                 skill_server=self._server,
                 task_id=task_id,
             )
+            guidance = f"{_HOST_POLICY}\n\nServer: {self._server}\nURI: {uri}\n\n{body}"
             with logfire.span("agent run {task_id}", task_id=task_id):
-                run = await self._agent.run(
-                    created.description,
-                    output_type=TaskResult,
-                    instructions=(
-                        f"{_HOST_POLICY}\n\n"
-                        f"Server: {self._server}\nURI: {uri}\n\n{body}"
-                    ),
-                )
+                return await self._answer(created, guidance)
         except TASK_ERRORS as error:
             logfire.exception("task failed {task_id}", task_id=task_id)
             return str(error) or type(error).__name__
-        return run.output
+
+    async def _answer(
+        self, created: TaskCreated, guidance: str
+    ) -> TaskResult | Translation:
+        prompt = self._prompt(created)
+        if created.step is None:
+            run = await self._agent.run(
+                prompt, output_type=TaskResult, instructions=guidance
+            )
+            return run.output
+        translated = await self._agent.run(
+            prompt, output_type=Translation, instructions=guidance
+        )
+        return translated.output
 
     @staticmethod
     async def _listed[TransportT: ClientTransport](
@@ -220,6 +234,29 @@ class Worker:
         client: Client[TransportT], uri: str
     ) -> Skill:
         return await client.read_skill(uri)
+
+    @staticmethod
+    def _prompt(created: TaskCreated) -> str:
+        if created.step is None:
+            return created.description
+        fields = {"language": created.language, "text": created.description}
+        if created.draft is not None:
+            fields["draft"] = created.draft
+        return json.dumps(fields, ensure_ascii=False)
+
+    async def _skill(
+        self, skills: list[MCPSkill], created: TaskCreated, task_id: str
+    ) -> str:
+        if created.step is None:
+            selectable = [
+                skill for skill in skills if skill.frontmatter.name not in STEPS
+            ]
+            return await self._select(selectable, created.description, task_id)
+        for skill in skills:
+            if skill.frontmatter.name == created.step:
+                return skill.uri
+        msg = f"the MCP server lists no skill for the step {created.step}"
+        raise ValueError(msg)
 
     async def _select(
         self, skills: list[MCPSkill], description: str, task_id: str
