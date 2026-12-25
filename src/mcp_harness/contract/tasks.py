@@ -154,6 +154,7 @@ class Refusal(StrEnum):
     CLAIMED_BY_ANOTHER = "claimed by another worker"
     ANONYMOUS = "missing a worker id"
     EXCLUDED = "not open to this worker"
+    MISMATCHED = "waiting for another kind of result"
 
     def text(self, task_id: str) -> str:
         """Build the tool error text that refuses a hand-back of `task_id`."""

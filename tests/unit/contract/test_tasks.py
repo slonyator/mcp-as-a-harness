@@ -290,6 +290,10 @@ class TestText:
             (Refusal.CLAIMED_BY_ANOTHER, "task a1 is claimed by another worker"),
             (Refusal.ANONYMOUS, "task a1 is missing a worker id"),
             (Refusal.EXCLUDED, "task a1 is not open to this worker"),
+            (
+                Refusal.MISMATCHED,
+                "task a1 is waiting for another kind of result",
+            ),
         ],
     )
     def test_names_the_task_and_the_reason(self, refusal: Refusal, text: str) -> None:

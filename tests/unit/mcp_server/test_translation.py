@@ -12,7 +12,9 @@ from mcp_harness.contract import (
     TRANSLATE_TEXT,
     TRANSLATION,
     WORK_AVAILABLE,
+    Delivery,
     Payload,
+    Refusal,
     TaskCreated,
 )
 from mcp_harness.mcp_server import Instance
@@ -167,14 +169,17 @@ class TestAdd:
         ) as client:
             task = await start_translation(client)
             await wait_created(capfire, task.task_id)
-            wrong = await hand_back(client, task.task_id, RESULT, claimant=TRANSLATOR)
-            right = await hand_back(client, task.task_id, DRAFT, claimant=TRANSLATOR)
+            wrong = await Delivery.complete(
+                client, task.task_id, TRANSLATOR, RESULT, seconds=EVENT_TIMEOUT
+            )
+            right = await Delivery.complete(
+                client, task.task_id, TRANSLATOR, DRAFT, seconds=EVENT_TIMEOUT
+            )
 
-        assert (wrong.is_error, text_of(wrong)) == (
-            True,
-            f"task {task.task_id} takes another kind of result",
+        assert wrong == Delivery(
+            outcome="refused", reason=Refusal.MISMATCHED.text(task.task_id)
         )
-        assert right.is_error is False
+        assert right == Delivery(outcome="accepted")
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("failing", [TRANSLATION, PROOFREADING])
