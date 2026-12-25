@@ -317,6 +317,21 @@ class Payload:
 
 
 @final
+class StepId:
+    """The ids of the work of a translation's steps."""
+
+    @staticmethod
+    def proofreading(task_id: str) -> str:
+        """The id of the proofreading of the translation `task_id`."""
+        return f"{task_id}:{PROOFREADING}"
+
+    @staticmethod
+    def parent(work_id: str) -> str:
+        """The id of the translation that `work_id` belongs to, or `work_id`."""
+        return work_id.removesuffix(f":{PROOFREADING}")
+
+
+@final
 class Instructions:
     """The instructions of a skill."""
 

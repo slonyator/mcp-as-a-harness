@@ -28,6 +28,7 @@ from mcp_harness.contract import (
     Payload,
     Refusal,
     Step,
+    StepId,
     Subscription,
     TaskCancelled,
     TaskClaim,
@@ -447,6 +448,19 @@ class TestParse:
 
         with pytest.raises(ValidationError):
             _ = payload_type.parse(occurrence)
+
+
+class TestProofreading:
+    def test_names_the_proofreading_after_its_translation(self) -> None:
+        assert StepId.proofreading("abc") == "abc:proofreading"
+
+
+class TestParent:
+    def test_names_the_translation_of_a_proofreading(self) -> None:
+        assert StepId.parent("abc:proofreading") == "abc"
+
+    def test_leaves_the_id_of_a_translation_as_it_is(self) -> None:
+        assert StepId.parent("abc") == "abc"
 
 
 class TestRead:
