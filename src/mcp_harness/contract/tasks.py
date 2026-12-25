@@ -16,7 +16,6 @@ from pydantic import (
     Field,
     JsonValue,
     StringConstraints,
-    model_serializer,
     model_validator,
 )
 
@@ -176,6 +175,10 @@ class Refusal(StrEnum):
         return f"task {task_id} is {reason}"
 
 
+def _is_absent(value: str | None) -> bool:
+    return value is None
+
+
 class TaskCreated(BaseModel):
     """A task was created; it carries what the event agent needs to process it.
 
@@ -186,9 +189,9 @@ class TaskCreated(BaseModel):
 
     task_id: str
     description: NonEmptyStr
-    step: Step | None = None
-    language: NonEmptyStr | None = None
-    draft: NonEmptyStr | None = None
+    step: Annotated[Step | None, Field(exclude_if=_is_absent)] = None
+    language: Annotated[NonEmptyStr | None, Field(exclude_if=_is_absent)] = None
+    draft: Annotated[NonEmptyStr | None, Field(exclude_if=_is_absent)] = None
 
     @model_validator(mode="after")
     def _a_step_carries_its_input(self) -> Self:
@@ -199,17 +202,6 @@ class TaskCreated(BaseModel):
             msg = "proofreading carries the draft"
             raise ValueError(msg)
         return self
-
-    @model_serializer(mode="plain")
-    def _without_absent_fields(self) -> dict[str, JsonValue]:
-        fields: dict[str, JsonValue] = {
-            "task_id": self.task_id,
-            "description": self.description,
-            "step": self.step,
-            "language": self.language,
-            "draft": self.draft,
-        }
-        return {name: value for name, value in fields.items() if value is not None}
 
     @classmethod
     def parse(cls, occurrence: EventOccurrence) -> Self:

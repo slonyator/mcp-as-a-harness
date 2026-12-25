@@ -8,7 +8,7 @@ from fastmcp import FastMCP
 from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
 from fastmcp.skills import Skill
 from fastmcp.tools import Tool, ToolResult
-from fastmcp_events import EventOccurrence, EventsExtension
+from fastmcp_events import EventOccurrence, EventsExtension, models
 from fastmcp_tasks.client import ToolTask
 from mcp.types import CallToolRequestParams, ListToolsRequest
 from pydantic import BaseModel, JsonValue, ValidationError
@@ -80,6 +80,15 @@ class EmptyDescription(BaseModel):
 class RawResult(BaseModel):
     summary: str
     keywords: list[str]
+
+
+class Schema(BaseModel):
+    properties: dict[str, dict[str, JsonValue]]
+    required: list[str]
+
+
+class Listed(BaseModel):
+    payload_schema: Schema
 
 
 async def emit_and_receive(payload: BaseModel, event_type: str) -> EventOccurrence:
@@ -335,6 +344,33 @@ class TestClaim:
 
 
 class TestParse:
+    @pytest.mark.asyncio
+    async def test_the_listed_payload_schema_names_its_fields(self) -> None:
+        server: FastMCP[None] = FastMCP("events")
+        events = EventsExtension()
+        server.add_extension(events)
+        _ = events.event(WORK_AVAILABLE)(TaskCreated)
+        async with connect(server) as client:
+            listed = await client.session.send_request(
+                models.ListEventsRequest(params=models.ListEventsParams()),
+                models.ListEventsResult,
+            )
+
+        [event] = [each for each in listed.events if each.name == WORK_AVAILABLE]
+        raw = event.model_dump_json(include={"payload_schema"})
+        schema = Listed.model_validate_json(raw).payload_schema
+        properties = schema.properties
+        assert sorted(properties) == [
+            "description",
+            "draft",
+            "language",
+            "step",
+            "task_id",
+        ]
+        assert schema.required == ["task_id", "description"]
+        assert properties["task_id"]["type"] == "string"
+        assert properties["description"]["type"] == "string"
+
     @pytest.mark.asyncio
     async def test_a_created_task_carries_its_id_and_description(self) -> None:
         occurrence = await emit_and_receive(
