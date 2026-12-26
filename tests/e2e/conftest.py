@@ -43,7 +43,7 @@ def stack(profiles: tuple[str, ...]) -> Iterator[Stack]:
     try:
         LOGGER.info("compose project %s starting %s", project, timestamp())
         _ = compose(running, "up", "--build", "-d")
-        _ = wait_for_log(running, "server-agent", SUBSCRIBED, STARTUP_TIMEOUT)
+        _ = wait_for_log(running, "worker-agent-1", SUBSCRIBED, STARTUP_TIMEOUT)
         for added in profiles:
             _ = wait_for_log(running, added, SUBSCRIBED, STARTUP_TIMEOUT)
         _ = wait_for_log(running, "client-agent", "Uvicorn running on", STARTUP_TIMEOUT)

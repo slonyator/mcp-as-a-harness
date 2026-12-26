@@ -15,13 +15,20 @@ from mcp_harness.server_agent.tasks import Worker
 
 
 def main() -> None:
-    """Configure telemetry, validate the environment and run the listener."""
-    service = telemetry.Service("server-agent")
+    """Configure telemetry, validate the environment and run the listener.
+
+    A worker id names the Logfire service and the agent and starts the claimant, so
+    each of several event agents is told apart in a trace.
+    """
+    worker_id = Settings.identify(os.environ)
+    service = telemetry.Service(worker_id or "server-agent")
     service.configure()
     logfire.instrument_pydantic_ai()
     try:
         settings = Settings.load(os.environ)
-        worker = Worker(settings.model, server=settings.mcp_url)
+        worker = Worker(
+            settings.model, server=settings.mcp_url, name=settings.worker_id
+        )
     except (InvalidError, UserError) as error:
         raise SystemExit(str(error)) from error
 

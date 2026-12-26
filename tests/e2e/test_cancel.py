@@ -25,17 +25,17 @@ LOGGER = logging.getLogger(__name__)
 
 def start_worker(stack: Stack) -> Lifetime:
     """Start the event agent and wait for this lifetime's subscription."""
-    _ = compose(stack, "start", "server-agent")
-    lifetime = service_lifetime(stack, "server-agent")
+    _ = compose(stack, "start", "worker-agent-1")
+    lifetime = service_lifetime(stack, "worker-agent-1")
     LOGGER.info("project=%s after start %s", stack.project, lifetime)
     _ = wait_for_log(
-        stack, "server-agent", SUBSCRIBED, STARTUP_TIMEOUT, since=lifetime.start
+        stack, "worker-agent-1", SUBSCRIBED, STARTUP_TIMEOUT, since=lifetime.start
     )
     return lifetime
 
 
 async def test_task_cancelled_while_event_agent_is_stopped(stack: Stack) -> None:
-    original = await asyncio.to_thread(service_lifetime, stack, "server-agent")
+    original = await asyncio.to_thread(service_lifetime, stack, "worker-agent-1")
     try:
         _initial_stop: dict[str, str] = await asyncio.to_thread(
             end_lifetimes, stack, "stop", original
@@ -61,5 +61,5 @@ async def test_task_cancelled_while_event_agent_is_stopped(stack: Stack) -> None
     assert f"task claimed {streamed.task_id}" not in server_logs
     assert (
         f"event received work.available {streamed.task_id}"
-        not in stopped["server-agent"]
+        not in stopped["worker-agent-1"]
     )

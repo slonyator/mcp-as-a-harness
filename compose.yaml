@@ -1,5 +1,19 @@
-# Three services on one network. Copy .env.example to .env first.
+# Four services on one network: the MCP server, the client agent and two event
+# agents. Copy .env.example to .env first.
 name: mcp-harness
+
+x-worker-agent: &worker-agent
+  build:
+    context: .
+    dockerfile: docker/server-agent/Dockerfile
+  env_file: .env
+  depends_on:
+    mcp-server:
+      condition: service_healthy
+  restart: on-failure
+  init: true
+  networks: [harness]
+
 services:
   mcp-server:
     build:
@@ -56,21 +70,17 @@ services:
     init: true
     networks: [harness]
 
-  server-agent:
-    build:
-      context: .
-      dockerfile: docker/server-agent/Dockerfile
-    env_file: .env
+  worker-agent-1:
+    <<: *worker-agent
     environment:
       MCP_URL: http://mcp-server:8000/mcp
-    depends_on:
-      mcp-server:
-        condition: service_healthy
-    deploy:
-      replicas: 2
-    restart: on-failure
-    init: true
-    networks: [harness]
+      WORKER_ID: worker-agent-1
+
+  worker-agent-2:
+    <<: *worker-agent
+    environment:
+      MCP_URL: http://mcp-server:8000/mcp
+      WORKER_ID: worker-agent-2
 
 networks:
   harness: {}
