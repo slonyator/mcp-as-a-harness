@@ -10,21 +10,24 @@ import re
 from tests.lint.conftest import REPO_ROOT
 
 _SERVICE = re.compile(r"^ {2}(\S+):$")
-_WORKER_ID = re.compile(r"^ {6}WORKER_ID: (\S+)$")
+_SECTION = re.compile(r"^ {4}(\S+):")
+_WORKER_ID = re.compile(r"""^ {6}WORKER_ID: (["']?)([^\s"']+)\1$""")
 
 
 class ComposeWorkerIds:
-    """The worker id each service of a Compose file sets."""
+    """The worker id each service of a Compose file sets in its environment."""
 
     @staticmethod
     def by_service(compose: str) -> dict[str, str]:
         ids: dict[str, str] = {}
-        service = ""
+        service = section = ""
         for line in compose.splitlines():
             if named := _SERVICE.match(line):
-                service = named.group(1)
-            elif worker_id := _WORKER_ID.match(line):
-                ids[service] = worker_id.group(1)
+                service, section = named.group(1), ""
+            elif opened := _SECTION.match(line):
+                section = opened.group(1)
+            elif section == "environment" and (worker_id := _WORKER_ID.match(line)):
+                ids[service] = worker_id.group(2)
         return ids
 
 
@@ -54,3 +57,28 @@ class TestComposeWorkerIds:
         )
 
         assert ComposeWorkerIds.by_service(compose) == {"a": "one", "c": "two"}
+
+    def test_ignores_an_id_outside_the_environment(self) -> None:
+        compose = (
+            "services:\n"
+            "  a:\n"
+            "    environment:\n"
+            "      MODEL: test\n"
+            "    labels:\n"
+            "      WORKER_ID: one\n"
+        )
+
+        assert ComposeWorkerIds.by_service(compose) == {}
+
+    def test_reads_a_quoted_id(self) -> None:
+        compose = (
+            "services:\n"
+            "  a:\n"
+            "    environment:\n"
+            '      WORKER_ID: "one"\n'
+            "  b:\n"
+            "    environment:\n"
+            "      WORKER_ID: 'two'\n"
+        )
+
+        assert ComposeWorkerIds.by_service(compose) == {"a": "one", "b": "two"}
