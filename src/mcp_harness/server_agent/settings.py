@@ -7,6 +7,7 @@ from typing import Final, Self
 MODEL_VAR: Final = "MODEL"
 MCP_URL_VAR: Final = "MCP_URL"
 ATTEMPTS_VAR: Final = "CONNECT_ATTEMPTS"
+WORKER_ID_VAR: Final = "WORKER_ID"
 DEFAULT_MCP_URL: Final = "http://127.0.0.1:8000/mcp"
 DEFAULT_ATTEMPTS: Final = 20
 
@@ -22,6 +23,7 @@ class Settings:
     model: str
     mcp_url: str
     connect_attempts: int
+    worker_id: str | None
 
     @classmethod
     def load(cls, environ: Mapping[str, str]) -> Self:
@@ -34,6 +36,7 @@ class Settings:
             model=model,
             mcp_url=environ.get(MCP_URL_VAR, DEFAULT_MCP_URL),
             connect_attempts=cls._attempts(environ.get(ATTEMPTS_VAR)),
+            worker_id=environ.get(WORKER_ID_VAR, "").strip() or None,
         )
 
     @staticmethod

@@ -15,6 +15,7 @@ class TestLoad:
             model="openai:gpt-test",
             mcp_url="http://127.0.0.1:8000/mcp",
             connect_attempts=20,
+            worker_id=None,
         )
 
     def test_explicit_values(self) -> None:
@@ -23,13 +24,20 @@ class TestLoad:
                 "MODEL": "anthropic:claude-test",
                 "MCP_URL": "http://mcp-server:8000/mcp",
                 "CONNECT_ATTEMPTS": "3",
+                "WORKER_ID": " worker-agent-1 ",
             }
         )
         assert settings == Settings(
             model="anthropic:claude-test",
             mcp_url="http://mcp-server:8000/mcp",
             connect_attempts=3,
+            worker_id="worker-agent-1",
         )
+
+    @pytest.mark.parametrize("value", ["", "   "])
+    def test_a_blank_worker_id_is_none(self, value: str) -> None:
+        settings = Settings.load({"MODEL": "test", "WORKER_ID": value})
+        assert settings.worker_id is None
 
     @pytest.mark.parametrize("value", [None, "", "   "])
     def test_missing_model_is_an_error(self, value: str | None) -> None:
