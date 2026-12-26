@@ -116,7 +116,7 @@ Copy `.env.example` to `.env` (git-ignored). Never commit keys.
 ```sh
 cp .env.example .env
 # Set MODEL and the matching provider key in .env
-docker compose up --build -d
+docker compose up --build -d --remove-orphans
 docker compose logs -f worker-agent-1  # wait for "subscribed to work.available", then press Ctrl-C
 # Any MCP client can now call analyze_text at http://127.0.0.1:8000/mcp
 curl -N http://127.0.0.1:8001/events   # keep open to watch results
