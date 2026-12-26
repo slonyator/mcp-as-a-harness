@@ -108,7 +108,7 @@ Copy `.env.example` to `.env` (git-ignored). Never commit keys.
 | `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` | Key for the chosen provider. |
 | `LOGFIRE_TOKEN` | Optional. Sends traces to Logfire when set. A deployment supplies a project write token through its secret store. |
 | `CONNECT_ATTEMPTS` | Connection attempts, 1 s apart: at startup, and for each reconnect after the MCP server was lost. Also bounds how long the client follows a Task through an unresponsive server. Default 20. Leave unset rather than empty. |
-| `WORKER_ID` | Optional. Names one event agent as its Logfire service, its agent and its claimant. Compose sets it to `worker-agent-1` and `worker-agent-2`. Unset, the service is `server-agent`, the agent `worker-agent` and the claimant a random ID. |
+| `WORKER_ID` | Optional. Names one event agent as its Logfire service and its agent, and starts its claimant, which ends in a random suffix. Compose sets it to `worker-agent-1` and `worker-agent-2`. Unset, the service is `server-agent`, the agent `worker-agent` and the claimant a random ID. |
 | `RESULT_TIMEOUT_SECONDS` | How long the MCP server waits for a hand-back. Default 300 seconds. Accepted values are positive and below 900 seconds. Blank means the default. The MCP Task completes with an error result on timeout and the client reports it as `failed` with an `error`. |
 
 ## Run

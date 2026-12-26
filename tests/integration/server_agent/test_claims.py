@@ -82,10 +82,14 @@ async def serving(app: ASGIApp | None = None) -> AsyncGenerator[RestartableMcpSe
 
 
 @pytest.mark.usefixtures("instrumented")
+@pytest.mark.parametrize(
+    "names",
+    [["worker-agent-1", "worker-agent-2"], ["worker-agent-1", "worker-agent-1"]],
+    ids=["two names", "one name twice"],
+)
 async def test_named_workers_claim_and_run_their_agents_under_their_names(
-    capfire: CaptureLogfire,
+    capfire: CaptureLogfire, names: list[str]
 ) -> None:
-    names = ["worker-agent-1", "worker-agent-2"]
     model = HeldModel(stage="selection")
     first, second = (
         Worker(FunctionModel(model), server=SERVER, name=name) for name in names
@@ -107,10 +111,14 @@ async def test_named_workers_claim_and_run_their_agents_under_their_names(
     [granted] = [str(claimant) for claimant in claimants(capfire, CLAIMED)]
     [refused] = [str(claimant) for claimant in claimants(capfire, REFUSED)]
     [skipped] = logs(capfire, SKIPPED)
-    assert sorted([granted, refused]) == names
+    assert model.runs["First."] == 1
+    assert granted != refused
+    winner, loser = sorted(names, key=granted.startswith, reverse=True)
+    assert granted.startswith(f"{winner}-")
+    assert refused.startswith(f"{loser}-")
     assert attributes(skipped)["claimant"] == refused
     assert {span.name for span in finished(capfire, "invoke_agent ")} == {
-        f"invoke_agent {granted}"
+        f"invoke_agent {winner}"
     }
 
 

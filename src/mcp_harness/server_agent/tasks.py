@@ -83,14 +83,16 @@ class Worker:
     ) -> None:
         """Wrap the one agent that selects a skill and then returns a result.
 
-        A worker given a `name` runs its agent and claims under it. Without
-        one the agent is `worker-agent` and the claimant an id of its own, so
-        that two unnamed workers stay two claimants.
+        A worker given a `name` runs its agent under it and claims under an
+        id that starts with it; without one the agent is `worker-agent`. The
+        claimant is unique to this worker either way, so that two workers of
+        one name stay two claimants and the server grants a task to one.
         """
         self._agent = Agent(model, name=name or "worker-agent")
         self._server = server
         self._call_seconds = call_seconds
-        self._claimant = name or str(uuid.uuid4())
+        unique = uuid.uuid4()
+        self._claimant = str(unique) if name is None else f"{name}-{unique.hex[:8]}"
 
     async def process[TransportT: ClientTransport](
         self, session: Session[TransportT], occurrence: EventOccurrence

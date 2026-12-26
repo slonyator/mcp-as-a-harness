@@ -17,7 +17,7 @@ from mcp_harness.server_agent.tasks import Worker
 def main() -> None:
     """Configure telemetry, validate the environment and run the listener.
 
-    A worker id names the Logfire service, the agent and the claimant, so
+    A worker id names the Logfire service and the agent and starts the claimant, so
     each of several event agents is told apart in a trace.
     """
     worker_id = Settings.identify(os.environ)

@@ -304,18 +304,28 @@ class TestProcess:
         assert attribute(run, "task_id") == task_id
 
     @pytest.mark.asyncio
-    async def test_a_named_worker_claims_under_its_name(
+    async def test_workers_of_one_name_claim_under_ids_of_their_own_that_carry_it(
         self, capfire: CaptureLogfire
     ) -> None:
-        worker = Worker(
-            FunctionModel(RecordingModel()), server=SERVER, name="worker-agent-1"
-        )
+        workers = [
+            Worker(
+                FunctionModel(RecordingModel()), server=SERVER, name="worker-agent-1"
+            )
+            for _ in range(2)
+        ]
         async with connected(server()) as (client, session):
-            [(occurrence, task)] = await created_occurrences(client, ["Named."])
-            await worker.process(session, occurrence)
-            _ = await ended(task)
-        [claimed] = logs(capfire, "task claimed {task_id}")
-        assert attribute(claimed, "claimant") == "worker-agent-1"
+            occurrences = await created_occurrences(client, ["First.", "Second."])
+            for (occurrence, _), worker in zip(occurrences, workers, strict=True):
+                await worker.process(session, occurrence)
+            for _, task in occurrences:
+                _ = await ended(task)
+        first, second = (
+            str(attribute(claimed, "claimant"))
+            for claimed in logs(capfire, "task claimed {task_id}")
+        )
+        assert first != second
+        assert first.startswith("worker-agent-1-")
+        assert second.startswith("worker-agent-1-")
 
     @pytest.mark.asyncio
     async def test_an_unnamed_worker_claims_under_an_id_of_its_own(
