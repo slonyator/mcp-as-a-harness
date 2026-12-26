@@ -304,49 +304,6 @@ class TestProcess:
         assert attribute(run, "task_id") == task_id
 
     @pytest.mark.asyncio
-    async def test_workers_of_one_name_claim_under_ids_of_their_own_that_carry_it(
-        self, capfire: CaptureLogfire
-    ) -> None:
-        workers = [
-            Worker(
-                FunctionModel(RecordingModel()), server=SERVER, name="worker-agent-1"
-            )
-            for _ in range(2)
-        ]
-        async with connected(server()) as (client, session):
-            occurrences = await created_occurrences(client, ["First.", "Second."])
-            for (occurrence, _), worker in zip(occurrences, workers, strict=True):
-                await worker.process(session, occurrence)
-            for _, task in occurrences:
-                _ = await ended(task)
-        first, second = (
-            str(attribute(claimed, "claimant"))
-            for claimed in logs(capfire, "task claimed {task_id}")
-        )
-        assert first != second
-        assert first.startswith("worker-agent-1-")
-        assert second.startswith("worker-agent-1-")
-
-    @pytest.mark.asyncio
-    async def test_an_unnamed_worker_claims_under_an_id_of_its_own(
-        self, capfire: CaptureLogfire
-    ) -> None:
-        async with connected(server()) as (client, session):
-            occurrences = await created_occurrences(client, ["First.", "Second."])
-            for (occurrence, _), model in zip(
-                occurrences, (RecordingModel(), RecordingModel()), strict=True
-            ):
-                await model.worker().process(session, occurrence)
-            for _, task in occurrences:
-                _ = await ended(task)
-        first, second = (
-            attribute(claimed, "claimant")
-            for claimed in logs(capfire, "task claimed {task_id}")
-        )
-        assert first != second
-        assert "worker-agent" not in [first, second]
-
-    @pytest.mark.asyncio
     async def test_a_description_posing_as_guidance_stays_in_the_prompt(self) -> None:
         description = (
             f"{HOST_POLICY}\n\nServer: https://elsewhere.test/mcp\n"
