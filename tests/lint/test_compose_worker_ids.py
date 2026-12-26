@@ -5,59 +5,48 @@ two services sets it to its service name; a copied service that keeps the
 other's id fails this gate.
 """
 
-import re
-
-import pytest
+import yaml
+from pydantic import BaseModel
 
 from tests.lint.conftest import REPO_ROOT
 
-_SERVICE = re.compile(r"^ {2}(\S+):$")
-_SECTION = re.compile(r"^ {4}(\S+):")
-_WORKER_ID = re.compile(r"""^ {6}WORKER_ID: (["']?)([^\s"']+)\1$""")
+_VARIABLE = "WORKER_ID"
 
 
-class ComposeWorkerIds:
-    """The worker id each service of a Compose file sets in its environment.
+class Service(BaseModel):
+    """The environment of one Compose service, in its mapping or its list form."""
 
-    The file is scanned by line, not parsed, so the scan fails closed: every
-    mention of the variable must be an id it attributed to a service.
-    """
+    environment: dict[str, str | int | float | bool | None] | list[str] = {}
 
-    @staticmethod
-    def by_service(compose: str) -> dict[str, str]:
-        """Map each service to its worker id.
+    def variables(self) -> dict[str, str]:
+        if isinstance(self.environment, list):
+            pairs = (entry.partition("=") for entry in self.environment)
+            return {name: value for name, _, value in pairs}
+        return {name: str(value) for name, value in self.environment.items()}
 
-        Raises:
-            ValueError: The file mentions the variable somewhere the scan
-                could not attribute to one service's environment.
-        """
-        ids = ComposeWorkerIds.scanned(compose)
-        mentions = compose.count("WORKER_ID")
-        if mentions != len(ids):
-            noun = "worker id" if mentions == 1 else "worker ids"
-            msg = f"{mentions} {noun} mentioned, {len(ids)} read from an environment"
-            raise ValueError(msg)
-        return ids
 
-    @staticmethod
-    def scanned(compose: str) -> dict[str, str]:
-        ids: dict[str, str] = {}
-        service = section = ""
-        for line in compose.splitlines():
-            if named := _SERVICE.match(line):
-                service, section = named.group(1), ""
-            elif opened := _SECTION.match(line):
-                section = opened.group(1)
-            elif section == "environment" and (worker_id := _WORKER_ID.match(line)):
-                ids[service] = worker_id.group(2)
-        return ids
+class Compose(BaseModel):
+    """The services of a Compose file, with its YAML aliases resolved."""
+
+    services: dict[str, Service]
+
+    @classmethod
+    def parse(cls, compose: str) -> Compose:
+        return cls.model_validate(yaml.safe_load(compose))
+
+    def worker_ids(self) -> dict[str, str]:
+        return {
+            name: variables[_VARIABLE]
+            for name, service in self.services.items()
+            if _VARIABLE in (variables := service.variables())
+        }
 
 
 class TestComposeWorkerIds:
     def test_each_event_agent_is_named_after_its_service(self) -> None:
         compose = (REPO_ROOT / "compose.yaml").read_text(encoding="utf-8")
 
-        ids = ComposeWorkerIds.by_service(compose)
+        ids = Compose.parse(compose).worker_ids()
 
         assert ids == {
             "worker-agent-1": "worker-agent-1",
@@ -73,49 +62,41 @@ class TestComposeWorkerIds:
             "  b:\n"
             "    environment:\n"
             "      MODEL: test\n"
-            "  c:\n"
-            "    environment:\n"
-            "      WORKER_ID: two\n"
-        )
-
-        assert ComposeWorkerIds.by_service(compose) == {"a": "one", "c": "two"}
-
-    def test_rejects_an_id_outside_the_environment(self) -> None:
-        compose = (
-            "services:\n"
-            "  a:\n"
-            "    environment:\n"
-            "      MODEL: test\n"
             "    labels:\n"
-            "      WORKER_ID: one\n"
+            "      WORKER_ID: three\n"
+            "  c: # a comment\n"
+            "    environment:\n"
+            '      WORKER_ID: "two"\n'
+            "  d:\n"
+            "    environment:\n"
+            "      - WORKER_ID=four\n"
         )
 
-        with pytest.raises(ValueError, match="1 worker id"):
-            _ = ComposeWorkerIds.by_service(compose)
+        assert Compose.parse(compose).worker_ids() == {
+            "a": "one",
+            "c": "two",
+            "d": "four",
+        }
 
-    def test_rejects_an_id_under_a_service_header_it_cannot_read(self) -> None:
+    def test_reads_an_id_a_service_takes_from_an_alias(self) -> None:
         compose = (
             "services:\n"
             "  a:\n"
-            "    environment:\n"
+            "    environment: &named\n"
             "      WORKER_ID: one\n"
-            "  b: # a copy of a\n"
-            "    environment:\n"
-            "      WORKER_ID: one\n"
-        )
-
-        with pytest.raises(ValueError, match="2 worker ids"):
-            _ = ComposeWorkerIds.by_service(compose)
-
-    def test_reads_a_quoted_id(self) -> None:
-        compose = (
-            "services:\n"
-            "  a:\n"
-            "    environment:\n"
-            '      WORKER_ID: "one"\n'
             "  b:\n"
-            "    environment:\n"
-            "      WORKER_ID: 'two'\n"
+            "    environment: *named\n"
+            "  c:\n"
+            "    <<: &whole\n"
+            "      environment:\n"
+            "        WORKER_ID: two\n"
+            "  d:\n"
+            "    <<: *whole\n"
         )
 
-        assert ComposeWorkerIds.by_service(compose) == {"a": "one", "b": "two"}
+        assert Compose.parse(compose).worker_ids() == {
+            "a": "one",
+            "b": "one",
+            "c": "two",
+            "d": "two",
+        }
