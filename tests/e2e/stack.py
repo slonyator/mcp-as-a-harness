@@ -16,8 +16,8 @@ import pytest
 ROOT: Final = Path(__file__).resolve().parents[2]
 OVERRIDE: Final = Path(__file__).with_name("compose.override.yaml")
 LOGGER = logging.getLogger(__name__)
-SERVICES: Final = ("mcp-server", "server-agent", "client-agent")
-SECOND_EVENT_AGENT: Final = "second-server-agent"
+SERVICES: Final = ("mcp-server", "worker-agent-1", "client-agent")
+SECOND_EVENT_AGENT: Final = "worker-agent-2"
 SUBSCRIBED: Final = r"subscribed to work\.available"
 POLL_SECONDS: Final = 1.0
 STOP_GRACE_SECONDS: Final = "10"

@@ -28,15 +28,15 @@ def restart_services(
 ) -> dict[str, Lifetime]:
     """Restart the MCP services and establish readiness in the new lifetime."""
     _ = end_lifetimes(
-        stack, "restart", original["mcp-server"], original["server-agent"]
+        stack, "restart", original["mcp-server"], original["worker-agent-1"]
     )
     current = {service: service_lifetime(stack, service) for service in SERVICES}
     _ = wait_for_log(
         stack,
-        "server-agent",
+        "worker-agent-1",
         SUBSCRIBED,
         STARTUP_TIMEOUT,
-        since=current["server-agent"].start,
+        since=current["worker-agent-1"].start,
     )
     for lifetime in current.values():
         LOGGER.info("project=%s after restart %s", stack.project, lifetime)
@@ -59,7 +59,7 @@ async def test_client_agent_recovers_after_mcp_server_restart(stack: Stack) -> N
     client_logs = await asyncio.to_thread(logs, stack, "client-agent")
 
     assert current["mcp-server"].start > original["mcp-server"].start
-    assert current["server-agent"].start > original["server-agent"].start
+    assert current["worker-agent-1"].start > original["worker-agent-1"].start
     assert current["client-agent"] == original["client-agent"]
     assert streamed.event == "task.completed"
     assert streamed.task.status == "completed"

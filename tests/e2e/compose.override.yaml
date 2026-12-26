@@ -13,18 +13,11 @@ services:
     # Replace, not extend, so the stack never claims the default port 8001.
     ports: !override
       - "127.0.0.1:${E2E_CLIENT_PORT}:8001"
-  server-agent:
-    deploy:
-      replicas: 1
+  worker-agent-1:
     environment:
       OTEL_RESOURCE_ATTRIBUTES: "test.run_id=${TELEMETRY_RUN_ID:?run make e2e}"
-  # A second event agent, started only by a module that activates its profile.
-  second-server-agent:
-    extends:
-      file: compose.yaml
-      service: server-agent
-    profiles: [second-server-agent]
-    deploy:
-      replicas: 1
+  # The second event agent, started only by a module that activates its profile.
+  worker-agent-2:
+    profiles: [worker-agent-2]
     environment:
       OTEL_RESOURCE_ATTRIBUTES: "test.run_id=${TELEMETRY_RUN_ID:?run make e2e}"

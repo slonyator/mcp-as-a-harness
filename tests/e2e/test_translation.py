@@ -19,7 +19,7 @@ from tests.e2e.stack import (
 
 pytestmark = list(STACK_MARKS)
 LOGGER = logging.getLogger(__name__)
-EVENT_AGENTS = ("server-agent", SECOND_EVENT_AGENT)
+EVENT_AGENTS = ("worker-agent-1", SECOND_EVENT_AGENT)
 REQUEST = f"Please translate this sentence into German: {TEXT}"
 
 

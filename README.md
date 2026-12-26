@@ -28,8 +28,9 @@ flowchart LR
   translation step takes the skill named after the step, without a selection),
   reads it, runs a PydanticAI agent on the event's description and hands the
   outcome back. It also follows `work.cancelled` and stops a cancelled task.
-  Compose runs two; the server grants each Task, or each step of a translation,
-  to one of them, and a translation's two steps go to different workers.
+  Compose runs two, `worker-agent-1` and `worker-agent-2`; the server grants
+  each Task, or each step of a translation, to one of them, and a translation's
+  two steps go to different workers.
 
 Both agents are MCP clients only. There are no direct agent-to-agent calls and
 no `invoke_agent` tool. `tach` enforces that the three service modules import
@@ -107,6 +108,7 @@ Copy `.env.example` to `.env` (git-ignored). Never commit keys.
 | `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` | Key for the chosen provider. |
 | `LOGFIRE_TOKEN` | Optional. Sends traces to Logfire when set. A deployment supplies a project write token through its secret store. |
 | `CONNECT_ATTEMPTS` | Connection attempts, 1 s apart: at startup, and for each reconnect after the MCP server was lost. Also bounds how long the client follows a Task through an unresponsive server. Default 20. Leave unset rather than empty. |
+| `WORKER_ID` | Optional. Names one event agent as its Logfire service, its agent and its claimant. Compose sets it to `worker-agent-1` and `worker-agent-2`. Unset, the service is `server-agent`, the agent `worker-agent` and the claimant a random ID. |
 | `RESULT_TIMEOUT_SECONDS` | How long the MCP server waits for a hand-back. Default 300 seconds. Accepted values are positive and below 900 seconds. Blank means the default. The MCP Task completes with an error result on timeout and the client reports it as `failed` with an `error`. |
 
 ## Run
@@ -115,7 +117,7 @@ Copy `.env.example` to `.env` (git-ignored). Never commit keys.
 cp .env.example .env
 # Set MODEL and the matching provider key in .env
 docker compose up --build -d
-docker compose logs -f server-agent    # wait for "subscribed to work.available", then press Ctrl-C
+docker compose logs -f worker-agent-1  # wait for "subscribed to work.available", then press Ctrl-C
 # Any MCP client can now call analyze_text at http://127.0.0.1:8000/mcp
 curl -N http://127.0.0.1:8001/events   # keep open to watch results
 # In another terminal:
