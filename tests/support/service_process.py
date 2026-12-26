@@ -98,8 +98,8 @@ def run_child(service: str, port: int) -> None:
             client_entry.main()
         else:
 
-            def held_worker(_model: str, *, server: str) -> Worker:
-                return Worker(FunctionModel(hold_model), server=server)
+            def held_worker(_model: str, *, server: str, name: str | None) -> Worker:
+                return Worker(FunctionModel(hold_model), server=server, name=name)
 
             patch.setattr(agent_entry, "Worker", held_worker)
             agent_entry.main()

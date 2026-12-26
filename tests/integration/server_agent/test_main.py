@@ -116,7 +116,7 @@ def record(
     monkeypatch.setattr(Session, "http", staticmethod(fakes.http))
     monkeypatch.setattr(connection, "RETRY_INTERVAL_SECONDS", 0.0)
     monkeypatch.setattr(Listener, "run", fakes.listen)
-    for name in ("MCP_URL", "CONNECT_ATTEMPTS"):
+    for name in ("MCP_URL", "CONNECT_ATTEMPTS", "WORKER_ID"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("MODEL", "test")
     return fakes.steps
@@ -131,9 +131,12 @@ def test_main_configures_before_instrumenting_and_serving(
     monkeypatch.setenv("CONNECT_ATTEMPTS", "4")
     servers: list[str] = []
 
-    def worker(model: str, *, server: str) -> Worker:
+    names: list[str | None] = []
+
+    def worker(model: str, *, server: str, name: str | None) -> Worker:
         servers.append(server)
-        return Worker(model, server=server)
+        names.append(name)
+        return Worker(model, server=server, name=name)
 
     monkeypatch.setattr(entry, "Worker", worker)
     entry.main()
@@ -146,6 +149,7 @@ def test_main_configures_before_instrumenting_and_serving(
         ("flush",),
     ]
     assert servers == [url]
+    assert names == [None]
     [starting] = logs(capfire, "event agent starting")
     attributes = starting.attributes or {}
     assert attributes["logfire.level_num"] == INFO
@@ -158,6 +162,23 @@ def test_main_configures_before_instrumenting_and_serving(
     assert attributes["attempts"] == 4
 
 
+def test_a_worker_id_names_the_service_and_the_worker(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    steps = record(monkeypatch)
+    monkeypatch.setenv("WORKER_ID", "worker-agent-2")
+    names: list[str | None] = []
+
+    def worker(model: str, *, server: str, name: str | None) -> Worker:
+        names.append(name)
+        return Worker(model, server=server, name=name)
+
+    monkeypatch.setattr(entry, "Worker", worker)
+    entry.main()
+    assert steps[:2] == [("configure", "worker-agent-2"), ("instrument",)]
+    assert names == ["worker-agent-2"]
+
+
 def test_missing_model_exits_with_message(
     monkeypatch: pytest.MonkeyPatch, capfire: CaptureLogfire
 ) -> None:
@@ -166,7 +187,7 @@ def test_missing_model_exits_with_message(
     with pytest.raises(SystemExit) as exit_info:
         entry.main()
     assert "MODEL is not set" in str(exit_info.value.code)
-    assert steps == [("configure", "server-agent"), ("instrument",)]
+    assert steps == []
     assert logs(capfire, "event agent starting") == []
 
 
@@ -214,7 +235,7 @@ def test_script_entry_calls_main(monkeypatch: pytest.MonkeyPatch) -> None:
     assert as_script.loader is not None
     with pytest.raises(SystemExit, match="MODEL"):
         as_script.loader.exec_module(importlib.util.module_from_spec(as_script))
-    assert steps == [("configure", "server-agent"), ("instrument",)]
+    assert steps == []
 
 
 def test_sigterm_stops_the_listener_and_flushes_after_session_close(
