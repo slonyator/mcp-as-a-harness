@@ -187,8 +187,20 @@ def test_missing_model_exits_with_message(
     with pytest.raises(SystemExit) as exit_info:
         entry.main()
     assert "MODEL is not set" in str(exit_info.value.code)
-    assert steps == []
+    assert steps == [("configure", "server-agent"), ("instrument",)]
     assert logs(capfire, "event agent starting") == []
+
+
+def test_an_invalid_environment_exits_under_the_worker_id(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    steps = record(monkeypatch)
+    monkeypatch.setenv("WORKER_ID", "worker-agent-2")
+    monkeypatch.setenv("CONNECT_ATTEMPTS", "none")
+    with pytest.raises(SystemExit) as exit_info:
+        entry.main()
+    assert "CONNECT_ATTEMPTS" in str(exit_info.value.code)
+    assert steps == [("configure", "worker-agent-2"), ("instrument",)]
 
 
 def test_missing_provider_key_exits_with_message(
@@ -235,7 +247,7 @@ def test_script_entry_calls_main(monkeypatch: pytest.MonkeyPatch) -> None:
     assert as_script.loader is not None
     with pytest.raises(SystemExit, match="MODEL"):
         as_script.loader.exec_module(importlib.util.module_from_spec(as_script))
-    assert steps == []
+    assert steps == [("configure", "server-agent"), ("instrument",)]
 
 
 def test_sigterm_stops_the_listener_and_flushes_after_session_close(

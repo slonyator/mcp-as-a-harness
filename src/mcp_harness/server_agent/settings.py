@@ -36,8 +36,17 @@ class Settings:
             model=model,
             mcp_url=environ.get(MCP_URL_VAR, DEFAULT_MCP_URL),
             connect_attempts=cls._attempts(environ.get(ATTEMPTS_VAR)),
-            worker_id=environ.get(WORKER_ID_VAR, "").strip() or None,
+            worker_id=cls.identify(environ),
         )
+
+    @staticmethod
+    def identify(environ: Mapping[str, str]) -> str | None:
+        """Read the worker id alone, which no other variable can make invalid.
+
+        The entry point names its telemetry after the id before the rest of
+        the environment is validated.
+        """
+        return environ.get(WORKER_ID_VAR, "").strip() or None
 
     @staticmethod
     def _attempts(raw: str | None) -> int:

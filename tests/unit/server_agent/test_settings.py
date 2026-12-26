@@ -50,3 +50,14 @@ class TestLoad:
         environ = {"MODEL": "test", "CONNECT_ATTEMPTS": value}
         with pytest.raises(InvalidError, match="CONNECT_ATTEMPTS"):
             _ = Settings.load(environ)
+
+
+class TestIdentify:
+    def test_reads_the_id_from_an_otherwise_invalid_environment(self) -> None:
+        assert Settings.identify({"WORKER_ID": " worker-agent-1 "}) == (
+            "worker-agent-1"
+        )
+
+    @pytest.mark.parametrize("environ", [{}, {"WORKER_ID": ""}, {"WORKER_ID": "  "}])
+    def test_a_missing_or_blank_id_is_none(self, environ: dict[str, str]) -> None:
+        assert Settings.identify(environ) is None
