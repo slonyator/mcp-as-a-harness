@@ -78,13 +78,19 @@ class Worker:
         model: str | Model[None],
         *,
         server: str,
+        name: str | None = None,
         call_seconds: float = CALL_TIMEOUT_SECONDS,
     ) -> None:
-        """Wrap the one agent that selects a skill and then returns a result."""
-        self._agent = Agent(model, name="worker-agent")
+        """Wrap the one agent that selects a skill and then returns a result.
+
+        A worker given a `name` runs its agent and claims under it. Without
+        one the agent is `worker-agent` and the claimant an id of its own, so
+        that two unnamed workers stay two claimants.
+        """
+        self._agent = Agent(model, name=name or "worker-agent")
         self._server = server
         self._call_seconds = call_seconds
-        self._claimant = str(uuid.uuid4())
+        self._claimant = name or str(uuid.uuid4())
 
     async def process[TransportT: ClientTransport](
         self, session: Session[TransportT], occurrence: EventOccurrence

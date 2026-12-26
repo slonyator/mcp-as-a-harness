@@ -82,6 +82,39 @@ async def serving(app: ASGIApp | None = None) -> AsyncGenerator[RestartableMcpSe
 
 
 @pytest.mark.usefixtures("instrumented")
+async def test_named_workers_claim_and_run_their_agents_under_their_names(
+    capfire: CaptureLogfire,
+) -> None:
+    names = ["worker-agent-1", "worker-agent-2"]
+    model = HeldModel(stage="selection")
+    first, second = (
+        Worker(FunctionModel(model), server=SERVER, name=name) for name in names
+    )
+    async with (
+        serving() as mcp,
+        event_agent(mcp, first),
+        event_agent(mcp, second),
+        Session.http(mcp.url) as client,
+    ):
+        await wait_for_logs(capfire, SUBSCRIBED, 4)
+        task = await start_task(client, "First.")
+        async with asyncio.timeout(EVENT_TIMEOUT):
+            _ = await model.entered.wait()
+        await wait_for_logs(capfire, SKIPPED, 1)
+        model.release.set()
+        await wait_for_completed(capfire, task.task_id)
+        await wait_for_logs(capfire, EVENT_TASK, 2)
+    [granted] = [str(claimant) for claimant in claimants(capfire, CLAIMED)]
+    [refused] = [str(claimant) for claimant in claimants(capfire, REFUSED)]
+    [skipped] = logs(capfire, SKIPPED)
+    assert sorted([granted, refused]) == names
+    assert attributes(skipped)["claimant"] == refused
+    assert {span.name for span in finished(capfire, "invoke_agent ")} == {
+        f"invoke_agent {granted}"
+    }
+
+
+@pytest.mark.usefixtures("instrumented")
 async def test_two_workers_run_the_model_once_per_task(
     capfire: CaptureLogfire,
 ) -> None:
