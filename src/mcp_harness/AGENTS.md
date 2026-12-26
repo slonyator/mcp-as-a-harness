@@ -22,8 +22,7 @@ and its rules. Read it before you edit the package.
 - **Each service installs only its own dependencies.** Its extra in
   `pyproject.toml` and its Dockerfile under `docker/` list what it needs, so a
   module never imports a library another service's extra provides.
-- **Each service runs as `python -m mcp_harness.<service>`** and is one Compose
-  service in `compose.yaml`.
+- **Each service runs as `python -m mcp_harness.<service>`**.
 
 ## Shared modules
 
