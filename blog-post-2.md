@@ -163,4 +163,12 @@ On the requesting agent’s side, nothing is different from the first run. It ch
 
 ![The requesting agent waits on the task, checks it once with tasks/get, is woken four seconds later and reads the result with a second tasks/get.](logfire-11-result.png)
 
+### Both runs on the Agents page
+
+Logfire also has a page that lists the agents it found in the traces. For the minute that holds both runs, it shows three: the requesting agent and the two workers.
+
+![Logfire’s Agents page for both runs. Three cards: worker-agent-1 with 3 runs, client-agent with 2 runs and worker-agent-2 with 1 run, all on Pydantic AI.](logfire-12-agents.png)
+
+The run counts match what the traces showed. `client-agent` ran twice, once per request. `worker-agent-1` ran three times: twice in the first run, to pick the skill and to do the work, and once in the second run, to translate. `worker-agent-2` ran once, to proofread. There’s no fourth card for the server. It runs no model. It only passes work between the three.
+
 That’s the point of putting the harness behind an MCP server. The pipeline changed from one worker to two in sequence, and the client’s side of the protocol stayed the same.
