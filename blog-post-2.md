@@ -87,41 +87,41 @@ The screenshots below are cut from Logfire’s live view of that run, one per st
 
 The request starts with `tools/list`. The server logs what it answered in the `tools listed` row. I selected that row on the left, and its details on the right show the arguments of the log: two tools, `analyze_text` and `translate_text`, and nothing else, because this session never declared itself a worker. Then the model decides what to do with the text. It asks for a summary, so `analyze_text` is the one that fits.
 
-![Logfire live view. On the left, the requesting agent sends tools/list and the MCP server logs the tools it listed. On the right, the details of that log show two tools, analyze_text and translate_text.](logfire-1-discover.png)
+![Logfire live view. On the left, the requesting agent sends tools/list and the MCP server logs the tools it listed. On the right, the details of that log show two tools, analyze_text and translate_text.](images/logfire-1-discover.png)
 
 ### 2. The tool call becomes a task
 
 The model calls `analyze_text`. The server queues it as a task and logs `task created`. That’s the moment it publishes `work.available`. The call itself returns within milliseconds, while the task keeps running on the server for five seconds.
 
-![The requesting agent calls analyze_text. On the MCP server the call is queued, the task is created, and five seconds later it ends.](logfire-2-start-task.png)
+![The requesting agent calls analyze_text. On the MCP server the call is queued, the task is created, and five seconds later it ends.](images/logfire-2-start-task.png)
 
 ### 3. The worker claims the task
 
 The worker receives the **event** and calls `claim_work` with the task ID from the event. The server logs `task claimed`. With two workers, the second one would get a refusal here and move on.
 
-![The worker calls claim_work, the MCP server grants the claim, and the worker logs the work.available event it received.](logfire-3-claim.png)
+![The worker calls claim_work, the MCP server grants the claim, and the worker logs the work.available event it received.](images/logfire-3-claim.png)
 
 ### 4. The worker picks a skill
 
 The worker asks the server for its **skills**. Its agent, `worker-agent-1`, runs a first time to pick one, and the model chooses `task-processing` from the list. The worker then fetches the skill and reads its instructions. Each of those three requests shows up as an `mcp-server` row.
 
-![The worker lists the skills on the MCP server, worker-agent-1 runs and its model selects task-processing, and the worker fetches and reads that skill.](logfire-4-skill.png)
+![The worker lists the skills on the MCP server, worker-agent-1 runs and its model selects task-processing, and the worker fetches and reads that skill.](images/logfire-4-skill.png)
 
 ### 5. The worker submits the result
 
 With the skill loaded, `worker-agent-1` runs a second time. It’s the same agent as in step 4, now with the skill’s instructions, and its model writes the summary and the keywords. The worker hands them back through `submit_result`, and the server logs `task completed`.
 
-![worker-agent-1 runs again, then the worker calls submit_result and the MCP server marks the task completed.](logfire-5-submit.png)
+![worker-agent-1 runs again, then the worker calls submit_result and the MCP server marks the task completed.](images/logfire-5-submit.png)
 
 Right after submitting, the worker’s MCP client lists the tools again. Compare the details of its `tools listed` row with the ones from step 1. Same server, same request, but this session declared itself a worker, so it gets five tools instead of two.
 
-![Logfire live view. On the left, the worker’s trace with the tools listed row selected. On the right, the details of that log show five tools: analyze_text, translate_text, claim_work, submit_result and report_failure.](logfire-5-worker-tools.png)
+![Logfire live view. On the left, the worker’s trace with the tools listed row selected. On the right, the details of that log show five tools: analyze_text, translate_text, claim_work, submit_result and report_failure.](images/logfire-5-worker-tools.png)
 
 ### 6. The requesting agent fetches the result
 
 The requesting agent has been waiting on the task ID since step 2. It checked once with `tasks/get` right after the start. Five seconds later the ending event wakes it up, it calls `tasks/get` again and reads the result.
 
-![The requesting agent waits on the task, checks it once with tasks/get, is woken by the ending event and reads the result with a second tasks/get.](logfire-6-result.png)
+![The requesting agent waits on the task, checks it once with tasks/get, is woken by the ending event and reads the result with a second tasks/get.](images/logfire-6-result.png)
 
 The two agents never appear in the same call. Every row that crosses a service boundary goes through `mcp-server`.
 
@@ -137,37 +137,37 @@ The requesting agent knows none of this. It calls one tool, gets one task ID and
 
 The server lists the same two tools to the requesting agent, and this time its model picks `translate_text`. As before, the call becomes a task. Look at the three `mcp-server` rows at the bottom. The task is announced at 22:41:44. Two seconds later, the server announces a second piece of work under the same ID with `:proofreading` appended. The task ends another two seconds after that.
 
-![The requesting agent is listed two tools and calls translate_text. On the MCP server the task is created, two seconds later a second piece of work is created under the same ID with the suffix proofreading, and two seconds after that the task ends.](logfire-7-one-call.png)
+![The requesting agent is listed two tools and calls translate_text. On the MCP server the task is created, two seconds later a second piece of work is created under the same ID with the suffix proofreading, and two seconds after that the task ends.](images/logfire-7-one-call.png)
 
 #### The first worker translates
 
 Both workers receive the event, and `worker-agent-1` wins the claim. The event names the step, so there’s nothing for the model to choose: the worker loads the skill called `translation` straight away. That’s why its agent runs only once here, not twice as in the first run. Its model translates, and the worker hands the draft back with `submit_result`. The task isn’t finished at this point. The server only logs that this step is completed.
 
-![worker-agent-1 claims the work, lists the skills, fetches and reads the translation skill, runs its model and calls submit_result. The MCP server logs the step as completed.](logfire-8-translation.png)
+![worker-agent-1 claims the work, lists the skills, fetches and reads the translation skill, runs its model and calls submit_result. The MCP server logs the step as completed.](images/logfire-8-translation.png)
 
 #### The translator isn’t allowed to proofread
 
 Now the server publishes the second event, and again both workers try to claim it. This is the claim of `worker-agent-1`, which just translated. The server refuses it, and the details on the right say why: the claimant is `worker-agent-1`, and the outcome is `excluded`. The server remembers who handed back the translation and keeps that worker out of the next step. The worker logs `task skipped` and moves on.
 
-![Logfire live view. On the left, worker-agent-1 calls claim_work for the proofreading and the MCP server logs task claim refused. On the right, the details of that log show the claimant worker-agent-1 and the outcome excluded.](logfire-9-excluded.png)
+![Logfire live view. On the left, worker-agent-1 calls claim_work for the proofreading and the MCP server logs task claim refused. On the right, the details of that log show the claimant worker-agent-1 and the outcome excluded.](images/logfire-9-excluded.png)
 
 #### The second worker proofreads
 
 `worker-agent-2` gets the claim. Its event carries the draft along with the original text, and it loads the `proofreading` skill. The rest looks the same as for the first worker, down to `submit_result`. The two workers never talked to each other. The draft travelled from one to the other through the server.
 
-![worker-agent-2 claims the proofreading, fetches and reads the proofreading skill, runs its model and calls submit_result. The MCP server logs the proofreading as completed.](logfire-10-proofreading.png)
+![worker-agent-2 claims the proofreading, fetches and reads the proofreading skill, runs its model and calls submit_result. The MCP server logs the proofreading as completed.](images/logfire-10-proofreading.png)
 
 #### The requesting agent gets one result
 
 On the requesting agent’s side, nothing is different from the first run. It checks the task once at 22:41:44, is woken once at 22:41:48 and reads the result: *“MCP ermöglicht es Agenten, Tools, Ereignisse und Fähigkeiten zu teilen.”* It waited four seconds, and it never learned that two workers were involved.
 
-![The requesting agent waits on the task, checks it once with tasks/get, is woken four seconds later and reads the result with a second tasks/get.](logfire-11-result.png)
+![The requesting agent waits on the task, checks it once with tasks/get, is woken four seconds later and reads the result with a second tasks/get.](images/logfire-11-result.png)
 
 ### Both runs on the Agents page
 
 Logfire also has a page that lists the agents it found in the traces. For the minute that holds both runs, it shows three: the requesting agent and the two workers.
 
-![Logfire’s Agents page for both runs. Three cards: worker-agent-1 with 3 runs, client-agent with 2 runs and worker-agent-2 with 1 run, all on Pydantic AI.](logfire-12-agents.png)
+![Logfire’s Agents page for both runs. Three cards: worker-agent-1 with 3 runs, client-agent with 2 runs and worker-agent-2 with 1 run, all on Pydantic AI.](images/logfire-12-agents.png)
 
 The run counts match what the traces showed. `client-agent` ran twice, once per request. `worker-agent-1` ran three times: twice in the first run, to pick the skill and to do the work, and once in the second run, to translate. `worker-agent-2` ran once, to proofread. There’s no fourth card for the server. It runs no model. It only passes work between the three.
 
