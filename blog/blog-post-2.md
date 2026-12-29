@@ -1,15 +1,17 @@
-# Your harness is an MCP
+# MCP is all your harness needs
 
 **Tools for agents, not agents as tools.** I believe this should be the guiding principle for building effective MCP servers.
 
 Lately, I keep hearing the word *harness*. The idea is that prompting alone only gets you so far. A harness gives you the tools to design and run workflows for agents. You can build in loops that let an agent check its work and retry until a goal is met. For a coding agent, that might mean running the tests, reading the failures, and revising the code until the tests pass.\
 But why shouldn't one agent design the process for other agents to follow? It could define the steps, how to check the results, and when to try again. The better the harness we use, the better the processes we can design.\
 That raises a natural question. If we hand that design work to agents, why not build their harness around MCP, the interface they already use to work with tools?\
-First, I came across Philipp Schmid's blog post [Why I'm Bullish on MCP for 2027](https://www.philschmid.de/mcp-2027). Soon after reading it, I discovered three MCP extensions in beta. Each could support a different part of the testing loop.
+First, I came across Philipp Schmid's blog post [Why I'm Bullish on MCP for 2027](https://www.philschmid.de/mcp-2027). Soon after reading it, I watched Jeremiah Lowin and the FastMCP team present three new MCP extensions at their meetup, all in beta. Each could support a different part of the testing loop.
 
 - **Skills** could give the agent access to the project's testing instructions.
 - **Tasks** could let it start a long test run and check its progress.
 - **Events** could notify it when the run finishes.
+
+Put together, they lead to one idea: you can put an entire agent harness behind an MCP server. The agents only see tools. The workflow, the workers and the skills all live behind it.
 
 So I decided to give it a try. I built a small project to see how much of an agent harness could live inside an MCP server. In it, multiple agents work together without ever calling each other directly.
 
@@ -68,7 +70,7 @@ This is where the per-session tool list from the beginning comes in. Because the
 
 The requesting agent never has to choose a worker, and the server never has to call an agent.
 
-## Following one request through Logfire
+## One request, from tool call to result
 
 Let’s see how that plays out. I sent one sentence to the requesting agent and asked for a summary: *“MCP lets agents share tools, events and skills.”* To keep the trace short, I ran a single worker.
 
@@ -163,7 +165,7 @@ On the requesting agent’s side, nothing is different from the first run. It ch
 
 ![The requesting agent waits on the task, checks it once with tasks/get, is woken four seconds later and reads the result with a second tasks/get.](images/logfire-11-result.png)
 
-### Both runs on the Agents page
+### Who did the work
 
 Logfire also has a page that lists the agents it found in the traces. For the minute that holds both runs, it shows three: the requesting agent and the two workers.
 
@@ -171,7 +173,15 @@ Logfire also has a page that lists the agents it found in the traces. For the mi
 
 The run counts match what the traces showed. `client-agent` ran twice, once per request. `worker-agent-1` ran three times: twice in the first run, to pick the skill and to do the work, and once in the second run, to translate. `worker-agent-2` ran once, to proofread. There’s no fourth card for the server. It runs no model. It only passes work between the three.
 
-That’s the point of putting the harness behind an MCP server. The pipeline changed from one worker to two in sequence, and the client’s side of the protocol stayed the same.
+The pipeline changed from one worker to two in sequence, and the client’s side of the protocol stayed the same.
+
+## Improving the process behind the scenes
+
+That’s the point of putting the harness behind an MCP server. One worker or two in a row: it all depends on the harness and its skills, and both sit behind the server.
+
+This makes it easy to improve a process without touching the client. You can update a skill, add more workers, or change the scripts behind a tool. All of that runs behind the server, and the client never sees it. It calls the same tool, and still, the work gets done.
+
+The code, the skills and everything else from this post are in the GitHub repo: [slonyator/mcp-as-a-harness](https://github.com/slonyator/mcp-as-a-harness).
 
 ## References
 
